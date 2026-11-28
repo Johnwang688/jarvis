@@ -235,3 +235,14 @@ or chat hands screen work to a Sol thread rather than looking itself.
 
 Tested with fakes. Live behavior is unverified, including whether the bridge
 runs under `pythonw.exe` without a console.
+
+## Start the Windows bridge from WSL
+
+Run `jarvis bridge start` with the v3 daemon running and desktop driving
+enabled in its environment. The command uses the bridge installed by
+`jarvis desktop setup` and paired by `jarvis voice-link setup`. It launches
+the bridge without a console. Run `jarvis computer status` to confirm the
+connection. Use `jarvis computer start` separately when you need a driving grant.
+
+The daemon reuses an existing bridge and stops the bridge it launched on
+shutdown. A bridge launched by `jarvis bridge start` stays up when voice stops.

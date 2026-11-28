@@ -414,6 +414,27 @@ def voice_helper(args) -> int:
     return 1
 
 
+def bridge_start(args) -> int:
+    port = config.V3_API_PORT
+    address = f"127.0.0.1:{port}"
+    connection = HTTPConnection("127.0.0.1", port, timeout=15)
+    try:
+        connection.request("POST", "/v3/owner/bridge/start", "{}",
+                           {"Host": address, "Origin": f"http://{address}",
+                            "Content-Type": "application/json"})
+        response = connection.getresponse()
+        data = json.loads(response.read())
+        if isinstance(data, dict) and isinstance(data.get("message"), str):
+            print(data["message"])
+            return int(response.status != 200)
+    except (OSError, HTTPException, ValueError):
+        pass
+    finally:
+        connection.close()
+    print("Could not start the Windows desktop bridge through the v3 daemon. Check jarvis agent status.")
+    return 1
+
+
 _COMPUTER_CODE_HELP = "Pass the code with --code or set JARVIS_COMPUTER_CODE."
 _COMPUTER_GUIDE = Path(__file__).with_name("prompts") / "computer_guide.md"
 _COMPUTER_COMMANDS = {
@@ -677,6 +698,10 @@ def add_commands(sub, *, voice=True):
         voice_sub = voice_cmd.add_subparsers(dest="action", required=True)
         for action in VOICE_ACTIONS:
             voice_sub.add_parser(action).set_defaults(func=voice_helper)
+
+    bridge = sub.add_parser("bridge", help="start the Windows desktop bridge (owner only)")
+    bridge_sub = bridge.add_subparsers(dest="action", required=True)
+    bridge_sub.add_parser("start", help="launch the Windows desktop bridge").set_defaults(func=bridge_start)
 
     computer = sub.add_parser("computer", help="drive Windows with screenshots, clicks, scrolling and window switching")
     computer.set_defaults(func=computer_command)

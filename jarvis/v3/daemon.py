@@ -111,7 +111,7 @@ def _status_handler(data_dir: Path, hud_dir: Path | None = None,
                     chat: ChatService | None = None, *, work=None, proposals=None,
                     phone_status=None, get_feed=None, voice_status=None,
                     voice_helper=None, voice_panel=None, browser_status=None,
-                    computer=None) -> type[BaseHTTPRequestHandler]:
+                    computer=None, bridge_start=None) -> type[BaseHTTPRequestHandler]:
     started_at = datetime.now(timezone.utc).isoformat()
     started_tick = time.monotonic()
     pid = os.getpid()
@@ -252,7 +252,8 @@ def _status_handler(data_dir: Path, hud_dir: Path | None = None,
             try:
                 status, payload = self._route.run(body, get_feed, chat, data_dir=data_dir, get_work=get_work,
                                                   get_proposals=get_proposals, voice_helper=voice_helper,
-                                                  voice_panel=voice_panel, computer=computer)
+                                                  voice_panel=voice_panel, computer=computer,
+                                                  bridge_start=bridge_start)
                 if not isinstance(status, int) or not 200 <= status <= 599:
                     raise ValueError("invalid route status")
                 if isinstance(payload, dict) and "error" in payload:
@@ -379,6 +380,7 @@ class Daemon:
         self._computer_online = False
         self._bridge_lock = threading.Lock()
         self._bridge_process = None
+        self._bridge_started_with_voice = False
         self._data_dir = Path(config.V3_DIR if data_dir is None else data_dir)
         self.computer = ComputerDrive(self.desktop,
                                       enabled=lambda: self._computer_online and config.desktop_drive(),
@@ -685,10 +687,10 @@ class Daemon:
                 message = ("Asked the Windows voice helper to quit." if link.request_quit()
                            else "No Windows voice helper is connected.")
                 stopped = self.computer.stop("voice stopped")
-                bridge_stopped = self._stop_bridge_process()
                 if stopped:
                     message += " Desktop driving stopped."
-                if not bridge_stopped:
+                if (self._bridge_process is not None and self._bridge_started_with_voice
+                        and not self._stop_bridge_process()):
                     message += " The Windows bridge could not be stopped; close it on Windows."
                 return 200, {"message": message}
             try:
@@ -701,23 +703,41 @@ class Daemon:
                 message += " " + self._start_voice_driving()
             return 200, {"message": message}
 
-    def _start_voice_driving(self):
-        bridge_problem = None
-        if not self.desktop.connected and (
-            self._bridge_process is None or self._bridge_process.poll() is not None
-        ):
-            port = self.desktop.bound_port  # the listener this daemon really has open
+    def _ensure_bridge_process(self, *, with_voice: bool) -> bool:
+        """Launch once on the current listener, with the bridge lock held."""
+        if self.desktop.connected:
+            return False
+        if self._bridge_process is not None and self._bridge_process.poll() is None:
+            return False
+        port = self.desktop.bound_port
+        if port is None:
+            raise desk_bridge.BridgeUnavailable("The daemon's desktop listener is not open.")
+        self._bridge_process = desk_bridge.launch(port)
+        self._bridge_started_with_voice = with_voice
+        return True
+
+    def _bridge_start(self):
+        with self._bridge_lock:
+            if not self.computer.status()["enabled"]:
+                return 409, {"message": "Desktop driving is switched off in the v3 daemon."}
             try:
-                if port is None:
-                    raise desk_bridge.BridgeUnavailable("The daemon's desktop listener is not open.")
-                self._bridge_process = desk_bridge.launch(port)
+                started = self._ensure_bridge_process(with_voice=False)
             except desk_bridge.BridgeUnavailable as error:
-                bridge_problem = str(error)
-        if bridge_problem is not None:
+                return 409, {"message": str(error)}
+            if self.desktop.connected:
+                return 200, {"message": "The Windows desktop bridge is connected."}
+            message = ("Started the Windows desktop bridge." if started
+                       else "The Windows desktop bridge is already starting.")
+            return 200, {"message": message + " Run jarvis computer status to check the connection."}
+
+    def _start_voice_driving(self):
+        try:
+            self._ensure_bridge_process(with_voice=True)
+        except desk_bridge.BridgeUnavailable as error:
             # No new grant without a bridge. A grant that was already active stays, and the reply says so.
             if self.computer.status()["driving"]:
-                return f"Desktop driving stays on, but the Windows bridge was not started: {bridge_problem}"
-            return f"Desktop driving is not on: {bridge_problem}"
+                return f"Desktop driving stays on, but the Windows bridge was not started: {error}"
+            return f"Desktop driving is not on: {error}"
         try:
             self.computer.ensure_started()
         except ComputerError as error:
@@ -743,6 +763,7 @@ class Daemon:
             LOG.warning("Could not stop the Windows desktop bridge process.")
             return False
         self._bridge_process = None
+        self._bridge_started_with_voice = False
         return True
 
     def start(self) -> None:
@@ -768,7 +789,8 @@ class Daemon:
                                       work=self._work, proposals=self._proposals, phone_status=self._phone_status,
                                       get_feed=self._get_feed, voice_status=self._voice_status,
                                       voice_helper=self._voice_helper, voice_panel=self._voice_panel,
-                                      browser_status=self.browser.status, computer=self.computer)
+                                      browser_status=self.browser.status, computer=self.computer,
+                                      bridge_start=self._bridge_start)
             try:
                 server = ThreadingHTTPServer(("127.0.0.1", self._requested_port), handler)
             except OSError as exc:

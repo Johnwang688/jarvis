@@ -272,6 +272,15 @@ class VoiceDriveCheck(unittest.TestCase):
         self.assertEqual(self.d._voice_helper("stop"), (200, {"message": "No Windows voice helper is connected."}))
         self.process.terminate.assert_called_once()
 
+    def test_voice_stop_keeps_the_independently_started_bridge(self):
+        self.assertEqual(self.d._bridge_start()[0], 200)
+        self.d._voice_helper("start")
+        self.assertTrue(self.d.computer.status()["driving"])
+        self.d._voice_helper("stop")
+        self.assertFalse(self.d.computer.status()["driving"])
+        self.launch.assert_called_once_with(19204)
+        self.process.terminate.assert_not_called()
+
     def test_daemon_stop_ends_the_launched_bridge(self):
         self.d._voice_helper("start")
         self.d.stop()

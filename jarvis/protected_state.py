@@ -3280,6 +3280,8 @@ OWNER_OPS: dict[tuple[str, ...], str] = {
         "this runs `jarvis hud`, the switch from the v3 daemon (`jarvis agentd`, unit "
         "`jarvis-agent`) to the v2 daemon. Only the owner switches daemons, from their own "
         "terminal (decision A-2); Jarvis never does, asked or not"),
+    ("bridge", "start"): (
+        "this runs `jarvis bridge start`, which only the owner may use to launch the desktop bridge"),
     ("restart",): _RESTART_WHY,
     ("daemon2", "restart"): _RESTART_WHY,
     **{("agent", verb): _AGENT_OP_WHY.format(verb=verb)
@@ -3303,7 +3305,8 @@ OWNER_OP_MODULES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
                           "_enable", "_start_v2", "_restore_source", "_write_unit")),
     "jarvis.v3.cli": (("agent", "start"),
                       ("run_daemon", "start", "stop", "restart", "install", "main", "add_commands",
-                       *_POLICY_CLI_WRITERS)),
+                       "bridge_start", *_POLICY_CLI_WRITERS)),
+    "jarvis.v3.desk_bridge": (("bridge", "start"), ("launch",)),
     "jarvis.v3.hud": (("agent", "install"), ("main", "install_hud", "npm_build", "_npm", "open_window")),
     "jarvis.v3.policy": (_POLICY_SET_PATH, ("set_rule", "set_auto", "_edit_file")),
 }
