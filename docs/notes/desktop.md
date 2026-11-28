@@ -169,7 +169,8 @@ Clicking, scrolling and switching windows (same day, the next change):
 - `tests/v3/computer_live_smoke.py` is an owner-run check on real Windows. It
   starts its own bridge on a private port, builds its own driving permission in
   its own process and acts only inside a Notepad window showing its own file; it
-  toggles Notepad's status bar through its View menu and restores it. For window
+  toggles Notepad's status bar through its View menu and restores it, and says
+  so when it could not verify the way back. For window
   switching it opens Character Map, brings it to the front with `front` when it
   opened behind Notepad, and brings Notepad back.
 

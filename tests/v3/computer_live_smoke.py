@@ -37,8 +37,11 @@ def is_check_window(reply):
     """Whether a screenshot or window row is the Notepad showing the check file."""
     # The title starts with the file's name ("*" marks unsaved changes); a file that merely
     # has the name somewhere in its own is another window.
-    return ((reply.get("app") or "").casefold() == "notepad.exe"
-            and (reply.get("title") or "").casefold().lstrip("*").startswith(base.CHECK_FILE))
+    title = (reply.get("title") or "").casefold().lstrip("*")
+    for name in (base.CHECK_FILE + ".txt", base.CHECK_FILE):
+        if title == name or title.startswith(name + " "):
+            return (reply.get("app") or "").casefold() == "notepad.exe"
+    return False
 
 
 def changed_box(before, after):
@@ -186,6 +189,7 @@ def _check(drive, code, ask, report, open_program, records, skipped):
     picked = "a click inside the open menu reached its item"
     restored = "the status bar is back as it was"
     strip_tolerance = 0.02
+    status_bar = {"left switched": False}
 
     def open_menu(spot, closed, *, again=False):
         if report.step("click (View again)" if again else "click (a menu button)",
@@ -250,6 +254,7 @@ def _check(drive, code, ask, report, open_program, records, skipped):
                         skip("picking from a menu", "the Status bar item was not found")
                     close_menu()
                 else:
+                    status_bar["left switched"] = True  # until the way back is verified
                     changed = pick_status_item(item)
                     difference = status_bar_difference(closed, changed) if changed is not None else None
                     toggled = difference is not None and difference > strip_tolerance
@@ -259,13 +264,18 @@ def _check(drive, code, ask, report, open_program, records, skipped):
                         item, _ = status_item(window, box) if box is not None else (None, False)
                         back = pick_status_item(item, again=True) if item is not None else None
                         difference = status_bar_difference(closed, back) if back is not None else None
-                        report.verdict(restored, difference is not None and difference <= strip_tolerance,
+                        is_back = difference is not None and difference <= strip_tolerance
+                        status_bar["left switched"] = not is_back
+                        report.verdict(restored, is_back,
                                        "compared with the first screenshot's bottom strip"
                                        if difference is not None else "restoration could not be verified")
                         if box is not None and back is None:
                             close_menu()
                     elif changed is None:
                         close_menu()
+
+    if status_bar["left switched"]:
+        out("NOTE  the status bar of that Notepad may be left switched; View > Status bar puts it back")
 
     # 4. Switching windows: Character Map to the front, then Notepad back.
     open_program("charmap")

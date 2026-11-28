@@ -48,11 +48,13 @@ class FakeWindows:
 
     def __init__(self, *, reversed_wheel=False, menus_reachable=True, charmap_takes_front=True,
                  notepad_title="scroll-check.txt - Notepad", stolen_after=None, other_accepts_input=False,
-                 charmap_appears=True, front_works=True, status_item=True, view_button=True):
+                 charmap_appears=True, front_works=True, status_item=True, view_button=True,
+                 status_item_once=False):
         self.connected, self.calls = True, []
         self.front, self.top, self.menu_open, self.charmap = None, 2000, False, False
         self.reversed_wheel, self.menus_reachable = reversed_wheel, menus_reachable
         self.status_item, self.view_button = status_item, view_button
+        self.status_item_once = status_item_once  # the item is gone after its first click
         self.status_visible, self.status_toggles = True, 0
         self.charmap_takes_front, self.notepad_title = charmap_takes_front, notepad_title
         self.stolen_after = stolen_after  # the other window takes the front after this many listings
@@ -135,6 +137,7 @@ class FakeWindows:
             if on_status:
                 self.status_visible = not self.status_visible
                 self.status_toggles += 1
+                self.status_item = self.status_item and not self.status_item_once
             self.menu_open = "view" if on_view else "file" if inside(MENU_BUTTON, x, y) else False
             return {"clicked": True}
         if op == "window_scroll":
@@ -229,11 +232,31 @@ class ComputerLiveReviewCheck(unittest.TestCase):
                         self.assertTrue(report.failed, output)
 
     def test_another_notepad_with_a_similar_file_name_is_never_acted_on(self):
-        for title in ("my-scroll-check-notes.txt - Notepad", "Notes about scroll-check - Notepad"):
+        # The last three are from the review: a name that only starts like the check file's.
+        for title in ("my-scroll-check-notes.txt - Notepad", "Notes about scroll-check - Notepad",
+                      "scroll-check-personal.txt - Notepad", "scroll-check.txt.bak - Notepad",
+                      "scroll-checks - Notepad"):
             with self.subTest(title=title):
                 desktop, report, _ = self.run_check(notepad_title=title)
                 self.assertEqual({op for op, _ in desktop.calls}, {"windows"})
                 self.assertTrue(report.failed)
+
+    def test_the_check_file_shown_without_its_extension_still_counts(self):
+        _, report, output = self.run_check(notepad_title="scroll-check - Notepad")
+        self.assertEqual(report.failed, [], output)
+
+    def test_a_status_bar_that_could_not_be_put_back_is_said_plainly(self):
+        # From the review: the first pick went through and the way back did not.
+        desktop, report, output = self.run_check(status_item_once=True)
+        self.assertEqual(desktop.status_toggles, 1)
+        self.assertIn("the status bar is back as it was", report.failed)
+        self.assertIn("NOTE  the status bar of that Notepad may be left switched; View > Status bar puts it back",
+                      output)
+
+    def test_a_restored_status_bar_prints_no_note(self):
+        desktop, _, output = self.run_check()
+        self.assertEqual(desktop.status_toggles, 2)
+        self.assertFalse([line for line in output if line.startswith("NOTE")], output)
 
     def test_unsaved_changes_in_the_title_still_count_as_the_check_file(self):
         _, report, output = self.run_check(notepad_title="*scroll-check.txt - Notepad")

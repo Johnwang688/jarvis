@@ -396,7 +396,10 @@ class Guard:
             seen.add(owner)
         return "the owner chain is longer than 8 steps"
 
-    def act(self, window_id, *, point=None, element=None, keys=None, focus=None, popups=False) -> Grant:
+    def act(self, window_id, *, point=None, element=None, keys=None, focus=None, popups=False,
+            surface=None) -> Grant:
+        """`surface`, when given, is the window the caller already resolved at the point: the
+        final hit test must find that same window."""
         hwnd, order, kind, masks = self._target(window_id)
         if not policy.may_input(kind):
             raise Refused(policy.refusal(kind))
@@ -416,7 +419,8 @@ class Guard:
             x, y = point
             if policy.masked(x, y, ()) or not policy.masked(x, y, (rect,)):
                 raise Refused("The point is outside the window.")
-            if self._surface_at(window_id, point, hwnd, order, kind, masks, popups) is None:
+            accepted = self._surface_at(window_id, point, hwnd, order, kind, masks, popups)
+            if accepted is None or (surface is not None and accepted != surface):
                 raise Refused("Another window covers this point.")
             if policy.masked(x, y, masks):
                 raise Refused("The point is in a protected area.")

@@ -104,6 +104,13 @@ class PopupGuardCheck(unittest.TestCase):
         self.assertIsNone(self.surface())
         self.assertIsNone(self.guard.popup_refusal)
 
+    def test_the_final_hit_test_must_find_the_surface_the_caller_resolved(self):
+        self.desktop.add_popup(OTHER)
+        self.assertEqual(self.act(popups=True, surface=POPUP).hwnd, TARGET_HWND)
+        with self.assertRaises(Refused) as refused:
+            self.act(popups=True, surface=OTHER)
+        self.assertEqual(str(refused.exception), COVERED)
+
     def test_desktop_without_an_owner_method_accepts_no_popup(self):
         desktop = FakeDesktop()
         guard = Guard(desktop)
@@ -316,6 +323,55 @@ class PopupBridgeCheck(unittest.TestCase):
         self.desktop.hit = TARGET_HWND
         self.desktop.move_pointer.side_effect = lambda _: setattr(self.desktop, "hit", POPUP)
         self.assert_refused(MOVED, lambda: self.call("click", popups=True))
+
+    # From the independent review of the first build.
+
+    def test_another_popup_at_the_final_hit_test_gets_no_input(self):
+        # The bridge compared pop-up A on both reads; the guard's last look found pop-up B.
+        self.desktop.add_popup(OTHER)
+        self.desktop.window_at = Mock(side_effect=[POPUP, POPUP, POPUP, OTHER])
+        self.assert_refused(COVERED, lambda: self.call("click", popups=True))
+
+    def test_a_target_that_loses_the_foreground_after_the_checks_gets_no_popup_click(self):
+        def switch(_):
+            self.desktop.front = OTHER
+            return True
+
+        self.desktop.add(OTHER, replace(self.desktop.info[TARGET_HWND], image="C:\\Fake\\other.exe"),
+                         Rect(200, 200, 300, 300), "")
+        self.desktop.front, self.desktop.hit = TARGET_HWND, POPUP
+        self.desktop.pointer_at.side_effect = switch  # the last read before the input is sent
+        self.assert_refused("The target window must be in the foreground.",
+                            lambda: self.call("click", popups=True))
+
+    def test_the_bridge_takes_only_a_literal_true(self):
+        for value in (1, "true", "True", [True], {"popups": True}):
+            for op in ("probe", "click", "scroll"):
+                with self.subTest(value=value, op=op):
+                    self.assert_refused(PROBE_COVERED, lambda: self.call(op, popups=value, amount=2))
+        self.desktop.move_pointer.assert_not_called()
+
+    def test_a_pointer_that_is_not_where_it_was_put_gets_no_input(self):
+        self.desktop.pointer_at.return_value = False
+        self.assert_refused(MOVED, lambda: self.call("click", popups=True))
+
+    def test_a_control_renamed_after_the_pointer_moved_gets_no_input(self):
+        names = iter(["Status bar", "Exit"])
+        first = self.describe
+
+        def describe(node):
+            return {**first(node), "name": next(names)}
+
+        self.describe = describe
+        self.assert_refused("The control does not match the expected name and role. Inspect it again.",
+                            lambda: self.call("click", popups=True))
+        self.desktop.move_pointer.assert_called_once_with(POINT)
+
+    def test_an_older_request_never_asks_the_guard_about_popups(self):
+        self.guard.surface_at = Mock(side_effect=AssertionError("older callers keep their own check"))
+        for op in ("probe", "click", "scroll"):
+            with self.subTest(op=op):
+                self.assert_refused(PROBE_COVERED, lambda: self.call(op, amount=2))
 
     def test_ref_selector_cannot_use_popups_to_act_on_a_covered_control(self):
         req = {"scope": self.context[0], "window": self.context[1], "ref": "test-ref",

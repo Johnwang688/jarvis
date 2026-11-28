@@ -1333,7 +1333,11 @@ def _window_control(req, grant, selector, point=None):
             raise Refused("The control changed. Take a fresh snapshot.") from None
     elif selector == "point":
         grant.check_point(point)
-        surface = _WINDOW_GUARD.surface_at(req.get("window"), point, popups=req.get("popups") is True)
+        if req.get("popups") is True:
+            surface = _WINDOW_GUARD.surface_at(req.get("window"), point, popups=True)
+        else:  # the older callers' check, as it was
+            _WINDOW_GUARD.popup_refusal = None
+            surface = grant.hwnd if _WINDOW_DESKTOP.window_at(*point) == grant.hwnd else None
         if surface is None:
             if _WINDOW_GUARD.popup_refusal:
                 # Local log only: says why, never which window.
@@ -1378,7 +1382,9 @@ def _window_input_control(req, grant, selector, point, *, keys=None):
         raise Refused("The control is disabled.")
     if selector == "ref":
         point = ((bounds.left + bounds.right) // 2, (bounds.top + bounds.bottom) // 2)
-    options = {"popups": req.get("popups") is True} if selector == "point" else {}
+    # The final hit test must find the very window resolved above, not merely an acceptable one.
+    options = ({"popups": True, "surface": surface}
+               if selector == "point" and req.get("popups") is True else {})
     acted = _WINDOW_GUARD.act(req["window"], point=point, element=bounds, keys=keys,
                               focus=bounds if keys is not None else None, **options)
     _same_window(live, acted)
@@ -1405,6 +1411,9 @@ def _window_mouse(req, *, amount=None):
             raise Refused("The pointer is over a different control.")
     if amount is not None and _WINDOW_DESKTOP.foreground() != grant.hwnd:
         raise Refused("The target window must be in the foreground to scroll.")
+    if surface != grant.hwnd and _WINDOW_DESKTOP.foreground() != grant.hwnd:
+        # A pop-up counts only while its window is in front; the checks above take time.
+        raise Refused("The target window must be in the foreground.")
     _WINDOW_DESKTOP.require_idle_input()
     # Windows verification pending: SendInput mouse flags and wheel direction.
     backend = WindowsInput()
