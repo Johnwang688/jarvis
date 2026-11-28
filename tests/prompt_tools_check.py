@@ -479,6 +479,13 @@ def config_checks() -> None:
                 narrowed = config.narrow_prompt(prompt, held)
                 check(f"{label} describes screen_task only when offered (held={bool(held)})",
                       narrowed.count(config.V3_SCREEN_PARAGRAPH) == len(held))
+            for held in (set(), {"screen_task"}, chat.SCREEN_TOOLS,
+                         chat.SCREEN_TOOLS - {"screen_front"}):
+                narrowed = config.narrow_prompt(prompt, held)
+                direct = label == "v3 voice" and held == chat.SCREEN_TOOLS
+                check(f"{label} describes direct driving only when it holds every screen tool "
+                      f"(held={sorted(held)})",
+                      narrowed.count(config.V3_SCREEN_DIRECT_PARAGRAPH) == int(direct))
 
 
 def built_on_system_prompt() -> dict[str, str]:

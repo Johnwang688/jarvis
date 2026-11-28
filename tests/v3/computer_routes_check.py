@@ -96,9 +96,11 @@ class ComputerRoutesCheck(unittest.TestCase):
         code = self.grant()
         self.assertEqual(self.post(OWNER, {"action": "status"}),
                          (200, {"enabled": True, "driving": True, "bridge": True}))
-        self.assertEqual(self.post(DRIVER, {"op": "screenshot", "code": code}),
-                         (200, {"image_b64": SHOT["image_b64"], "size": [800, 600],
-                                "app": "notepad.exe", "title": "Notes"}))
+        status, screenshot = self.post(DRIVER, {"op": "screenshot", "code": code})
+        self.assertRegex(screenshot.pop("shot"), r"^[0-9a-f]{16}$")
+        self.assertEqual((status, screenshot), (200, {
+            "image_b64": SHOT["image_b64"], "size": [800, 600], "app": "notepad.exe", "title": "Notes",
+        }))
         self.assertEqual([op for op, _, _ in self.bridge.calls], ["windows", "window_screenshot"])
         self.assertEqual(self.bridge.calls[1][2]["window"], "b" * 16)
         for expected in (True, False):
@@ -237,8 +239,11 @@ class ComputerRoutesCheck(unittest.TestCase):
             {"n": 1, **label, "front": False, "access": "drivable"},
             {"n": 2, **label, "front": True, "access": "drivable"},
         ]}))
-        self.assertEqual(call("screenshot"), (200, {**label, "image_b64": SHOT["image_b64"],
-                                                   "size": SHOT["size"]}))
+        status, screenshot = call("screenshot")
+        self.assertRegex(screenshot.pop("shot"), r"^[0-9a-f]{16}$")
+        self.assertEqual((status, screenshot), (200, {
+            **label, "image_b64": SHOT["image_b64"], "size": SHOT["size"],
+        }))
         self.assertEqual(call("click"), (200, reply))
         click, = map(json.loads, at_click)
         self.assertEqual((click["state"], click["op"], click["x"], click["y"]), ("start", "click", 10, 20))

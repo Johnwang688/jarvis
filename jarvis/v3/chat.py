@@ -33,6 +33,7 @@ CALENDAR_WRITES = frozenset({"calendar_create", "calendar_update", "calendar_del
 GATED_TOOLS = frozenset({"vault_add", "vault_patch", "vault_archive"}) | CALENDAR_WRITES
 WORK_TOOLS = frozenset({"work_projects", "work_threads", "work_show", "message_list", "message_read"})
 HANDOFF_TOOLS = frozenset({"delegate", "screen_task"})
+SCREEN_TOOLS = frozenset({"screen_look", "screen_click", "screen_scroll", "screen_windows", "screen_front"})
 WORK_GATED = frozenset({"work_start", "work_send"}) | HANDOFF_TOOLS
 PC_GATED = frozenset({"app_open", "folder_open", "link_open"})
 BROWSER_ACTIONS = frozenset({"browser_press", "browser_fill"})
@@ -83,7 +84,7 @@ def _work_available(work):
         return False
 
 
-def available_tools(names=TOOL_NAMES, *, gated=False, work=None, browser_desk=None, phone=False):
+def available_tools(names=TOOL_NAMES, *, gated=False, work=None, browser_desk=None, phone=False, screen=False):
     if gated:
         names = names | GATED_TOOLS | PC_GATED
         if browser_desk is not None and browser_desk.available():
@@ -98,8 +99,10 @@ def available_tools(names=TOOL_NAMES, *, gated=False, work=None, browser_desk=No
                     if callable(getattr(work, planner, None))}
         if handoffs and (work_available or _t3_available()):
             names = names | handoffs
+    if screen:
+        names = (names | SCREEN_TOOLS) - {"screen_task"}
     if phone:
-        names = names - {"screen_task"}
+        names = names - ({"screen_task"} | SCREEN_TOOLS)
     return sorted(names if calendar_available() else names - (CALENDAR_TOOLS | CALENDAR_WRITES))
 
 

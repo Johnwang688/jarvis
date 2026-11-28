@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 from threading import Lock
+from time import sleep
 from typing import Annotated, Callable, Iterable
 from uuid import uuid4
 
@@ -23,12 +24,12 @@ from jarvis.context import ContextPolicy
 from jarvis.tools.clock import get_datetime
 from jarvis.v2.browser.policy import MAX_URL as BROWSER_URL_LIMIT
 
-from . import pc, vault
+from . import pc, screen, vault
 from .approval_card import build_card, card_target, card_text
 from .approvals import digest
 from .chat import (
     BROWSER_ACTIONS, BROWSER_GATED, BROWSER_PAGE_TOOLS, CALENDAR_WRITES, CLEAN_RESULT_TOOLS, GATED_TOOLS,
-    HANDOFF_TOOLS, PC_GATED, TOOL_NAMES, WORK_GATED, WORK_TOOLS,
+    HANDOFF_TOOLS, PC_GATED, SCREEN_TOOLS, TOOL_NAMES, WORK_GATED, WORK_TOOLS,
     available_tools, calendar_available,
 )
 from .computer import ComputerError
@@ -58,6 +59,15 @@ BROWSER_PER_TURN = 12
 _BROWSER_TURN_ERROR = "Error: Only 12 browser tool calls are allowed per chat turn."
 _DELEGATE_TURN_ERROR = "Only 3 tasks may be handed off per turn."
 _SCREEN_OFF = "Error: Desktop driving is off. The owner turns it on with jarvis voice start."
+_SCREEN_STOP = "The chat turn is stopping."
+_SCREEN_SUMMARIES = {
+    "screen_look": "Looked at the screen.",
+    "screen_click": "Clicked on the screen.",
+    "screen_scroll": "Scrolled the screen.",
+    "screen_windows": "Listed the windows.",
+    "screen_front": "Switched windows.",
+}
+_SCREEN_ACTIONS = {"screen_click", "screen_scroll", "screen_front"}
 DELEGATE_REMINDER = "If you cannot finish this yourself, hand it off with delegate and tell the owner you did."
 # Chat has no file reader. An existing non-directory makes v1's context
 # policy truncate old results without creating shared spill files.
@@ -134,6 +144,9 @@ class _TurnTools:
     browser_calls: int = 0
     owner_texts: Callable[[], Iterable[str]] = tuple
     computer: object = None
+    latest_picture: Callable[[], screen.Picture | None] = lambda: None
+    set_picture: Callable[[screen.Picture | None], None] = lambda picture: None
+    screen_sleep: Callable[[float], None] = sleep
 
     @cached_property
     def memory(self):
@@ -722,6 +735,129 @@ def _screen_ready(turn):
     return status["enabled"] and status["driving"] and status["bridge"]
 
 
+def _screen_reason(exc, code):
+    reason = untrusted.strip_invisible(str(exc))
+    return reason.replace(code, "[redacted]") if code else reason
+
+
+def _screen_call(run):
+    turn = _TURN.get()
+    if turn is None:
+        return tools.ToolResult("Error: No chat turn is bound.")
+    code = None
+    try:
+        if turn.phone_input():
+            return tools.ToolResult(f"Refused: {pc.PHONE_REFUSAL}")
+        if not _screen_ready(turn):
+            return tools.ToolResult(_SCREEN_OFF)
+        if turn.stop():
+            return tools.ToolResult(f"Error: {_SCREEN_STOP}")
+        code = turn.computer.thread_code()
+        return run(turn, code, lambda: not turn.stop())
+    except ComputerError as exc:
+        reason = _screen_reason(exc, code)
+        return tools.ToolResult(reason if reason.startswith("Refused:") else f"Error: {reason}")
+    except Exception:
+        return tools.ToolResult(f"Error: {_TOOL_FAILED}")
+
+
+def _screen_label(text, code):
+    return card_text(" ".join(_screen_reason(text, code).split()), limit=200)
+
+
+def _screen_window(app, title, code):
+    return f"{_screen_label(app, code)} - {_screen_label(title, code)}"
+
+
+def _screen_picture(turn, code, wanted, *, action=None):
+    turn.set_picture(None)
+    try:
+        if action is not None:
+            turn.screen_sleep(0.4)
+            if turn.stop():
+                raise ComputerError(_SCREEN_STOP)
+        picture = screen.picture(turn.computer.screenshot(code, wanted=wanted))
+    except Exception as exc:
+        if action is None:
+            raise
+        reason = _screen_reason(exc, code) if isinstance(exc, ComputerError) else _TOOL_FAILED
+        return tools.ToolResult(f"{action} Could not look again: {reason}")
+    # Keep only what the next coordinate call needs.
+    turn.set_picture(replace(picture, image_b64="", app="", title=""))
+    text = action if action is not None else (
+        f"Window in front: {_screen_window(picture.app, picture.title, code)}."
+    )
+    return tools.ToolResult(f"{text} Picture {picture.width}x{picture.height}.", picture.image_b64)
+
+
+def screen_look() -> tools.ToolResult:
+    """Look at the window in front on the desk PC. Returns a picture of it."""
+    return _screen_call(_screen_picture)
+
+
+def _screen_mouse(turn, code, wanted, *, op, x, y, amount=None):
+    picture = turn.latest_picture()
+    if picture is None:
+        raise ComputerError("Look at the screen first.")
+    wx, wy = screen.window_point(picture, x, y)
+    if op == "click":
+        result = turn.computer.click(code, wx, wy, shot=picture.shot, wanted=wanted)
+        action = "Clicked"
+    else:
+        result = turn.computer.scroll(code, wx, wy, amount, shot=picture.shot, wanted=wanted)
+        action = f"Scrolled {amount} at"
+    control = result["control"]
+    name, role = (_screen_label(control[key], code) for key in ("name", "role"))
+    window = _screen_window(result["app"], result["title"], code)
+    sentence = f"{action} {name} ({role}) in {window}."
+    return _screen_picture(turn, code, wanted, action=sentence)
+
+
+def screen_click(
+    x: Annotated[int, "Pixels from the left edge of the latest picture."],
+    y: Annotated[int, "Pixels from the top edge of the latest picture."],
+) -> tools.ToolResult:
+    """Left-click a point in the latest picture. Returns a new picture."""
+    return _screen_call(partial(_screen_mouse, op="click", x=x, y=y))
+
+
+def screen_scroll(
+    x: Annotated[int, "Pixels from the left edge of the latest picture."],
+    y: Annotated[int, "Pixels from the top edge of the latest picture."],
+    amount: Annotated[int, "Wheel notches, 1 to 100. Negative scrolls down, positive up."],
+) -> tools.ToolResult:
+    """Turn the mouse wheel at a point in the latest picture. Returns a new picture."""
+    return _screen_call(partial(_screen_mouse, op="scroll", x=x, y=y, amount=amount))
+
+
+def screen_windows() -> str:
+    """List the open windows on the desk PC, numbered."""
+    def run(turn, code, wanted):
+        lines = []
+        for row in turn.computer.windows(code, wanted=wanted):
+            label = f"{row['n']}. {_screen_window(row['app'], row['title'], code)}"
+            if row["front"]:
+                label += " (in front)"
+            if row["access"] == "see_only":
+                label += " (see only)"
+            lines.append(label)
+        return tools.ToolResult("\n".join(lines))
+
+    return _screen_call(run).text
+
+
+def screen_front(
+    n: Annotated[int, "Window number from the latest screen_windows list."],
+) -> tools.ToolResult:
+    """Bring a listed window to the front. Returns a picture of it."""
+    def run(turn, code, wanted):
+        result = turn.computer.front(code, n, wanted=wanted)
+        window = _screen_window(result["app"], result["title"], code)
+        return _screen_picture(turn, code, wanted, action=f"Brought {window} to the front.")
+
+    return _screen_call(run)
+
+
 @_work_tool
 def screen_task(
     task: Annotated[str, "What to look at or do on the desk PC's screen, 1 to 4,000 characters after trimming."],
@@ -1099,6 +1235,9 @@ _WRAPPERS = {fn.__name__: fn for fn in (
     calendar_list, calendar_free, brief_post,
 )}
 _WORK_WRAPPERS = {fn.__name__: fn for fn in (work_projects, work_threads, work_show, message_list, message_read)}
+_SCREEN_WRAPPERS = {fn.__name__: fn for fn in (
+    screen_look, screen_click, screen_scroll, screen_windows, screen_front,
+)}
 _GATED_WRAPPERS = {fn.__name__: fn for fn in (
     vault_add, vault_patch, vault_archive, calendar_create, calendar_update, calendar_delete,
     work_start, work_send, delegate, screen_task, app_open, folder_open, link_open,
@@ -1116,6 +1255,9 @@ def _validate_toolset():
     if (_ALL_GATED != _GATED_WRAPPERS.keys() or _ALL_GATED != _POLICY_KINDS.keys()
             or GATED_TOOLS & WORK_GATED or _ALL_GATED & (reads | tools.PARALLEL_SAFE)):
         raise RuntimeError("The v3 chat gated toolset is invalid.")
+    if (SCREEN_TOOLS != _SCREEN_WRAPPERS.keys() or SCREEN_TOOLS != _SCREEN_SUMMARIES.keys()
+            or SCREEN_TOOLS & (reads | _ALL_GATED | tools.PARALLEL_SAFE)):
+        raise RuntimeError("The v3 voice screen toolset is invalid.")
     clock_tool = tools.REGISTRY.get("get_datetime")
     if clock_tool is None or clock_tool.dangerous or clock_tool.func is not get_datetime:
         raise RuntimeError("The v3 chat clock tool is missing or unsafe.")
@@ -1127,7 +1269,7 @@ _validate_toolset()
 def register_tools(*, include_gated=True):
     with _REGISTRATION:
         _validate_toolset()
-        wrappers = _WRAPPERS | _WORK_WRAPPERS
+        wrappers = _WRAPPERS | _WORK_WRAPPERS | _SCREEN_WRAPPERS
         if include_gated:
             wrappers.update(_GATED_WRAPPERS)
         for name, fn in wrappers.items():
@@ -1220,12 +1362,15 @@ def chat_tool_end(name, detail, offered, turn, record_outside_text, emit, *, sho
         summary = "Read coding work information."
     if ok and name in BROWSER_PAGE_TOOLS:
         summary = "Browser call completed."
+    if offered and name in SCREEN_TOOLS:
+        summary = _SCREEN_SUMMARIES[name]
     if name == "brief_post" and detail == _BRIEF_LIMIT_ERROR:
         summary = "Only two briefs may be posted per turn."
     refused = not offered or detail.startswith(("Refused", "The user declined"))
     emit("tool_end", name=shown_name, ok=ok, summary=summary,
          outcome="ok" if ok else "refused" if refused else "failed",
-         changes_state=(name in _ALL_GATED and name != "browser_read") or name == "brief_post")
+         changes_state=(name in _ALL_GATED and name != "browser_read") or name == "brief_post"
+         or (offered and name in _SCREEN_ACTIONS))
     if turn.auto_action is not None and turn.auto_action["tool"] == name:
         if ok:
             emit("auto", **turn.auto_action)

@@ -17,7 +17,7 @@ import a6c1_acceptance_check as chat_fixture
 import voice_brain_check as voice_fixture
 
 from jarvis import config
-from jarvis.v3 import claude_jobs, daemon, desk_bridge, pc, phone_routes, policy, t3_client
+from jarvis.v3 import chat, claude_jobs, daemon, desk_bridge, pc, phone_routes, policy, t3_client
 from jarvis.v3.computer import ComputerDrive, ComputerError
 from jarvis.v3.feed import Feed
 from jarvis.v3.voice.claude_brain import ClaudeVoiceBrain
@@ -564,7 +564,7 @@ class ScreenChatCheck(chat_fixture.Base):
         self.assertEqual(self.t3.start.call_count, 3)
         self.assertEqual(len([event for event in service.events(0)["events"] if event["kind"] == "auto"]), 3)
 
-    def test_desk_and_voice_offer_screen_task_and_voice_uses_voice_origin(self):
+    def test_desk_offers_screen_task_and_voice_drives_directly(self):
         self.drive.ensure_started()
         service = self.desk(chat_fixture.reply("Ready."))
         service.send("What can you do with the screen?")
@@ -572,28 +572,34 @@ class ScreenChatCheck(chat_fixture.Base):
         request = self.model.seen[0]
         self.assertIn("screen_task", service.snapshot()["tools"])
         self.assertIn("screen_task", request["tools"])
+        self.assertFalse(set(request["tools"]) & chat.SCREEN_TOOLS)
         self.assertEqual(request["messages"][0]["content"].count(config.V3_SCREEN_PARAGRAPH), 1)
         self.enterContext(patch.object(claude_jobs, "resolve_native_cli", return_value="/example/bin/fake-claude"))
         self.enterContext(patch.object(claude_jobs, "cli_version_status", return_value="ok"))
         spawn = self.enterContext(patch("subprocess.Popen", side_effect=AssertionError("real child process")))
         self.addCleanup(spawn.assert_not_called)
         factory = voice_fixture.Factory()
-        factory.scripts.append(voice_fixture.script(("", [SCREEN])))
+        self.desktop.request = Mock(return_value={"windows": [
+            {"window": "fake-window", "app": "example.exe", "title": "Example",
+             "access": "drivable", "front": True},
+        ]})
+        factory.scripts.append(voice_fixture.script(("", [("screen_windows", {})])))
         brain = ClaudeVoiceBrain(self.v3, approvals=self.broker, work=self.work, computer=self.drive,
                                  client_factory=factory, wall_clock=self.clock)
         self.addCleanup(brain.close)
         events = voice_fixture.Recorder()
         brain.subscribe(events)
         turn = brain.send("What is on the screen?", steer=True, input_id="fixture", fresh_after=600)
-        self.approve()
         events.wait("reply", turn=turn)
         client = factory.clients[-1]
-        self.assertIn(voice_fixture.PREFIX + "screen_task", client.options.allowed_tools)
-        self.assertEqual(client.options.system_prompt.count(config.V3_SCREEN_PARAGRAPH), 1)
-        self.assertEqual(client.results[-1][1], RESULT)
-        thread, = self.ledger.threads()
-        self.assertEqual((thread.drive, thread.origin), (True, "voice"))
-        self.t3.start.assert_called_once()
+        self.assertNotIn(voice_fixture.PREFIX + "screen_task", client.options.allowed_tools)
+        self.assertTrue({voice_fixture.PREFIX + name for name in chat.SCREEN_TOOLS}
+                        <= set(client.options.allowed_tools))
+        self.assertNotIn(config.V3_SCREEN_PARAGRAPH, client.options.system_prompt)
+        self.assertEqual(client.options.system_prompt.count(config.V3_SCREEN_DIRECT_PARAGRAPH), 1)
+        self.assertEqual(client.results[-1][1], "1. example.exe - Example (in front)")
+        self.assertEqual(self.ledger.threads(), [])
+        self.t3.start.assert_not_called()
 
 
 

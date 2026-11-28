@@ -246,3 +246,25 @@ connection. Use `jarvis computer start` separately when you need a driving grant
 
 The daemon reuses an existing bridge and stops the bridge it launched on
 shutdown. A bridge launched by `jarvis bridge start` stays up when voice stops.
+
+## 2026-11-28 — Voice drives the screen directly (3.21.0)
+
+The voice brain holds `screen_look`, `screen_click`, `screen_scroll`,
+`screen_windows` and `screen_front`. They call the daemon's `ComputerDrive`
+directly. Looks return a picture with a longest side of at most 1280 pixels.
+Click and scroll use the screenshot they were aimed with, then look again.
+The owner's decision keeps individual actions free of approval cards. The
+window guard, the action log and the voice prompt govern driving. Screen
+results count as outside text, and a turn that calls a screen tool has a
+30-step limit. Phone and desk chat lack these tools, and so does a voice
+brain that has no approval broker. The desk chat handoff
+and the existing command syntax remain available.
+
+When the owner speaks during a screen turn, the turn's stop is checked under
+the bridge's send gate immediately before each request is written, so no later
+request of that turn goes out. A request that already passed that check when
+he spoke is still written; closing that last instant would mean holding the
+send gate while cancelling, which is not done.
+
+Built and tested with fakes. Live behavior is unverified. Typing and key
+presses remain out of scope.
