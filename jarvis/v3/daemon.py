@@ -18,6 +18,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import subprocess
 import threading
 import time
 from typing import Callable
@@ -25,12 +26,12 @@ from typing import Callable
 from jarvis import config
 from jarvis.desktop import DesktopSession
 from windows.v3voice_problems import PROBLEMS, UNKNOWN
-from . import hud, owner_routes
+from . import desk_bridge, hud, owner_routes
 from .approvals import ApprovalBroker
 from .browser.desk import BrowserDesk
 from .browser.service import BrowserService
 from .chat import ChatService
-from .computer import ComputerActionLog, ComputerDrive
+from .computer import ComputerActionLog, ComputerDrive, ComputerError
 from .executor import Executor, Worker as ExecutorWorker
 from .jobs import Job, Scheduler, default_jobs, idle_seconds
 from .logins import Store
@@ -376,6 +377,8 @@ class Daemon:
             desktop_port = 0
         self.desktop = DesktopSession(port=desktop_port, managed=True)
         self._computer_online = False
+        self._bridge_lock = threading.Lock()
+        self._bridge_process = None
         self._data_dir = Path(config.V3_DIR if data_dir is None else data_dir)
         self.computer = ComputerDrive(self.desktop,
                                       enabled=lambda: self._computer_online and config.desktop_drive(),
@@ -547,7 +550,8 @@ class Daemon:
         desk = BrowserDesk(self.browser, store_factory=Store.system, feed_post=self._post_browser_feed)
         return ChatService(self._chats_root, approvals=ApprovalBroker(log=self._data_dir / "approvals.jsonl"),
                            work=WorkService(registry=Registry(root / "projects.json"),
-                                            ledger=Ledger(root / "threads.jsonl")), browser_desk=desk)
+                                            ledger=Ledger(root / "threads.jsonl")), browser_desk=desk,
+                           computer=self.computer)
 
     def _post_browser_feed(self, *, actor, **fields):
         return self._get_feed().post(fields, actor=actor)
@@ -566,7 +570,7 @@ class Daemon:
         from .voice.turns import VoiceTurns
 
         brain = ClaudeVoiceBrain(self._data_dir, approvals=self._chat.approvals, work=self._chat.work,
-                                 calendar=self._chat._calendar)
+                                 calendar=self._chat._calendar, computer=self.computer)
         discard = lambda *_args, **_fields: None
         turns = VoiceTurns(brain, on_event=discard)
         work = self._chat.work
@@ -673,19 +677,57 @@ class Daemon:
     def _voice_helper(self, action):
         from .voice.installation import HelperUnavailable
 
-        link = self._voice_link
-        if link is None:
-            return 503, {"message": "The voice link is unavailable."}
-        if action == "stop":
-            if link.request_quit():
-                return 200, {"message": "Asked the Windows voice helper to quit."}
-            return 200, {"message": "No Windows voice helper is connected."}
+        with self._bridge_lock:
+            link = self._voice_link
+            if link is None:
+                return 503, {"message": "The voice link is unavailable."}
+            if action == "stop":
+                message = ("Asked the Windows voice helper to quit." if link.request_quit()
+                           else "No Windows voice helper is connected.")
+                stopped = self.computer.stop("voice stopped")
+                self._stop_bridge_process()
+                if stopped:
+                    message += " Desktop driving stopped."
+                return 200, {"message": message}
+            try:
+                started = link.launch_helper()
+            except HelperUnavailable as error:
+                return 409, {"message": str(error)}
+            message = ("Started the Windows voice helper." if started
+                       else "The Windows voice helper is already starting or connected.")
+            if self.computer.status()["enabled"]:
+                message += " " + self._start_voice_driving()
+            return 200, {"message": message}
+
+    def _start_voice_driving(self):
         try:
-            started = link.launch_helper()
-        except HelperUnavailable as error:
-            return 409, {"message": str(error)}
-        message = "Started the Windows voice helper." if started else "The Windows voice helper is already starting or connected."
-        return 200, {"message": message}
+            if not self.desktop.connected and (
+                self._bridge_process is None or self._bridge_process.poll() is not None
+            ):
+                self._bridge_process = desk_bridge.launch(config.DESKTOP_PORT)
+            self.computer.ensure_started()
+        except (desk_bridge.BridgeUnavailable, ComputerError) as error:
+            return f"Desktop driving is not on: {error}"
+        if self.desktop.connected:
+            return "Desktop driving is on."
+        return "Desktop driving is on; the Windows bridge is starting."
+
+    def _stop_bridge_process(self):
+        process = self._bridge_process
+        if process is None:
+            return
+        try:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=1)
+        except (OSError, subprocess.SubprocessError):
+            LOG.warning("Could not stop the Windows desktop bridge process.")
+            return
+        self._bridge_process = None
 
     def start(self) -> None:
         with self._lock:
@@ -748,8 +790,10 @@ class Daemon:
 
     def stop(self) -> None:
         with self._lock:
-            self._computer_online = False
-            self.computer.stop("daemon shutdown")
+            with self._bridge_lock:
+                self._computer_online = False
+                self.computer.stop("daemon shutdown")
+                self._stop_bridge_process()
             self.desktop.stop()
             if self._voice_link is not None:
                 try:

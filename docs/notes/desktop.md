@@ -203,3 +203,18 @@ Second run by the owner, the same day, on 3.18.1:
 
 The daemon routes and the `jarvis computer` commands themselves have not been
 run against a real bridge: the check calls `ComputerDrive` in its own process.
+
+2026-11-28, the next change (3.19.0). When desktop driving is enabled for the
+daemon, `jarvis voice start` launches the paired Windows bridge if needed and
+starts a grant if one is absent. `jarvis voice stop` ends the grant and any bridge
+process the daemon launched. Desk chat and voice can hand a screen task to a
+GPT-6.2 Sol thread in the general workspace with `screen_task`. The thread's
+first message includes the driving guide instruction and the grant code.
+The code is in that T3 thread and in none of Jarvis's own files, so anyone who
+can read that thread can drive while the grant is on. What the driver reports
+comes back to Jarvis like any hand-off, with anything shaped like a driving
+code blanked first. Phone turns are refused. Both are the owner's decisions of
+2026-11-28: driving comes on with voice, and Jarvis by voice or chat hands
+screen work to a Sol thread rather than looking itself. Tested with fakes.
+Live behavior is unverified, including whether the bridge runs under
+`pythonw.exe` without a console.

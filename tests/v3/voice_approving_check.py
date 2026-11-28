@@ -158,7 +158,7 @@ class ApprovalAnswers(BrokerFixture):
 
     def test_click_only_kinds_and_current_chat_tools(self):
         expected = {"calendar_create", "calendar_update", "calendar_delete",
-                    "vault_add", "vault_patch", "vault_archive", "work_start", "work_send", "delegate",
+                    "vault_add", "vault_patch", "vault_archive", "work_start", "work_send", "delegate", "screen_task",
                     "app_open", "folder_open", "link_open"}
         browser = {"browser_open", "browser_read", "browser_follow", "browser_sign_in",
                    "browser_press", "browser_fill"}

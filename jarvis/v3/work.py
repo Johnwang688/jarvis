@@ -32,7 +32,7 @@ from jarvis import config, untrusted
 
 from . import t3_client
 from ._paths import open_directory
-from .work_status import FINAL as _FINAL_STATUSES, category as work_category
+from .work_status import FINAL as _FINAL_STATUSES, category as work_category, scrub_drive_messages
 
 
 _REGISTRY_LIMIT = 256 * 1024
@@ -78,6 +78,16 @@ DELEGATE_PROMPT = (
     "what, if anything, is left."
 )
 _DELEGATE_ORIGINS = frozenset({"desk", "voice", "phone"})
+_DRIVE_ORIGINS = frozenset({"desk", "voice"})
+DRIVE_PROMPT = (
+    "The owner asked Jarvis for this task on their Windows desktop. Jarvis handed it to you to do in the background. "
+    "You can see and act on the desktop with the `jarvis computer` commands in your shell. First run "
+    "`jarvis computer guide` and follow it. Every command needs the driving code, which is the last line "
+    "of this message: set it once with `export JARVIS_COMPUTER_CODE=<code>`. Do not repeat the code anywhere, "
+    "including your summary. If a command says the grant ended, stop and say so. If something you need "
+    "is missing or the task is unsafe or unclear, stop and say what you need instead of guessing. Finish "
+    "with a short, plain summary of what you did, what you saw, and what, if anything, is left."
+)
 _STATUS_FIELDS = _EVENT_FIELDS | {"status", "waiting_on_owner"}
 _UNKNOWN_THREAD = "That is not a thread Jarvis started."
 _WRONG_THREAD = "T3 returned a different thread than requested."
@@ -116,6 +126,7 @@ class Thread:
     delegated: bool = False
     origin: str | None = None
     noticed_categories: frozenset[str] = frozenset()
+    drive: bool = False
 
 
 def _checked(call, *args, **kwargs):
@@ -417,7 +428,7 @@ def _event(row):
         raise WorkError("Invalid work ledger time.")
     _checked(t3_client._arg, row.get("thread_id"))
     if (kind == "start" and _START_FIELDS <= row.keys() <= _START_FIELDS | {
-        "message", "notice_key", "fallback", "relay_sha256", "delegated", "origin",
+        "message", "notice_key", "fallback", "relay_sha256", "delegated", "origin", "drive",
     }):
         _checked(t3_client._arg, row["run_id"])
         _name(row["project"])
@@ -429,6 +440,11 @@ def _event(row):
             origin = row.get("origin")
             if row.get("delegated") is not True or message or not isinstance(origin, str) or origin not in _DELEGATE_ORIGINS:
                 raise WorkError("Invalid delegation in work ledger.")
+        if "drive" in row and (
+            row["drive"] is not True or row.get("delegated") is not True
+            or row["origin"] not in _DRIVE_ORIGINS or row["project"] != _WORKSPACE_PROJECT
+        ):
+            raise WorkError("Invalid driver thread in work ledger.")
         if (type(message) is bool
                 and (not message or row["branch"] is None
                      or ("notice_key" in row and "relay_sha256" in row and "fallback" not in row))
@@ -469,6 +485,7 @@ def _fold(lines):
                 row.get("message", False), row.get("notice_key"),
                 fallback=row.get("fallback"), relay_sha256=row.get("relay_sha256"),
                 delegated=row.get("delegated", False), origin=row.get("origin"),
+                drive=row.get("drive", False),
             ))
         elif thread_id in threads:
             thread = threads[thread_id]
@@ -677,19 +694,39 @@ class WorkService:
         return replace(self.current_project(name), provider=_DELEGATE_PROVIDER, model=_DELEGATE_MODEL)
 
     def plan_delegate(self, task, project=None):
+        return self._plan_handoff(task, project, DELEGATE_PROMPT)
+
+    def plan_drive(self, task):
+        return self._plan_handoff(task, None, DRIVE_PROMPT)
+
+    def _plan_handoff(self, task, project, prompt):
         title = _delegation_task(task)
         registered = self._delegate_project(project)
-        plan = self._plan_start(registered, title, f"{DELEGATE_PROMPT}\n\n{task}", True)
+        plan = self._plan_start(registered, title, f"{prompt}\n\n{task}", True)
         self._ledger.check_delegate_day(self._clock())
         return dict(plan, task=task, named=project is not None)
 
     def start_delegate(self, preview, *, origin, guard=None):
+        if not isinstance(origin, str) or origin not in _DELEGATE_ORIGINS:
+            raise WorkError("Invalid delegation plan.")
+        return self._start_handoff(preview, origin, guard)
+
+    def start_drive(self, preview, *, origin, code, guard=None):
+        if not isinstance(origin, str) or origin not in _DRIVE_ORIGINS:
+            raise WorkError("Screen tasks are only available from desk chat or voice.")
+        if not isinstance(code, str) or not code or any(char.isspace() for char in code):
+            raise WorkError("Invalid desktop driving code.")
+        _checked(t3_client._message, code)
+        return self._start_handoff(preview, origin, guard, drive_code=code)
+
+    def _start_handoff(self, preview, origin, guard, *, drive_code=None):
         if (type(preview) is not dict or preview.keys() != _PLAN_FIELDS | {"task", "named"}
-                or type(preview["named"]) is not bool or origin not in _DELEGATE_ORIGINS):
+                or type(preview["named"]) is not bool or (drive_code is not None and preview["named"])):
             raise WorkError("Invalid delegation plan.")
         task = preview["task"]
         plan = {key: preview[key] for key in _PLAN_FIELDS}
-        if plan["title"] != _delegation_task(task) or plan["brief"] != f"{DELEGATE_PROMPT}\n\n{task}":
+        prompt = DELEGATE_PROMPT if drive_code is None else DRIVE_PROMPT
+        if plan["title"] != _delegation_task(task) or plan["brief"] != f"{prompt}\n\n{task}":
             raise WorkError("Invalid delegation plan.")
         with self._ledger.delegation():
             at = self._clock()
@@ -706,8 +743,11 @@ class WorkService:
                 workspace = self._registry.builtin_workspace(create=True)
                 target = self._confirm_builtin_project(workspace, title="Jarvis workspace",
                                                        label="Jarvis workspace", guard=guard)
-            return self._start_plan(plan, project, guard=guard, at=at, target=target,
-                                    mark={"delegated": True, "origin": origin})
+            mark = {"delegated": True, "origin": origin}
+            if drive_code is not None:
+                mark["drive"] = True
+            return self._start_plan(plan, project, guard=guard, at=at, target=target, mark=mark,
+                                    drive_code=drive_code)
 
     def message_delivery(self):
         return self._ledger.message_delivery()
@@ -777,12 +817,15 @@ class WorkService:
                            at=at, target=target, mark=mark)
 
     def _start(self, project, title, brief, branch, options, *, guard=None, at=None, target=None, mark=None,
-               prompt=None):
+               prompt=None, drive_code=None):
         raw = _message(brief)
         if prompt is not None:
             # The plan's text limit applies to the brief. Hash the full text T3 receives.
             raw = _checked(t3_client._message, prompt)
         brief_sha256 = hashlib.sha256(raw).hexdigest()
+        if drive_code is not None:
+            # Keep the code out of the plan, including the brief hashed for the ledger.
+            prompt = f"{brief}\n\nDriving code: {drive_code}"
         if guard is not None:
             guard()
         run = _checked(self._t3.start, target if target is not None else project.path,
@@ -791,6 +834,8 @@ class WorkService:
         at = self._clock() if at is None else at
         thread_id, run_id = run.thread_id, run.run_id
         if not all(isinstance(value, str) and _T3_ID.fullmatch(value) for value in (thread_id, run_id)):
+            raise WorkError("T3 started work but returned an invalid thread id.")
+        if drive_code is not None and (drive_code in thread_id or drive_code in run_id):
             raise WorkError("T3 started work but returned an invalid thread id.")
         try:
             self._ledger.get(thread_id)
@@ -815,10 +860,17 @@ class WorkService:
         return self._ledger.threads(project)
 
     def show(self, thread_id, *, messages=4) -> t3_client.State:
-        self._ledger.get(thread_id)
+        thread = self._ledger.get(thread_id)
         state = _checked(self._t3.show, thread_id, messages=messages)
         if state.thread_id != thread_id:
             raise WorkError(_WRONG_THREAD)
+        if thread.drive:
+            # The first message contains a grant code, and later text can echo it: what Jarvis
+            # reads back has that shape blanked, and the other fields come from its own ledger.
+            if state.status not in t3_client.RUNNING | t3_client.SETTLED:
+                raise WorkError("T3 returned an invalid thread status.")
+            return replace(state, title=thread.title, provider=_DELEGATE_PROVIDER, model=_DELEGATE_MODEL,
+                           messages=scrub_drive_messages(state.messages))
         return state
 
     def send(self, thread_id, message, *, guard=None) -> t3_client.Run:

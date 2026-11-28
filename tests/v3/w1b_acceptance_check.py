@@ -354,14 +354,14 @@ class Static(unittest.TestCase):
         from jarvis.v3 import chat, fastpath
         fastpath.register_tools()
         fastpath.register_tools()
-        gated = GATED | {"delegate"}
+        gated = GATED | {"delegate", "screen_task"}
         self.assertEqual((chat.WORK_TOOLS, chat.WORK_GATED), (frozenset(READS), frozenset(gated)))
         self.assertEqual((len(chat.GATED_TOOLS), len(fastpath.V3_TOOLS)), (6, 10))
         self.assertFalse(WORK & (chat.GATED_TOOLS | chat.TOOL_NAMES))
         schemas = {"work_projects": (set(), set()), "work_threads": ({"project"}, set()), "work_show": ({"thread_id", "messages"}, {"thread_id"}),
                    "message_list": (set(), set()), "message_read": ({"number"}, {"number"}),
                    "work_start": ({"project", "title", "brief", "worktree"}, {"project", "title", "brief"}), "work_send": ({"thread_id", "message"}, {"thread_id", "message"}),
-                   "delegate": ({"task", "project"}, {"task"})}
+                   "delegate": ({"task", "project"}, {"task"}), "screen_task": ({"task"}, {"task"})}
         defaults = set(tools.default_names())
         for name, (props, required) in schemas.items():
             entry = tools.REGISTRY[name]

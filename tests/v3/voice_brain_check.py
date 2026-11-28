@@ -659,6 +659,9 @@ class VoiceBrainCheck(unittest.TestCase):
             def plan_delegate(self, task, project=None):
                 return dict(project=project, named=True, title=task, task=task, path="/example/fixture")
 
+            def plan_drive(self, task):
+                return dict(project="jarvis-workspace", named=False, title=task, task=task, path="/example/fixture")
+
         self.token.touch()
         Vault(self.data / "vault").add(**ENTRY)
         gated = {
@@ -671,10 +674,12 @@ class VoiceBrainCheck(unittest.TestCase):
             "work_start": {"project": "fixture", "title": "Fixture run", "brief": "Run the fixture."},
             "work_send": {"thread_id": "42", "message": "Run the fixture."},
             "delegate": {"project": "fixture", "task": "Run the fixture."},
+            "screen_task": {"task": "Look at the window."},
         }
         self.assertEqual(set(gated), chat.GATED_TOOLS | chat.WORK_GATED)
         fake_calendar = Cal()
-        self.start(work=DelegatingWork(), calendar=lambda approve=None: CalendarTools(
+        computer = SimpleNamespace(status=lambda: {"enabled": True, "driving": True, "bridge": True})
+        self.start(work=DelegatingWork(), computer=computer, calendar=lambda approve=None: CalendarTools(
             request=fake_calendar, now=lambda: NOW, approve=approve))
         with patch.object(t3_client, "resolve", return_value="/example/bin/t3"):
             self.factory.scripts.append(script(("", [("vault_read", {"name": "example"})]), ("", tuple(gated.items()))))

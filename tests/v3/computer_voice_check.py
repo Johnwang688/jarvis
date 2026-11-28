@@ -1,0 +1,530 @@
+"""Check voice driving and gated screen hand-offs with a fake desktop and T3."""
+
+import ast
+import hashlib
+from itertools import count
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, call, patch
+
+import a6c1_acceptance_check as chat_fixture
+import voice_brain_check as voice_fixture
+
+from jarvis import config
+from jarvis.v3 import claude_jobs, daemon, desk_bridge, pc, phone_routes, policy, t3_client
+from jarvis.v3.computer import ComputerDrive, ComputerError
+from jarvis.v3.feed import Feed
+from jarvis.v3.voice.claude_brain import ClaudeVoiceBrain
+from jarvis.v3.voice.installation import HelperUnavailable
+from jarvis.v3.work import DELEGATE_DAILY_LIMIT, Ledger, Registry, WorkError, WorkService
+from jarvis.v3.work_watch import Watcher
+
+
+TASK = "Read the title of the front window."
+SCREEN = ("screen_task", {"task": TASK})
+OFF = "Error: Desktop driving is off. The owner turns it on with jarvis voice start."
+RESULT = f'Handed off to Sol to do on your screen: "{TASK}".'
+FAKE_CODE = "fake-fixture-driving-code"
+BRIEF = (
+    "The owner asked Jarvis for this task on their Windows desktop. Jarvis handed it to you to do in the background. "
+    "You can see and act on the desktop with the `jarvis computer` commands in your shell. First run "
+    "`jarvis computer guide` and follow it. Every command needs the driving code, which is the last line "
+    "of this message: set it once with `export JARVIS_COMPUTER_CODE=<code>`. Do not repeat the code anywhere, "
+    "including your summary. If a command says the grant ended, stop and say so. If something you need "
+    "is missing or the task is unsafe or unclear, stop and say what you need instead of guessing. Finish "
+    "with a short, plain summary of what you did, what you saw, and what, if anything, is left."
+    f"\n\n{TASK}"
+)
+
+
+class GrantCheck(unittest.TestCase):
+    def setUp(self):
+        self.enabled = True
+        self.drive = ComputerDrive(SimpleNamespace(connected=True), enabled=lambda: self.enabled)
+
+    def test_ensure_started_preserves_active_code(self):
+        self.assertTrue(self.drive.ensure_started())
+        code = self.drive.thread_code()
+        self.assertFalse(self.drive.ensure_started())
+        self.assertEqual(self.drive.thread_code(), code)
+        with self.drive._lock:
+            self.assertEqual(self.drive._grant_for_code(code).code, code)
+
+    def test_ensure_started_refuses_disabled_driving(self):
+        self.enabled = False
+        with self.assertRaisesRegex(ComputerError, r"^Desktop driving is switched off\.$"):
+            self.drive.ensure_started()
+
+    def test_thread_code_requires_a_started_enabled_grant(self):
+        with self.assertRaisesRegex(ComputerError, r"^Desktop driving is off\.$"):
+            self.drive.thread_code()
+        self.assertEqual(self.drive.start(), self.drive.thread_code())
+        self.enabled = False
+        with self.assertRaisesRegex(ComputerError, r"^Desktop driving is off\.$"):
+            self.drive.thread_code()
+
+    def test_thread_code_refuses_after_stop(self):
+        self.drive.start()
+        self.drive.stop()
+        with self.assertRaisesRegex(ComputerError, r"^Desktop driving is off\.$"):
+            self.drive.thread_code()
+
+
+class BridgeLaunchCheck(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.bridge = self.root / "bridge"
+        self.interop = self.root / "interop"
+        self.fallback = self.root / "fallback"
+        self.sockets = {self.interop, self.fallback}
+        self.python = self.bridge / "venv" / "Scripts" / "pythonw.exe"
+        self.marker = self.bridge / "run-bridge.cmd"
+        self.python.parent.mkdir(parents=True)
+        self.python.touch()
+        self.marker.touch()
+        self.repo = self.root / "repository"
+        self.win_bridge = r"C:\Example\Bridge"
+        self.win_script = r"\\example.invalid\fixture\windows\bridge.py"
+        self.enterContext(patch.multiple(config, DESKTOP_BRIDGE_DIR=self.win_bridge, REPO_ROOT=self.repo))
+        self.convert = self.enterContext(patch.object(desk_bridge, "_convert",
+                                                      side_effect=[str(self.bridge), self.win_script]))
+        self.spawn = self.enterContext(patch.object(desk_bridge.subprocess, "Popen"))
+        self.enterContext(patch.object(Path, "is_socket", autospec=True, side_effect=self.sockets.__contains__))
+        self.enterContext(patch.object(desk_bridge, "WSL_INTEROP_SOCKET", self.fallback))
+        self.enterContext(patch.dict(os.environ, {"WSL_INTEROP": str(self.interop), "D6_FIXTURE": "kept"}))
+
+    def test_launch_uses_fixed_argv_and_detaches_without_streams(self):
+        self.assertIs(desk_bridge.launch(19204), self.spawn.return_value)
+        self.convert.assert_has_calls([call("-u", self.win_bridge), call("-w", self.repo / "windows" / "bridge.py")])
+        self.spawn.assert_called_once_with(
+            [str(self.python), self.win_script, "127.0.0.1", "19204"], cwd=self.bridge,
+            env=os.environ.copy(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+
+    def test_invalid_interop_uses_fallback(self):
+        self.sockets.remove(self.interop)
+        desk_bridge.launch(19204)
+        self.assertEqual(self.spawn.call_args.kwargs["env"]["WSL_INTEROP"], str(self.fallback))
+
+    def test_missing_interop_or_failed_spawn_is_reported(self):
+        self.sockets.clear()
+        with self.assertRaisesRegex(desk_bridge.BridgeUnavailable, r"^Windows launch is unavailable\. Open WSL and retry\.$"):
+            desk_bridge.launch(19204)
+        self.spawn.assert_not_called()
+        self.sockets.add(self.fallback)
+        self.convert.side_effect = [str(self.bridge), self.win_script]
+        self.spawn.side_effect = OSError("fixture launch failure")
+        with self.assertRaisesRegex(desk_bridge.BridgeUnavailable, "^Windows launch is unavailable\\."):
+            desk_bridge.launch(19204)
+        self.spawn.assert_called_once()
+
+    def test_missing_folder_executable_or_launcher_is_reported(self):
+        for missing in ("folder", "executable", "launcher"):
+            with self.subTest(missing=missing):
+                path = self.bridge if missing != "folder" else self.root / "missing"
+                file = {"executable": self.python, "launcher": self.marker}.get(missing)
+                if file is not None:
+                    file.unlink()
+                self.convert.side_effect = [str(path)]
+                with self.assertRaisesRegex(
+                    desk_bridge.BridgeUnavailable, r"^The Windows bridge is not set up\. Run jarvis desktop setup\.$",
+                ):
+                    desk_bridge.launch(19204)
+                if file is not None:
+                    file.touch()
+        self.spawn.assert_not_called()
+
+    def test_bridge_initializes_when_there_is_no_stdout(self):
+        bridge = Path(__file__).resolve().parents[2] / "windows" / "bridge.py"
+        tree = ast.parse(bridge.read_text(encoding="utf-8"))
+        statements = [statement for statement in tree.body if any(
+            isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "sys"
+            and node.attr in {"stdout", "stderr"} for node in ast.walk(statement)
+        )]
+        self.assertTrue(statements)
+        initialize = compile(ast.Module(statements, []), str(bridge), "exec")
+        with patch.object(sys, "stdout", None), patch.object(sys, "stderr", None):
+            exec(initialize, {"sys": sys})
+
+
+class VoiceDriveCheck(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.desktop = SimpleNamespace(connected=False, stop=Mock())
+        with (patch.object(daemon, "DesktopSession", return_value=self.desktop),
+              patch.object(daemon.Daemon, "_new_voice", return_value=(None, None, None))):
+            self.d = daemon.Daemon(port=0, phone_host=None, data_dir=root, jobs=[], browser=Mock())
+        self.addCleanup(self.d.stop)
+        self.d._computer_online = True
+        self.link = self.d._voice_link = Mock()
+        self.link.launch_helper.return_value = True
+        self.process = Mock()
+        self.process.poll.return_value = None
+        self.launch = self.enterContext(patch.object(desk_bridge, "launch", return_value=self.process))
+        self.enabled = self.enterContext(patch.object(config, "desktop_drive", return_value=True))
+
+    def test_disabled_preserves_voice_reply(self):
+        self.enabled.return_value = False
+        self.assertEqual(self.d._voice_helper("start"), (200, {"message": "Started the Windows voice helper."}))
+        self.launch.assert_not_called()
+
+    def test_second_voice_start_keeps_the_bridge_and_code(self):
+        self.link.launch_helper.side_effect = [True, False]
+        self.assertEqual(self.d._voice_helper("start"), (200, {
+            "message": "Started the Windows voice helper. Desktop driving is on; the Windows bridge is starting.",
+        }))
+        code = self.d.computer.thread_code()
+        self.assertEqual(self.d._voice_helper("start"), (200, {
+            "message": "The Windows voice helper is already starting or connected. "
+                       "Desktop driving is on; the Windows bridge is starting.",
+        }))
+        self.assertEqual(self.d.computer.thread_code(), code)
+        self.launch.assert_called_once_with(config.DESKTOP_PORT)
+
+    def test_connected_bridge_is_neither_launched_nor_terminated(self):
+        self.desktop.connected = True
+        self.assertEqual(self.d._voice_helper("start"), (200, {
+            "message": "Started the Windows voice helper. Desktop driving is on.",
+        }))
+        self.assertEqual(self.d._voice_helper("stop"), (200, {
+            "message": "Asked the Windows voice helper to quit. Desktop driving stopped.",
+        }))
+        self.assertFalse(self.d.computer.status()["driving"])
+        self.assertTrue(self.desktop.connected)
+        self.launch.assert_not_called()
+        self.process.terminate.assert_not_called()
+
+    def test_launch_or_grant_failure_preserves_voice_success(self):
+        self.launch.side_effect = desk_bridge.BridgeUnavailable("Bridge fixture unavailable.")
+        self.assertEqual(self.d._voice_helper("start"), (200, {
+            "message": "Started the Windows voice helper. Desktop driving is not on: Bridge fixture unavailable.",
+        }))
+        self.assertFalse(self.d.computer.status()["driving"])
+        self.desktop.connected = True
+        with patch.object(self.d.computer, "ensure_started", side_effect=ComputerError("Grant fixture unavailable.")):
+            self.assertEqual(self.d._voice_helper("start"), (200, {
+                "message": "Started the Windows voice helper. Desktop driving is not on: Grant fixture unavailable.",
+            }))
+
+    def test_voice_helper_conflict_skips_driving(self):
+        self.link.launch_helper.side_effect = HelperUnavailable("Voice fixture unavailable.")
+        self.assertEqual(self.d._voice_helper("start"), (409, {"message": "Voice fixture unavailable."}))
+        self.launch.assert_not_called()
+        self.assertFalse(self.d.computer.status()["driving"])
+
+    def test_voice_stop_revokes_grant_and_escalates_an_owned_process(self):
+        self.d._voice_helper("start")
+        self.link.request_quit.return_value = False
+        self.process.wait.side_effect = [subprocess.TimeoutExpired(["fake-bridge"], 1), 0]
+        self.assertEqual(self.d._voice_helper("stop"), (200, {
+            "message": "No Windows voice helper is connected. Desktop driving stopped.",
+        }))
+        self.assertFalse(self.d.computer.status()["driving"])
+        self.assertEqual(self.process.mock_calls[-4:],
+                         [call.terminate(), call.wait(timeout=1), call.kill(), call.wait(timeout=1)])
+        self.assertEqual(self.d._voice_helper("stop"), (200, {"message": "No Windows voice helper is connected."}))
+        self.process.terminate.assert_called_once()
+
+    def test_daemon_stop_ends_the_launched_bridge(self):
+        self.d._voice_helper("start")
+        self.d.stop()
+        self.process.terminate.assert_called_once()
+        self.process.kill.assert_not_called()
+        self.assertFalse(self.d.computer.status()["driving"])
+
+
+class ScreenChatCheck(chat_fixture.Base):
+    def setUp(self):
+        super().setUp()
+        self.desktop = SimpleNamespace(connected=True)
+        self.enabled = True
+        self.drive = ComputerDrive(self.desktop, enabled=lambda: self.enabled)
+        root = self.v3 / "work"
+        self.ledger = Ledger(root / "threads.jsonl")
+        self.t3 = Mock(spec=t3_client.T3)
+        self.targets = {}
+        self.t3.project_at.side_effect = self.targets.get
+        self.t3.project_add.side_effect = self.register_t3
+        starts = count(1)
+        self.t3.start.side_effect = lambda *_args, **_kwargs: self.fake_run(next(starts))
+        self.work = WorkService(registry=Registry(root / "projects.json"), ledger=self.ledger,
+                                t3=self.t3, clock=self.clock)
+        self.enterContext(patch.object(t3_client, "resolve", return_value="/example/bin/fake-t3"))
+        invoke = self.enterContext(patch.object(t3_client.T3, "_invoke", side_effect=AssertionError("real T3")))
+        self.addCleanup(invoke.assert_not_called)
+
+    def register_t3(self, path, *, title):
+        self.targets[path] = "project-fixture-workspace"
+
+    @staticmethod
+    def fake_run(number):
+        return t3_client.Run(f"fixture-thread-{number}", f"fixture-run-{number}", "queued")
+
+    def desk(self, *steps, **options):
+        self.model = chat_fixture.Model(*steps)
+        kwargs = {"work": self.work, "approvals": self.broker, "computer": self.drive, **options}
+        return self.service(self.model, **kwargs)
+
+    def finish(self, service):
+        self.assertEqual(self.wait_idle(service), "idle")
+        return self.results()
+
+    def approve(self, decision="approve"):
+        card = self.next_card()
+        self.broker.answer(card["id"], card["digest"], decision)
+        return card
+
+    def test_plan_and_start_use_general_sol_workspace_and_exact_brief(self):
+        preview = self.work.plan_drive(TASK)
+        self.assertEqual((preview["project"], preview["title"], preview["brief"], preview["named"]),
+                         ("jarvis-workspace", TASK, BRIEF, False))
+        self.assertFalse(self.ledger.path.exists())
+        thread = self.work.start_drive(preview, origin="desk", code=FAKE_CODE)
+        self.t3.start.assert_called_once_with(
+            "project-fixture-workspace", f"{BRIEF}\n\nDriving code: {FAKE_CODE}",
+            provider="codex", model="gpt-6.2-sol", title=TASK,
+        )
+        self.assertEqual((thread.delegated, thread.drive, thread.origin), (True, True, "desk"))
+        self.assertEqual(self.ledger.get(thread.thread_id), thread)
+        self.assertEqual(thread.brief_sha256, hashlib.sha256(BRIEF.encode()).hexdigest())
+
+    def test_phone_origin_is_refused_by_work_service(self):
+        preview = self.work.plan_drive(TASK)
+        with self.assertRaisesRegex(WorkError, "only available from desk chat or voice"):
+            self.work.start_drive(preview, origin="phone", code=FAKE_CODE)
+        self.t3.start.assert_not_called()
+
+    def test_invalid_code_and_invalid_tasks_are_refused(self):
+        preview = self.work.plan_drive(TASK)
+        for code in (None, 123, "", "fake code", "fake\ncode", "fake\u2003code"):
+            with self.subTest(code=code), self.assertRaisesRegex(WorkError, "^Invalid desktop driving code"):
+                self.work.start_drive(preview, origin="desk", code=code)
+        for task in (" \n ", "x" * 4_001, "Hidden\u200b text"):
+            with self.subTest(task=task[:30]), self.assertRaises(WorkError):
+                self.work.plan_drive(task)
+        self.t3.project_add.assert_not_called()
+        self.t3.start.assert_not_called()
+
+    def test_echoed_code_in_t3_identifiers_is_rejected_without_record(self):
+        self.t3.start.side_effect = None
+        self.t3.start.return_value = t3_client.Run("fixture-thread", FAKE_CODE, "queued")
+        with self.assertRaisesRegex(WorkError, "^T3 started work but returned an invalid thread id"):
+            self.work.start_drive(self.work.plan_drive(TASK), origin="desk", code=FAKE_CODE)
+        self.assertEqual(self.ledger.threads(), [])
+
+    def test_daily_limit_is_shared_with_delegation_and_rechecked_at_start(self):
+        drive = self.work.plan_drive(TASK)
+        delegate = self.work.plan_delegate(TASK)
+        for _ in range(DELEGATE_DAILY_LIMIT - 1):
+            self.work.start_delegate(delegate, origin="desk")
+        self.work.start_drive(drive, origin="voice", code=FAKE_CODE)
+        with self.assertRaisesRegex(WorkError, "^Only 12"):
+            self.work.plan_drive(TASK)
+        with self.assertRaisesRegex(WorkError, "^Only 12"):
+            self.work.start_drive(drive, origin="voice", code=FAKE_CODE)
+        with self.assertRaisesRegex(WorkError, "^Only 12"):
+            self.work.plan_delegate(TASK)
+        self.assertEqual(self.t3.start.call_count, DELEGATE_DAILY_LIMIT)
+
+    def test_driving_off_refuses_without_approval(self):
+        policy.set_auto(self.policy_file, True)
+        ask = self.enterContext(patch.object(self.broker, "ask", wraps=self.broker.ask))
+        code = self.enterContext(patch.object(self.drive, "thread_code", wraps=self.drive.thread_code))
+        for mode in ("no binding", "no grant", "disabled", "disconnected"):
+            with self.subTest(mode=mode):
+                self.enabled = self.desktop.connected = True
+                self.drive.stop()
+                if mode != "no grant":
+                    self.drive.ensure_started()
+                self.enabled = mode != "disabled"
+                self.desktop.connected = mode != "disconnected"
+                service = self.desk(chat_fixture.reply(calls=[SCREEN]), chat_fixture.reply("Finished."),
+                                    computer=None if mode == "no binding" else self.drive)
+                service.new_session()
+                service.send("What is on the screen?")
+                self.assertEqual(self.finish(service)[-1], OFF)
+        ask.assert_not_called()
+        code.assert_not_called()
+        self.assertEqual(self.states(None), [])
+        self.t3.start.assert_not_called()
+
+    def test_denied_approval_does_not_read_the_code_or_start(self):
+        self.drive.ensure_started()
+        ask = self.enterContext(patch.object(self.broker, "ask", return_value=False))
+        code = self.enterContext(patch.object(self.drive, "thread_code", wraps=self.drive.thread_code))
+        service = self.desk(chat_fixture.reply(calls=[SCREEN]), chat_fixture.reply("Finished."))
+        service.send("What is on the screen?")
+        self.assertTrue(self.finish(service)[-1].startswith("The user declined"))
+        ask.assert_called_once()
+        code.assert_not_called()
+        self.t3.project_add.assert_not_called()
+        self.t3.start.assert_not_called()
+
+    def test_code_stays_in_t3_after_approved_desk_turn(self):
+        self.drive.ensure_started()
+        code = self.drive.thread_code()
+        ask = self.enterContext(patch.object(self.broker, "ask", wraps=self.broker.ask))
+        read_code = self.enterContext(patch.object(self.drive, "thread_code", wraps=self.drive.thread_code))
+        service = self.desk(chat_fixture.reply(calls=[SCREEN]), chat_fixture.reply("Finished."))
+        service.send("What is on the screen?")
+        card = self.next_card()
+        read_code.assert_not_called()
+        self.t3.start.assert_not_called()
+        self.assertEqual(card["card"]["title"], "Hand a desk PC screen task to Sol")
+        self.assertIn({"label": "Task", "value": TASK}, card["card"]["rows"])
+        self.assertNotIn(code, json.dumps(card))
+        self.assertNotIn(code, json.dumps(ask.call_args.kwargs["preview"]))
+        self.broker.answer(card["id"], card["digest"], "approve")
+        results = self.finish(service)
+        self.assertEqual(results[-1], RESULT)
+        self.assertNotIn(code, json.dumps(results))
+        self.assertNotIn(code, json.dumps(service.events(0)))
+        self.t3.start.assert_called_once_with(
+            "project-fixture-workspace", f"{BRIEF}\n\nDriving code: {code}",
+            provider="codex", model="gpt-6.2-sol", title=TASK,
+        )
+        thread, = self.ledger.threads()
+        self.assertEqual(thread.origin, "desk")
+        self.assertEqual(thread.brief_sha256, hashlib.sha256(BRIEF.encode()).hexdigest())
+
+        # What the driver saw comes back to Jarvis; the code, even echoed in a reply, does not.
+        self.t3.show.return_value = t3_client.State(
+            thread.thread_id, "completed", False, 0, code, code, code,
+            [("user", self.t3.start.call_args.args[1]),
+             ("assistant", f"The front window is Notepad with three lines. I used {code} as told.")],
+        )
+        service = self.desk(
+            chat_fixture.reply(calls=[("work_show", {"thread_id": thread.thread_id})]),
+            chat_fixture.reply("Finished."),
+        )
+        # The general-workspace thread is readable through the work tools when a project is registered.
+        registered = self.tmp / "fixture"
+        registered.mkdir()
+        Registry(self.ledger.path.with_name("projects.json")).add(
+            "fixture", registered, provider="codex", model="gpt-6.2-sol",
+        )
+        service.send("How did the screen task go?")
+        shown = self.finish(service)[-1]
+        self.assertIn("completed", shown)
+        self.assertIn("The front window is Notepad with three lines.", shown)
+        self.assertIn("[driving code]", shown)
+        self.assertNotIn(code, shown)
+        messages = Mock()
+        messages.send.return_value.outcome = "unavailable"
+        watcher = Watcher(ledger=self.ledger, t3=self.t3, feed=Feed(self.v3 / "feed"),
+                          clock=self.clock, messages=messages)
+        self.assertEqual(watcher.run().posted, 1)
+        messages.send.assert_called_once()
+        self.assertIn("The front window is Notepad with three lines.", repr(messages.send.call_args))
+        self.assertNotIn(code, repr(messages.send.call_args))
+        self.assertNotIn(code, json.dumps(service.events(0)))
+        for path in self.v3.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(code.encode(), path.read_bytes(), path.name)
+
+    def test_grant_revoked_while_approval_is_pending_starts_nothing(self):
+        self.drive.ensure_started()
+        service = self.desk(chat_fixture.reply(calls=[SCREEN]), chat_fixture.reply("Finished."))
+        service.send("What is on the screen?")
+        card = self.next_card()
+        self.drive.stop()
+        self.broker.answer(card["id"], card["digest"], "approve")
+        self.assertEqual(self.finish(service)[-1], OFF)
+        self.t3.start.assert_not_called()
+
+    def test_phone_omits_screen_tool_and_refuses_it_if_already_offered(self):
+        ask = self.enterContext(patch.object(self.broker, "ask", wraps=self.broker.ask))
+        service = self.desk(chat_fixture.reply(calls=[SCREEN]), chat_fixture.reply("Finished."))
+        self.drive.ensure_started()
+        service.send("What is on the screen?", phone=True)
+        self.assertIn("screen_task is not available to this agent", self.finish(service)[-1])
+        request = self.model.seen[0]
+        self.assertNotIn("screen_task", request["tools"])
+        self.assertNotIn(config.V3_SCREEN_PARAGRAPH, request["messages"][0]["content"])
+        self.assertNotIn("screen_task", phone_routes._chat(service.snapshot())["tools"])
+
+        def steer_from_phone(_messages):
+            service.send("Try from the phone.", phone=True)
+            return chat_fixture.reply(calls=[SCREEN])
+
+        service = self.desk(steer_from_phone, chat_fixture.reply("Finished."))
+        service.send("What is on the screen?")
+        self.assertIn(pc.PHONE_REFUSAL, self.finish(service)[-1])
+        self.assertIn("screen_task", self.model.seen[0]["tools"])
+        ask.assert_not_called()
+        self.t3.start.assert_not_called()
+
+    def test_shared_turn_limit_counts_both_handoffs(self):
+        policy.set_auto(self.policy_file, True)
+        self.drive.ensure_started()
+        delegate = ("delegate", {"task": "Check the fixture."})
+        service = self.desk(chat_fixture.reply(calls=[SCREEN, delegate, SCREEN, delegate, SCREEN]),
+                            chat_fixture.reply("Finished."))
+        service.send("Hand off these tasks.")
+        results = self.finish(service)
+        self.assertEqual(results[:3], [RESULT, 'Handed off to Sol: "Check the fixture.".', RESULT])
+        self.assertTrue(all("Only 3 tasks" in result for result in results[3:]), results)
+        self.assertEqual(len(results), 5)
+        self.assertEqual(self.t3.start.call_count, 3)
+        self.assertEqual(len([event for event in service.events(0)["events"] if event["kind"] == "auto"]), 3)
+
+    def test_desk_and_voice_offer_screen_task_and_voice_uses_voice_origin(self):
+        self.drive.ensure_started()
+        service = self.desk(chat_fixture.reply("Ready."))
+        service.send("What can you do with the screen?")
+        self.finish(service)
+        request = self.model.seen[0]
+        self.assertIn("screen_task", service.snapshot()["tools"])
+        self.assertIn("screen_task", request["tools"])
+        self.assertEqual(request["messages"][0]["content"].count(config.V3_SCREEN_PARAGRAPH), 1)
+        self.enterContext(patch.object(claude_jobs, "resolve_native_cli", return_value="/example/bin/fake-claude"))
+        self.enterContext(patch.object(claude_jobs, "cli_version_status", return_value="ok"))
+        spawn = self.enterContext(patch("subprocess.Popen", side_effect=AssertionError("real child process")))
+        self.addCleanup(spawn.assert_not_called)
+        factory = voice_fixture.Factory()
+        factory.scripts.append(voice_fixture.script(("", [SCREEN])))
+        brain = ClaudeVoiceBrain(self.v3, approvals=self.broker, work=self.work, computer=self.drive,
+                                 client_factory=factory, wall_clock=self.clock)
+        self.addCleanup(brain.close)
+        events = voice_fixture.Recorder()
+        brain.subscribe(events)
+        turn = brain.send("What is on the screen?", steer=True, input_id="fixture", fresh_after=600)
+        self.approve()
+        events.wait("reply", turn=turn)
+        client = factory.clients[-1]
+        self.assertIn(voice_fixture.PREFIX + "screen_task", client.options.allowed_tools)
+        self.assertEqual(client.options.system_prompt.count(config.V3_SCREEN_PARAGRAPH), 1)
+        self.assertEqual(client.results[-1][1], RESULT)
+        thread, = self.ledger.threads()
+        self.assertEqual((thread.drive, thread.origin), (True, "voice"))
+        self.t3.start.assert_called_once()
+
+
+
+class DriveCodeScrubCheck(unittest.TestCase):
+    def test_only_text_shaped_like_a_driving_code_is_blanked(self):
+        from jarvis.v3.work_status import scrub_drive_messages
+
+        import secrets as real_secrets
+        for _ in range(50):
+            code = real_secrets.token_urlsafe(32)
+            shaped = any(c.isdigit() for c in code) and any(c.isupper() for c in code) and any(c.islower() for c in code)
+            scrubbed = scrub_drive_messages([("assistant", f"export JARVIS_COMPUTER_CODE={code}\nDone."),
+                                             ("user", f"Driving code: {code}")])
+            if shaped:  # true for all but a vanishing share of codes
+                self.assertEqual(scrubbed, [("assistant", "export JARVIS_COMPUTER_CODE=[driving code]\nDone."),
+                                            ("user", "Driving code: [driving code]")])
+        plain = [("assistant", "test_a_window_that_takes_the_front_later_gets_no_click_or_wheel passed; "
+                               "see https://example.invalid/a/b and 0123456789012345678901234567890123456789012345.")]
+        self.assertEqual(scrub_drive_messages(plain), plain)
+
+
+if __name__ == "__main__":
+    unittest.main()

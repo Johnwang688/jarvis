@@ -32,7 +32,8 @@ CALENDAR_TOOLS = frozenset({"calendar_list", "calendar_free"})
 CALENDAR_WRITES = frozenset({"calendar_create", "calendar_update", "calendar_delete"})
 GATED_TOOLS = frozenset({"vault_add", "vault_patch", "vault_archive"}) | CALENDAR_WRITES
 WORK_TOOLS = frozenset({"work_projects", "work_threads", "work_show", "message_list", "message_read"})
-WORK_GATED = frozenset({"work_start", "work_send", "delegate"})
+HANDOFF_TOOLS = frozenset({"delegate", "screen_task"})
+WORK_GATED = frozenset({"work_start", "work_send"}) | HANDOFF_TOOLS
 PC_GATED = frozenset({"app_open", "folder_open", "link_open"})
 BROWSER_ACTIONS = frozenset({"browser_press", "browser_fill"})
 BROWSER_GATED = BROWSER_ACTIONS | {"browser_open", "browser_read", "browser_follow", "browser_sign_in"}
@@ -82,7 +83,7 @@ def _work_available(work):
         return False
 
 
-def available_tools(names=TOOL_NAMES, *, gated=False, work=None, browser_desk=None):
+def available_tools(names=TOOL_NAMES, *, gated=False, work=None, browser_desk=None, phone=False):
     if gated:
         names = names | GATED_TOOLS | PC_GATED
         if browser_desk is not None and browser_desk.available():
@@ -91,10 +92,14 @@ def available_tools(names=TOOL_NAMES, *, gated=False, work=None, browser_desk=No
     if work_available:
         names = names | WORK_TOOLS
         if gated:
-            names = names | (WORK_GATED - {"delegate"})
-    if (gated and callable(getattr(work, "plan_delegate", None))
-            and (work_available or _t3_available())):
-        names = names | {"delegate"}
+            names = names | (WORK_GATED - HANDOFF_TOOLS)
+    if gated:
+        handoffs = {tool for tool, planner in (("delegate", "plan_delegate"), ("screen_task", "plan_drive"))
+                    if callable(getattr(work, planner, None))}
+        if handoffs and (work_available or _t3_available()):
+            names = names | handoffs
+    if phone:
+        names = names - {"screen_task"}
     return sorted(names if calendar_available() else names - (CALENDAR_TOOLS | CALENDAR_WRITES))
 
 
@@ -192,7 +197,7 @@ _BAD_SESSION = (ChatStorageError, OSError, ValueError, TypeError, KeyError, Recu
 
 class ChatService:
     def __init__(self, root, *, completion=None, clock=time.time, feed_root=None,
-                 approvals=None, calendar=None, work=None, browser_desk=None):
+                 approvals=None, calendar=None, work=None, browser_desk=None, computer=None):
         self.root = Path(root).expanduser().absolute()
         self._feed_root = self.root.parent / "feed" if feed_root is None else Path(feed_root)
         self._completion = completion
@@ -201,6 +206,7 @@ class ChatService:
         self._calendar = calendar
         self.work = work
         self._browser_desk = browser_desk
+        self._computer = computer
         self._lock = threading.Lock()
         self._closed = threading.Event()
         self._stop = threading.Event()
@@ -590,7 +596,7 @@ class ChatService:
                         phone_input=lambda: self._phone_input,
                         turn_id=self._turn_id,
                         approvals=self.approvals, calendar=self._calendar, work=self.work,
-                        browser_desk=self._browser_desk,
+                        browser_desk=self._browser_desk, computer=self._computer,
                     )
                     with self._lock:
                         if self._closed.is_set():

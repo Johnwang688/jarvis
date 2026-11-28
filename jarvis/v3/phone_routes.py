@@ -55,6 +55,12 @@ def _feed(payload: dict) -> dict:
     return {key: [_brief(brief) for brief in payload[key]] for key in ("briefs", "recent")}
 
 
+def _chat(payload: dict) -> dict:
+    if "tools" in payload:
+        return {**payload, "tools": [name for name in payload["tools"] if name != "screen_task"]}
+    return payload
+
+
 def _brief_result(payload: dict) -> dict:
     return {**payload, "brief": _brief(payload["brief"])}
 
@@ -79,7 +85,7 @@ PHONE_ROUTES = {
     ("POST", "/m/api/feed/answer"): _owner("POST", "feed/answer", _feed_answer, _brief_result),
     ("POST", "/m/api/feed/feedback"): _owner("POST", "feed/feedback", _session, _brief_result),
     ("POST", "/m/api/proposal"): _owner("POST", "proposal", _read),
-    ("GET", "/m/api/chat"): _owner("GET", "chat", _read),
+    ("GET", "/m/api/chat"): _owner("GET", "chat", _read, _chat),
     ("POST", "/m/api/chat/events"): _owner("POST", "chat/events", _read),
     ("POST", "/m/api/chat/send"): _owner("POST", "chat/send", _session),
     ("POST", "/m/api/chat/stop"): _owner("POST", "chat/stop", _session),

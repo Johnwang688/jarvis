@@ -1059,6 +1059,12 @@ class TestCLI(unittest.TestCase):
         fake_link.request_quit.return_value = True
         service = object.__new__(daemon.Daemon)
         service._voice_link = fake_link
+        service._bridge_lock = threading.Lock()
+        service._bridge_process = None
+        service.desktop = SimpleNamespace(connected=True)
+        service.computer = daemon.ComputerDrive(service.desktop, enabled=lambda: True)
+        launch_bridge = self.enterContext(patch.object(daemon.desk_bridge, "launch"))
+        self.addCleanup(launch_bridge.assert_not_called)
         status = {"brain": "claude", "brain_state": "idle", "state": "resting", "turns": 2,
                   "detector": "fixture VAD", "transcriber": {"name": "fixture ASR"},
                   "voice": {"name": "fixture TTS"}, "gpu_warm": True,
@@ -1097,7 +1103,8 @@ class TestCLI(unittest.TestCase):
                 self.assertEqual(cli.main(["voice", action]), 0)
         fake_link.launch_helper.assert_called_once()
         fake_link.request_quit.assert_called_once()
-        for text in ("Started the Windows voice helper.", "Asked the Windows voice helper to quit.",
+        for text in ("Started the Windows voice helper. Desktop driving is on.",
+                     "Asked the Windows voice helper to quit. Desktop driving stopped.",
                      "The Claude voice brain is idle.", "Voice turns started: 2.",
                      "The voice link is listening.", "Microphone level: 11 out of 255.",
                      "The voice session is resting.", "The speech detector reports fixture VAD.",

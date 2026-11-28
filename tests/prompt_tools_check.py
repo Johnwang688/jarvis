@@ -475,6 +475,10 @@ def config_checks() -> None:
                 shown = mentions(config.narrow_prompt(prompt, held)) & chat.PC_GATED
                 check(f"{label} describes the PC tools only when offered (broker={gated})",
                       shown == (chat.PC_GATED if gated else set()))
+            for held in ([], ["screen_task"]):
+                narrowed = config.narrow_prompt(prompt, held)
+                check(f"{label} describes screen_task only when offered (held={bool(held)})",
+                      narrowed.count(config.V3_SCREEN_PARAGRAPH) == len(held))
 
 
 def built_on_system_prompt() -> dict[str, str]:
