@@ -72,6 +72,9 @@ class _Grant:
     code: str
     scope: str
     screenshot: _Screenshot | None = None
+    # A caller that carries its screenshot's id (the voice brain) keeps its own latest one, so it
+    # and the command-line driver never aim with each other's picture.
+    private: _Screenshot | None = None
     windows: tuple[_Window, ...] | None = None
 
 
@@ -189,10 +192,11 @@ class ComputerDrive:
             raise ComputerError("The desktop driving grant ended.")
         return result
 
-    def screenshot(self, code, *, wanted=None) -> dict:
+    def screenshot(self, code, *, wanted=None, private=False) -> dict:
+        slot = "private" if private else "screenshot"
         with self._lock:
             grant = self._grant_for_code(code)
-            grant.screenshot = None
+            setattr(grant, slot, None)
 
         rows = self._window_rows(grant, wanted=wanted)
         front = [row for row in rows if row.get("front") is True
@@ -219,7 +223,7 @@ class ComputerDrive:
         shot_id = secrets.token_hex(8)
         with self._lock:
             self._require_current_locked(grant)
-            grant.screenshot = _Screenshot(_Window(window["window"], app[:200], title[:200]), *size, shot_id)
+            setattr(grant, slot, _Screenshot(_Window(window["window"], app[:200], title[:200]), *size, shot_id))
         return {"image_b64": image, "size": size, "shot": shot_id,
                 "app": app, "title": title}
 
@@ -264,9 +268,10 @@ class ComputerDrive:
         return self._mouse(code, "scroll", x, y, amount, shot=shot, wanted=wanted)
 
     def _mouse(self, code, op: str, x, y, amount=None, *, shot, wanted) -> dict:
+        slot = "screenshot" if shot is None else "private"
         with self._lock:
             grant = self._grant_for_code(code)
-            latest = grant.screenshot
+            latest = getattr(grant, slot)
         if shot is not None and (latest is None or shot != latest.id):
             raise ComputerError(_REPLACED)
         if latest is None:
@@ -282,7 +287,7 @@ class ComputerDrive:
         self._require_log()
         point = {"x": x, "y": y}
         def still():
-            return self._latest(grant, "screenshot", latest)
+            return self._latest(grant, slot, latest)
 
         probe = self._request(grant, "window_probe", window=window.id, popups=True,
                               still=still if shot is not None else None, wanted=wanted, **point)
@@ -333,7 +338,7 @@ class ComputerDrive:
             if op == "front":
                 with self._lock:
                     if self._grant is grant:
-                        grant.screenshot = None
+                        grant.screenshot = grant.private = None
         except ComputerError as exc:
             detail = str(exc)
             state = "refused" if detail.startswith("Refused:") else "failed"

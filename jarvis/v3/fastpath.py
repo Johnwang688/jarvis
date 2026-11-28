@@ -146,6 +146,9 @@ class _TurnTools:
     computer: object = None
     latest_picture: Callable[[], screen.Picture | None] = lambda: None
     set_picture: Callable[[screen.Picture | None], None] = lambda picture: None
+    # Whether the latest picture was made in the model step now running: the model chose this
+    # step's points before it existed.
+    picture_is_new: Callable[[], bool] = lambda: False
     screen_sleep: Callable[[float], None] = sleep
 
     @cached_property
@@ -776,7 +779,7 @@ def _screen_picture(turn, code, wanted, *, action=None):
             turn.screen_sleep(0.4)
             if turn.stop():
                 raise ComputerError(_SCREEN_STOP)
-        picture = screen.picture(turn.computer.screenshot(code, wanted=wanted))
+        picture = screen.picture(turn.computer.screenshot(code, wanted=wanted, private=True))
     except Exception as exc:
         if action is None:
             raise
@@ -799,6 +802,8 @@ def _screen_mouse(turn, code, wanted, *, op, x, y, amount=None):
     picture = turn.latest_picture()
     if picture is None:
         raise ComputerError("Look at the screen first.")
+    if turn.picture_is_new():
+        raise ComputerError("The picture changed in this step. Choose the point from the new picture.")
     wx, wy = screen.window_point(picture, x, y)
     if op == "click":
         result = turn.computer.click(code, wx, wy, shot=picture.shot, wanted=wanted)

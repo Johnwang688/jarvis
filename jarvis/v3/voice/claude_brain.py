@@ -178,6 +178,7 @@ class _Session:
     model: str = ""
     outside_text: bool = False
     picture: object = field(default=None, repr=False)  # the latest screen.Picture, without its image
+    picture_step: tuple | None = None  # the turn and model step that made it
     last_end: float | None = None
     turn: _Turn | None = None
 
@@ -849,13 +850,17 @@ class ClaudeVoiceBrain:
         def tool_write(*, allow_stopped=False):
             yield allow_stopped or not stop()
 
+        def set_picture(picture):
+            session.picture, session.picture_step = picture, (turn.id, turn.steps)
+
         if turn.binding is None:
             turn.binding = _TurnTools(
                 session.id, turn.id, self._data_dir, self._data_dir / "feed", self._wall_clock,
                 tool_write, stop, lambda: None, lambda: session.outside_text,
                 _default_calendar if self._calendar is None else self._calendar, work=self._work,
                 origin="voice", computer=self._computer, latest_picture=lambda: session.picture,
-                set_picture=lambda picture: setattr(session, "picture", picture), screen_sleep=self._screen_sleep,
+                set_picture=set_picture, screen_sleep=self._screen_sleep,
+                picture_is_new=lambda: session.picture is not None and session.picture_step == (turn.id, turn.steps),
             )
         binding = _TURN.set(turn.binding)
         try:

@@ -11,6 +11,7 @@ from .computer import ComputerError
 
 _PICTURE_SIDE = 1280
 _BRIDGE_SIDE = 16_384
+_BRIDGE_PIXELS = 40_000_000  # above an 8K screen; bounds the decoded image before it is loaded
 _INVALID_SCREENSHOT = "The desktop bridge returned an invalid screenshot."
 
 
@@ -29,7 +30,8 @@ class Picture:
 def picture(shot: dict) -> Picture:
     try:
         width, height = shot["size"]
-        if any(type(side) is not int or not 1 <= side <= _BRIDGE_SIDE for side in (width, height)):
+        if (any(type(side) is not int or not 1 <= side <= _BRIDGE_SIDE for side in (width, height))
+                or width * height > _BRIDGE_PIXELS):
             raise ComputerError(_INVALID_SCREENSHOT)
         with Image.open(BytesIO(base64.b64decode(shot["image_b64"], validate=True))) as source:
             if source.size != (width, height):

@@ -121,6 +121,8 @@ class PictureCheck(unittest.TestCase):
         with patch.object(screen.Image, "open") as decode:
             with self.assertRaisesRegex(ComputerError, "invalid screenshot"):
                 screen.picture({**valid, "size": [16_385, 1]})
+            with self.assertRaisesRegex(ComputerError, "invalid screenshot"):
+                screen.picture({**valid, "size": [8_000, 5_001]})
             decode.assert_not_called()
 
 
@@ -159,8 +161,9 @@ class ScreenToolCheck(unittest.TestCase):
             fastpath._TURN.reset(token)
 
     def test_stale_shot_is_rejected_before_bridge_and_log(self):
-        first = self.computer.screenshot(self.code)["shot"]
-        latest = self.computer.screenshot(self.code)["shot"]
+        first = self.computer.screenshot(self.code, private=True)["shot"]
+        latest = self.computer.screenshot(self.code, private=True)["shot"]
+        self.computer.screenshot(self.code)
         self.assertRegex(first, r"^[0-9a-f]{16}$")
         self.assertNotEqual(first, latest)
         before = self.transport.sent.copy()
@@ -176,6 +179,36 @@ class ScreenToolCheck(unittest.TestCase):
         self.assertEqual(self.transport.timeline[-4:],
                          ["window_probe", "window_click", "window_probe", "window_scroll"])
         self.assertEqual([row["state"] for row in self.records], ["start", "done"] * 2)
+
+    def test_voice_and_command_line_pictures_do_not_replace_each_other(self):
+        # The command-line driver looks at one window; voice then looks at another.
+        cli = self.computer.screenshot(self.code)
+        self.transport.windows[0]["front"], self.transport.windows[1]["front"] = False, True
+        self.transport.windows[1]["access"] = "drivable"
+        self.assertNotIn("Error", self.call("screen_look").text)
+        self.transport.windows[0]["front"], self.transport.windows[1]["front"] = True, False
+        # The command-line click still goes to the window its own screenshot showed.
+        self.computer.click(self.code, 1, 1)
+        self.assertEqual(self.transport.sent[-1]["op"], "window_click")
+        self.assertEqual(self.transport.sent[-1]["window"], "fake-a")
+        # A command-line screenshot does not make voice's picture stale, and its id is not voice's.
+        self.computer.screenshot(self.code)
+        self.assertNotIn("Error", self.call("screen_click").text)
+        self.assertEqual([p["window"] for p in self.transport.sent if p["op"] == "window_click"],
+                         ["fake-a", "fake-b"])
+        with self.assertRaises(ComputerError) as wrong:
+            self.computer.click(self.code, 1, 1, shot=cli["shot"])
+        self.assertEqual(str(wrong.exception), REPLACED)
+
+    def test_point_chosen_before_the_picture_existed_is_refused(self):
+        self.call("screen_look")
+        self.binding.picture_is_new = lambda: True
+        before = self.transport.sent.copy()
+        for name in ("screen_click", "screen_scroll"):
+            self.assertEqual(self.call(name).text,
+                             "Error: The picture changed in this step. Choose the point from the new picture.")
+        self.assertEqual(self.transport.sent, before)
+        self.assertEqual(self.records, [])
 
     def test_phone_refused_first_for_all_tools(self):
         self.phone = True
@@ -500,6 +533,20 @@ class VoiceScreenCheck(unittest.TestCase):
         offered = set(client.options.allowed_tools)
         self.assertEqual(offered & {PREFIX + name for name in ARGS}, set())
         self.assertNotIn(config.V3_SCREEN_DIRECT_PARAGRAPH, client.options.system_prompt)
+
+    def test_second_click_in_one_model_step_is_refused(self):
+        self.start()
+        self.run_steps(("screen_look", {}))
+        click = ("screen_click", ARGS["screen_click"])
+        self.factory.scripts.append(script(("", [click, click]), ("", [click])))
+        turn = self.send()
+        self.events.wait("reply", turn=turn)
+        results = [response["content"][0]["text"] for _, response in self.factory.clients[-1].results[-3:]]
+        self.assertTrue(results[0].startswith("Clicked "))
+        self.assertEqual(results[1], "Error: The picture changed in this step. Choose the point from the new picture.")
+        # The next step has seen the new picture, so its click goes out.
+        self.assertTrue(results[2].startswith("Clicked "))
+        self.assertEqual(self.transport.timeline.count("window_click"), 2)
 
     def test_screen_step_limit_is_30_and_plain_step_limit_is_8(self):
         self.start()

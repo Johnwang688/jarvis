@@ -260,6 +260,13 @@ results count as outside text, and a turn that calls a screen tool has a
 brain that has no approval broker. The desk chat handoff
 and the existing command syntax remain available.
 
+Review fixes (3.21.1): voice keeps its own latest screenshot inside the grant,
+so a voice look and a `jarvis computer` screenshot never replace each other
+and each click goes to the window its own caller saw. A click or scroll in
+the same model step as a new picture is refused, because the model chose that
+point before the picture existed. A screenshot above 40 million pixels is
+refused before it is decoded.
+
 When the owner speaks during a screen turn, the turn's stop is checked under
 the bridge's send gate immediately before each request is written, so no later
 request of that turn goes out. A request that already passed that check when
