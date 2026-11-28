@@ -66,6 +66,7 @@ SELF_PROTECTED = frozenset(
         "jarvis/v3/voice/gpu_voice.py",
         "jarvis/v3/voice/kokoro_worker.py",
         "jarvis/v3/pc.py",
+        "jarvis/v3/desk_bridge.py",
         "jarvis/v2/voice_chat.py",
         "jarvis/v2/voice_intent.py",
         "jarvis/v2/voice_model.py",

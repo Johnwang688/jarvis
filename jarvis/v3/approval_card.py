@@ -21,6 +21,7 @@ _TITLES = {
     "calendar_delete": "Delete a calendar event",
     "work_start": "Start a coding thread",
     "delegate": "Hand off to Sol",
+    "screen_task": "Hand a desk PC screen task to Sol",
     "work_send": "Send to a coding thread",
     "app_open": "Open an app",
     "folder_open": "Open a folder",
@@ -39,7 +40,7 @@ _FULL_VAULT_ROWS = {"Body", "Old text", "New text"}
 _TARGETS = {
     "vault_add": "Entry", "vault_patch": "Entry", "vault_archive": "Entry",
     "calendar_create": "Title", "calendar_update": "Event", "calendar_delete": "Event",
-    "work_start": "Project", "work_send": "Thread", "delegate": "Project",
+    "work_start": "Project", "work_send": "Thread", "delegate": "Project", "screen_task": "Project",
     "app_open": "App", "link_open": "URL",
 }
 
@@ -112,7 +113,7 @@ def _work_rows(tool, args, preview):
                           if branch is not None else "The project folder")
         yield "Thread title", preview["title"]
         yield "Brief", preview["brief"]
-    elif tool == "delegate":
+    elif tool in ("delegate", "screen_task"):
         yield "Project", preview["project"] if preview["named"] else GENERAL_WORKSPACE
         yield "Folder", preview["path"]
         yield "Model", DELEGATE_MODEL_LABEL
@@ -158,7 +159,7 @@ def build_card(tool, args, preview):
         # Calendar validates proposed descriptions before building the preview.
         # Render all of the redacted text even if the credential markers add length.
         limits = {"Description": None, "New description": None, "Current description": DESCRIPTION_LIMIT}
-    elif tool in ("work_start", "work_send", "delegate"):
+    elif tool in ("work_start", "work_send", "delegate", "screen_task"):
         rows = _work_rows(tool, args, preview)
         limits = dict.fromkeys(("Brief", "Message", "Folder", "Task"))
     elif tool == "app_open":
@@ -202,7 +203,7 @@ def build_card(tool, args, preview):
         elif preview["item"]["kind"] == "submit":
             title = "Submit a browser form"
     title = card_text(title)
-    if tool == "delegate" and card_text(preview["title"], limit=None) != preview["title"]:
+    if tool in ("delegate", "screen_task") and card_text(preview["title"], limit=None) != preview["title"]:
         raise WorkError("The coding thread details cannot be shown safely.")
     shown_rows = []
     for label, value in rows:
@@ -212,7 +213,7 @@ def build_card(tool, args, preview):
         ):
             raise WorkError("The browser destination cannot be shown safely.")
         shown = card_text(value, limit=limits.get(label, CARD_TEXT_LIMIT))
-        if tool in ("work_start", "delegate") and label not in ("Brief", "Task") and shown != value:
+        if tool in ("work_start", "delegate", "screen_task") and label not in ("Brief", "Task") and shown != value:
             raise WorkError("The coding thread details cannot be shown safely.")
         if tool == "browser_sign_in" and shown != value:
             raise WorkError("The saved login details cannot be shown safely.")

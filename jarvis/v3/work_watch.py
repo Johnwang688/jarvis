@@ -16,7 +16,7 @@ import logging
 import time
 
 from . import t3_client
-from .work_status import FINAL, FINISHED as _FINISHED, category as _category
+from .work_status import FINAL, FINISHED as _FINISHED, category as _category, scrub_drive_messages
 
 
 MAX_PER_RUN = 12
@@ -109,6 +109,9 @@ class Watcher:
         try:
             state = self._t3.show(thread.thread_id, messages=4)
             if state.thread_id == thread.thread_id and state.status == status:
+                if getattr(thread, "drive", False):
+                    # The owner needs what the driver saw; the grant code it was given stays out.
+                    return scrub_drive_messages(state.messages)
                 return state.messages
         except t3_client.T3Error:
             pass

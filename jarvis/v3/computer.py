@@ -64,6 +64,10 @@ class _Grant:
     windows: tuple[_Window, ...] | None = None
 
 
+def _new_grant() -> _Grant:
+    return _Grant(secrets.token_urlsafe(32), "computer-" + secrets.token_hex(16))
+
+
 class ComputerDrive:
     def __init__(self, desktop, *, enabled=config.desktop_drive, log=None):
         self._desktop = desktop
@@ -100,7 +104,23 @@ class ComputerDrive:
         with self._no_send(), self._lock:
             if not self._check_enabled():
                 raise ComputerError("Desktop driving is switched off.")
-            self._grant = _Grant(secrets.token_urlsafe(32), "computer-" + secrets.token_hex(16))
+            self._grant = _new_grant()
+            return self._grant.code
+
+    def ensure_started(self) -> bool:
+        # No existing grant is replaced, so there is no in-flight send to revoke.
+        with self._lock:
+            if not self._check_enabled():
+                raise ComputerError("Desktop driving is switched off.")
+            if self._grant is not None:
+                return False
+            self._grant = _new_grant()
+            return True
+
+    def thread_code(self) -> str:
+        with self._lock:
+            if not self._check_enabled() or self._grant is None:
+                raise ComputerError("Desktop driving is off.")
             return self._grant.code
 
     def stop(self, reason: str = "") -> bool:

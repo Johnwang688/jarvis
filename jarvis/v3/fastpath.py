@@ -28,9 +28,10 @@ from .approval_card import build_card, card_target, card_text
 from .approvals import digest
 from .chat import (
     BROWSER_ACTIONS, BROWSER_GATED, BROWSER_PAGE_TOOLS, CALENDAR_WRITES, CLEAN_RESULT_TOOLS, GATED_TOOLS,
-    PC_GATED, TOOL_NAMES, WORK_GATED, WORK_TOOLS,
+    HANDOFF_TOOLS, PC_GATED, TOOL_NAMES, WORK_GATED, WORK_TOOLS,
     available_tools, calendar_available,
 )
+from .computer import ComputerError
 from .feed import Feed
 from .index import Index
 from .owner_routes import FEED_LOCK_TIMEOUT
@@ -46,6 +47,7 @@ from .work import WorkError
 
 V3_TOOLS = TOOL_NAMES
 _ALL_GATED = GATED_TOOLS | WORK_GATED | PC_GATED | BROWSER_GATED
+_DESK_ONLY_TOOLS = PC_GATED | {"screen_task"}
 SUMMARY_CHARS = 200
 WORK_SHOW_LIMIT = 24_000
 MESSAGE_WINDOW_S = 72 * 60 * 60
@@ -55,6 +57,7 @@ DELEGATE_PER_TURN = 3
 BROWSER_PER_TURN = 12
 _BROWSER_TURN_ERROR = "Error: Only 12 browser tool calls are allowed per chat turn."
 _DELEGATE_TURN_ERROR = "Only 3 tasks may be handed off per turn."
+_SCREEN_OFF = "Error: Desktop driving is off. The owner turns it on with jarvis voice start."
 DELEGATE_REMINDER = "If you cannot finish this yourself, hand it off with delegate and tell the owner you did."
 # Chat has no file reader. An existing non-directory makes v1's context
 # policy truncate old results without creating shared spill files.
@@ -72,7 +75,7 @@ _CHAT_PROMPT = (
     "owner-requested task within this chat's capabilities. Post a brief only when the "
     "owner asks for one. This chat can post to the owner's batch feed.\n\n"
     + config.V3_PC_PARAGRAPH + "\n\n" + config.V3_DELEGATE_PARAGRAPH
-    + "\n\n" + config.V3_MESSAGES_PARAGRAPH
+    + "\n\n" + config.V3_SCREEN_PARAGRAPH + "\n\n" + config.V3_MESSAGES_PARAGRAPH
 )
 _REGISTRATION = Lock()
 _POLICY_KINDS = {
@@ -84,6 +87,7 @@ _POLICY_KINDS = {
     "vault_archive": "vault.archive",
     "work_start": "thread.start",
     "delegate": "thread.start",
+    "screen_task": "thread.start",
     "work_send": "thread.send",
     "app_open": "app.open",
     "folder_open": "folder.open",
@@ -129,6 +133,7 @@ class _TurnTools:
     browser_desk: object = None
     browser_calls: int = 0
     owner_texts: Callable[[], Iterable[str]] = tuple
+    computer: object = None
 
     @cached_property
     def memory(self):
@@ -160,7 +165,7 @@ def deny_all(tool, args):
     return False
 
 
-class _BrowserRefusal(tools.Refusal):
+class _ExactRefusal(tools.Refusal):
     @property
     def text(self) -> str:
         return self.reason
@@ -275,8 +280,10 @@ class ChatApprover:
             if turn.stop():
                 return tools.Refusal("The chat turn is stopping.")
             name = tool.name
-            if name in PC_GATED and turn.phone_input():
+            if name in _DESK_ONLY_TOOLS and turn.phone_input():
                 return tools.Refusal(pc.PHONE_REFUSAL)
+            if name == "screen_task" and not _screen_ready(turn):
+                return _ExactRefusal(_SCREEN_OFF)
             bound = signature(_GATED_WRAPPERS[name]).bind(**args)
             bound.apply_defaults()
             call_args = bound.arguments
@@ -293,8 +300,10 @@ class ChatApprover:
                 facts.update(attendees=0, owner_event=False)
             elif name in WORK_GATED:
                 try:
-                    if name == "delegate" and turn.delegated >= DELEGATE_PER_TURN:
+                    if name in HANDOFF_TOOLS and turn.delegated >= DELEGATE_PER_TURN:
                         return tools.Refusal(_DELEGATE_TURN_ERROR)
+                    if name == "work_send" and turn.phone_input() and _is_driver(turn, call_args):
+                        return tools.Refusal(pc.PHONE_REFUSAL)
                     preview = _work_preview(turn.work, name, call_args)
                 except WorkError as exc:
                     return tools.Refusal(str(exc))
@@ -324,12 +333,12 @@ class ChatApprover:
                     else:
                         described = turn.browser_desk.describe(number)
                         if isinstance(described, str):
-                            return _BrowserRefusal(described)
+                            return _ExactRefusal(described)
                         refusal = turn.browser_desk.action_refusal(
                             described, text=call_args.get("text"), submit=call_args.get("submit", False),
                         )
                         if refusal is not None:
-                            return _BrowserRefusal(refusal)
+                            return _ExactRefusal(refusal)
                         preview["item"] = described
                         if name == "browser_press" and described["kind"] == "link":
                             kind = facts["kind"] = "browser.follow"
@@ -341,7 +350,7 @@ class ChatApprover:
                     number = preview.get("item", {}).get("target_number", call_args["number"])
                     link = turn.browser_desk.resolve_follow(number)
                     if isinstance(link, str):
-                        return _BrowserRefusal(link)
+                        return _ExactRefusal(link)
                     saved_site = turn.browser_desk.crosses_into_saved_site(link)
                     preview.update(link=link, saved_site=saved_site)
                     if saved_site:
@@ -367,7 +376,7 @@ class ChatApprover:
             if name == "browser_sign_in":
                 preview = turn.browser_desk.describe_login(call_args["name"])
                 if isinstance(preview, str):
-                    return _BrowserRefusal(preview)
+                    return _ExactRefusal(preview)
             phone_sign_in = name == "browser_sign_in" and turn.phone_input()
             if name in BROWSER_GATED and auto_enabled and verdict["level"] < "L2" and not phone_sign_in:
                 # BT3 browser policy has its own per-turn cap. Below Ask,
@@ -392,7 +401,7 @@ class ChatApprover:
                 with turn.tool_write() as writable:
                     if not writable:
                         return tools.Refusal("The chat turn is stopping.")
-                    if name in PC_GATED and turn.phone_input():
+                    if name in _DESK_ONLY_TOOLS and turn.phone_input():
                         return tools.Refusal(pc.PHONE_REFUSAL)
                     if not auto_enabled:
                         display_why = "auto-off"
@@ -417,7 +426,7 @@ class ChatApprover:
                 display_why = "hard:tainted"
             owner_answered = receipt is None
             if owner_answered:
-                if name in PC_GATED and turn.phone_input():
+                if name in _DESK_ONLY_TOOLS and turn.phone_input():
                     return tools.Refusal(pc.PHONE_REFUSAL)
                 answer = []
                 allowed = self._broker.ask(
@@ -445,6 +454,8 @@ def _work_preview(work, tool, args):
         return work.plan_start(**args)
     if tool == "delegate":
         return work.plan_delegate(**args)
+    if tool == "screen_task":
+        return work.plan_drive(**args)
     for thread in work.threads():
         if thread.thread_id == args["thread_id"]:
             return {"thread_id": thread.thread_id, "project": thread.project, "title": thread.title}
@@ -699,6 +710,55 @@ def delegate(
     return result if project is None else f"{result} in {project}"
 
 
+def _is_driver(turn, args):
+    check = getattr(turn.work, "is_driver", None)
+    return callable(check) and check(args.get("thread_id")) is True
+
+
+def _screen_ready(turn):
+    if turn.computer is None:
+        return False
+    status = turn.computer.status()
+    return status["enabled"] and status["driving"] and status["bridge"]
+
+
+@_work_tool
+def screen_task(
+    task: Annotated[str, "What to look at or do on the desk PC's screen, 1 to 4,000 characters after trimming."],
+) -> str:
+    """Hand a task on the desk PC's screen to GPT-6.2 Sol to do in the background.
+
+    Sol looks at the window in front and can click, scroll, open menus and switch windows.
+    Use this when the owner asks what is on the screen or to do something in a window there.
+    """
+    turn = _TURN.get()
+    if turn.phone_input():
+        return f"Refused: {pc.PHONE_REFUSAL}"
+    if not _screen_ready(turn):
+        return _SCREEN_OFF
+    grant = _take_grant("screen_task", dict(task=task))
+    if grant is None:
+        return "Error: Handing off a task requires approval."
+    if turn.delegated >= DELEGATE_PER_TURN:
+        return f"Refused: {_DELEGATE_TURN_ERROR}"
+    check_stop = _not_stopping(turn)
+
+    def guard():
+        check_stop()
+        if turn.phone_input():
+            raise WorkError(pc.PHONE_REFUSAL)
+        if not _screen_ready(turn) or turn.computer.thread_code() != code:
+            raise ComputerError(_SCREEN_OFF)
+
+    try:
+        code = turn.computer.thread_code()
+        thread = turn.work.start_drive(grant.preview, origin=turn.origin, code=code, guard=guard)
+    except ComputerError:
+        return _SCREEN_OFF
+    turn.delegated += 1
+    return f'Handed off to Sol to do on your screen: "{thread.title}".'
+
+
 @_work_tool
 def work_send(
     thread_id: Annotated[str, "ID of a coding thread Jarvis started."],
@@ -709,6 +769,8 @@ def work_send(
     if grant is None:
         return "Error: Sending to a coding thread requires approval."
     turn = _TURN.get()
+    if turn.phone_input() and _is_driver(turn, {"thread_id": thread_id}):
+        return f"Refused: {pc.PHONE_REFUSAL}"
     turn.work.send(thread_id, message, guard=_not_stopping(turn))
     return f"Sent message to T3 thread {card_text(thread_id, limit=None)}."
 
@@ -1039,7 +1101,7 @@ _WRAPPERS = {fn.__name__: fn for fn in (
 _WORK_WRAPPERS = {fn.__name__: fn for fn in (work_projects, work_threads, work_show, message_list, message_read)}
 _GATED_WRAPPERS = {fn.__name__: fn for fn in (
     vault_add, vault_patch, vault_archive, calendar_create, calendar_update, calendar_delete,
-    work_start, work_send, delegate, app_open, folder_open, link_open,
+    work_start, work_send, delegate, screen_task, app_open, folder_open, link_open,
     browser_open, browser_read, browser_follow, browser_sign_in, browser_press, browser_fill,
 )}
 
@@ -1198,7 +1260,7 @@ class _ChatAgent(Agent):
 
     def _dispatch_calls(self, calls):
         names = [_call_name(call) for call in calls]
-        self.delegate_reminder.called |= "delegate" in names
+        self.delegate_reminder.called |= not HANDOFF_TOOLS.isdisjoint(names)
         results = super()._dispatch_calls(calls)
         offered = self._base_tool_names
         for index, (name, result) in enumerate(zip(names, results)):
@@ -1300,11 +1362,11 @@ def _enable_request_guard():
 
 def run_turn(session_id, path, meta, *, text, owner_inputs, data_dir, feed_root, clock,
              completion, stop, take_steering, admit_completion, emit, tool_write, record_outside_text,
-             phone_input, turn_id=None, approvals=None, calendar=None, work=None, browser_desk=None):
+             phone_input, turn_id=None, approvals=None, calendar=None, work=None, browser_desk=None, computer=None):
     register_tools(include_gated=approvals is not None)
     session = _TurnSession(sessions.Session(session_id, path, meta), clock)
     names = available_tools(V3_TOOLS, gated=approvals is not None, work=work,
-                            browser_desk=browser_desk)
+                            browser_desk=browser_desk, phone=phone_input())
     known = V3_TOOLS | WORK_TOOLS
     if approvals is not None:
         known |= _ALL_GATED
@@ -1357,7 +1419,7 @@ def run_turn(session_id, path, meta, *, text, owner_inputs, data_dir, feed_root,
     turn = _TurnTools(session_id, turn_id, data_dir, feed_root, clock, tool_write, stop, before_request,
                       lambda: meta["outside_text"],
                       _default_calendar if calendar is None else calendar, work=work,
-                      phone_input=phone_input, browser_desk=browser_desk,
+                      phone_input=phone_input, browser_desk=browser_desk, computer=computer,
                       owner_texts=lambda: (*owner_inputs, *session.steering))
     agent = _ChatAgent(
         model=models.tier("orchestrator"), system=config.SYSTEM_PROMPT + _CHAT_PROMPT,
