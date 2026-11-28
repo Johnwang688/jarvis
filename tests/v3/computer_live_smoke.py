@@ -205,20 +205,28 @@ def _check(drive, code, ask, report, open_program, records, skipped):
             return None
         return box
 
-    def status_item(window, box):
+    def status_item(window, box, spot):
         if look("direct, for the open menu", direct_window=window) is None:
             return None, False
-        left, top, right, bottom = box
-        px = (left + right) // 2
+        left, _, right, bottom = box
+        width, height = start["size"]
+        # Columns just under the menu button first. The changed area can be far wider than the
+        # menu (seen on the owner's desktop, 2026-11-28), so its middle may miss the menu.
+        columns = []
+        for px in (spot[0], spot[0] + 40, spot[0] + 80, (left + right) // 2):
+            if 0 <= px < width and px not in columns:
+                columns.append(px)
+        last = min(height - 1, max(bottom, spot[1] + 300))
         covered = False
-        for py in range(top + 2, bottom, 5):
-            try:
-                under = ask("window_probe", window=window, x=px, y=py, popups=True)
-            except desktop.DesktopError as exc:
-                covered |= str(exc) == "Refused: The requested point is covered."
-                continue
-            if (under.get("name") or "").casefold() == "status bar":
-                return (px, py), False
+        for px in columns:
+            for py in range(spot[1] + 6, last, 5):
+                try:
+                    under = ask("window_probe", window=window, x=px, y=py, popups=True)
+                except desktop.DesktopError as exc:
+                    covered |= str(exc) == "Refused: The requested point is covered."
+                    continue
+                if (under.get("name") or "").casefold() == "status bar":
+                    return (px, py), False
         return None, covered
 
     def close_menu():
@@ -246,7 +254,7 @@ def _check(drive, code, ask, report, open_program, records, skipped):
                 if box is not None:
                     close_menu()
             elif box is not None:
-                item, covered = status_item(window, box)
+                item, covered = status_item(window, box, spot)
                 if item is None:
                     if covered:
                         report.verdict(picked, False, "the bridge refused points in the open menu as covered")
@@ -261,7 +269,7 @@ def _check(drive, code, ask, report, open_program, records, skipped):
                     report.verdict(picked, toggled, "bottom strip changed" if toggled else "no change verified")
                     if toggled:
                         box = open_menu(spot, changed, again=True)
-                        item, _ = status_item(window, box) if box is not None else (None, False)
+                        item, _ = status_item(window, box, spot) if box is not None else (None, False)
                         back = pick_status_item(item, again=True) if item is not None else None
                         difference = status_bar_difference(closed, back) if back is not None else None
                         is_back = difference is not None and difference <= strip_tolerance

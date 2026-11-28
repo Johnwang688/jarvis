@@ -49,12 +49,13 @@ class FakeWindows:
     def __init__(self, *, reversed_wheel=False, menus_reachable=True, charmap_takes_front=True,
                  notepad_title="scroll-check.txt - Notepad", stolen_after=None, other_accepts_input=False,
                  charmap_appears=True, front_works=True, status_item=True, view_button=True,
-                 status_item_once=False):
+                 status_item_once=False, far_change_with_menu=False):
         self.connected, self.calls = True, []
         self.front, self.top, self.menu_open, self.charmap = None, 2000, False, False
         self.reversed_wheel, self.menus_reachable = reversed_wheel, menus_reachable
         self.status_item, self.view_button = status_item, view_button
         self.status_item_once = status_item_once  # the item is gone after its first click
+        self.far_change_with_menu = far_change_with_menu  # something far from the menu changes with it
         self.status_visible, self.status_toggles = True, 0
         self.charmap_takes_front, self.notepad_title = charmap_takes_front, notepad_title
         self.stolen_after = stolen_after  # the other window takes the front after this many listings
@@ -93,6 +94,8 @@ class FakeWindows:
             draw.rectangle(STATUS_STRIP, fill=230)
         if self.menu_open:
             draw.rectangle(MENU, fill=200, outline="black")
+            if self.far_change_with_menu:
+                draw.rectangle((700, 400, 703, 420), fill="black")
         buffer = BytesIO()
         image.save(buffer, format="PNG")
         return {"image_b64": b64encode(buffer.getvalue()).decode(), "size": list(SIZE), "bytes": 1, "marks": 0}
@@ -252,6 +255,14 @@ class ComputerLiveReviewCheck(unittest.TestCase):
         self.assertIn("the status bar is back as it was", report.failed)
         self.assertIn("NOTE  the status bar of that Notepad may be left switched; View > Status bar puts it back",
                       output)
+
+    def test_a_change_far_from_the_menu_does_not_hide_its_items(self):
+        # From the owner's run: the changed area was far wider than the menu, its middle missed
+        # the menu, and the status bar was not put back.
+        desktop, report, output = self.run_check(far_change_with_menu=True)
+        self.assertEqual(report.failed, [], output)
+        self.assertEqual(desktop.status_toggles, 2)
+        self.assertIs(desktop.status_visible, True)
 
     def test_a_restored_status_bar_prints_no_note(self):
         desktop, _, output = self.run_check()

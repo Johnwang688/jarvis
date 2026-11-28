@@ -184,11 +184,22 @@ Follow-up on that run:
   and image, its owner chain leads to that window, and the window is still in
   the foreground. Each request opts in, so older window tools keep their
   existing behavior. Input still refuses points outside the front window's own
-  rectangle and pop-ups of windows with protected areas. Built and tested
-  with fakes. The change has yet to run on Windows.
-- **`front` was not exercised.** Character Map opened behind Notepad, so that
-  run skipped the step. The check was changed afterwards (3.17.3) to bring
-  Character Map forward itself; that version has not been run on Windows yet.
+  rectangle and pop-ups of windows with protected areas.
+- **`front` was not exercised** in that first run: Character Map opened behind
+  Notepad. The check was changed (3.17.3) to bring Character Map forward itself.
+
+Second run by the owner, the same day, on 3.18.1:
+
+- **`front` works on real Windows** in both directions, without the Alt tap:
+  Character Map was brought forward, then Notepad.
+- **A click inside an open menu works.** The check opened Notepad's View menu
+  and clicked "Status bar"; the bottom of the window changed. So Notepad's menu
+  window passes the pop-up rule, owner chain included.
+- **The check's own way back failed.** On reopening View, the area that
+  changed between its two screenshots was far wider than the menu, the check
+  looked for the item down the middle of that area, missed the menu and left
+  the status bar switched (it said so). 3.18.2 looks in columns under the menu
+  button first. That version has not been run on Windows.
 
 The daemon routes and the `jarvis computer` commands themselves have not been
 run against a real bridge: the check calls `ComputerDrive` in its own process.
