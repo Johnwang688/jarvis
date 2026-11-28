@@ -2,11 +2,12 @@
 
 This one ACTS, through the same code the daemon runs (jarvis/v3/computer.py):
 it opens Notepad on a throwaway text file, takes pictures of the front window,
-clicks in Notepad, turns the wheel there, opens one of its menus, then opens
-Character Map, brings it to the front if it did not come by itself, and brings
-Notepad back to the front. It clicks nothing outside that Notepad window,
-presses no key and types nothing. Run it yourself from
-WSL, at the desk, hands off the mouse and keyboard (about a minute):
+clicks in Notepad, turns the wheel there, and uses its View menu to toggle
+the status bar and restore it. It then opens Character Map, brings it to the
+front if it did not come by itself, and brings Notepad back to the front. It
+clicks only the check's Notepad or its pop-up, presses no key and types nothing.
+Run it yourself from WSL, at the desk, hands off the mouse and keyboard (about
+a minute):
 
     PYTHONPATH=$PWD .venv/bin/python tests/v3/computer_live_smoke.py
 
@@ -54,16 +55,29 @@ def changed_box(before, after):
 
 
 def find_menu(probe, size):
-    """Scan the top of the window for a File, Edit or View menu button. Returns (x, y) or None."""
+    """Return the name and point of a menu button, preferring View."""
+    fallback = None
     for y in range(20, min(size[1], 130), 12):
         for x in range(10, min(size[0], 420), 14):
             try:
                 under = probe(x, y)
             except desktop.DesktopError:
                 continue
-            if under.get("role") == "menuitem" and (under.get("name") or "").casefold() in base.MENUS:
-                return x, y
-    return None
+            name = (under.get("name") or "").casefold()
+            if under.get("role") == "menuitem" and name in base.MENUS:
+                if name == "view":
+                    return name, (x, y)
+                if fallback is None:
+                    fallback = name, (x, y)
+    return fallback
+
+
+def status_bar_difference(before, after):
+    """Return the fraction of pixels changed in the bottom strip, or None if resized."""
+    first, second = (base._pixels(shot, text_area=False) for shot in (before, after))
+    if first.shape != second.shape:
+        return None
+    return float((first[-32:] != second[-32:]).mean())
 
 
 def is_charmap(reply):
@@ -96,12 +110,13 @@ def _check(drive, code, ask, report, open_program, records, skipped):
         skipped.append(what)
         out(f"SKIP  {why}; {what} is not tested")
 
-    def look(name):
-        """A new screenshot. Every click and wheel turn after it lands in the window it shows,
-        so anything but the check's Notepad ends the run before the next action."""
+    def look(name, *, direct_window=None, notepad=True):
+        """Check driving screenshots before input. Direct shots only refresh the probe scope."""
         time.sleep(base.SETTLE)
+        if direct_window is not None:
+            return report.step(f"screenshot ({name})", lambda: ask("window_screenshot", window=direct_window))
         shot = report.step(f"screenshot ({name})", lambda: drive.screenshot(code))
-        if shot is not None and not is_check_window(shot):
+        if notepad and shot is not None and not is_check_window(shot):
             report.verdict(f"the front window is still the check's Notepad ({name})", False,
                            f"program {shot['app'] or '?'}")
             raise WrongWindow
@@ -167,31 +182,90 @@ def _check(drive, code, ask, report, open_program, records, skipped):
                    bool(measured) and all((amount < 0) == (shift > 0) for amount, shift in measured),
                    "; ".join(f"{amount:+d}: {base._describe(shift)}" for amount, shift in moves) or "no turn ran")
 
-    # 3. A menu: open it by point, and see whether its items can be reached by point.
+    # 3. Open a menu by point and, when View is available, toggle and restore the status bar.
+    picked = "a click inside the open menu reached its item"
+    restored = "the status bar is back as it was"
+    strip_tolerance = 0.02
+
+    def open_menu(spot, closed, *, again=False):
+        if report.step("click (View again)" if again else "click (a menu button)",
+                       lambda: drive.click(code, *spot)) is None:
+            return None
+        opened = look("menu reopened" if again else "menu open")
+        box = changed_box(closed, opened) if opened is not None else None
+        visible = box is not None and box[3] - box[1] > 60
+        report.verdict("View opened again" if again else "the click opened the menu", visible,
+                       f"changed area {box[2] - box[0]} x {box[3] - box[1]}" if box else "nothing changed")
+        if not visible:
+            close_menu()
+            return None
+        return box
+
+    def status_item(window, box):
+        if look("direct, for the open menu", direct_window=window) is None:
+            return None, False
+        left, top, right, bottom = box
+        px = (left + right) // 2
+        covered = False
+        for py in range(top + 2, bottom, 5):
+            try:
+                under = ask("window_probe", window=window, x=px, y=py, popups=True)
+            except desktop.DesktopError as exc:
+                covered |= str(exc) == "Refused: The requested point is covered."
+                continue
+            if (under.get("name") or "").casefold() == "status bar":
+                return (px, py), False
+        return None, covered
+
+    def close_menu():
+        if look("before closing the menu") is not None:
+            report.step("click (text area, closes the menu)", lambda: drive.click(code, x, y))
+
+    def pick_status_item(item, *, again=False):
+        clicked = report.step("click (Status bar again)" if again else "click (Status bar)",
+                              lambda: drive.click(code, *item))
+        return look("after restoring the status bar" if again else "after picking from the menu") if clicked else None
+
     listed = report.step("windows (direct, for the menu search)", lambda: ask("windows"))
     target = next((item for item in (listed or {}).get("windows", []) if is_check_window(item)), None)
-    if target is not None and report.step("screenshot (direct)", lambda: ask(
-            "window_screenshot", window=target["window"])) is not None:
-        spot = find_menu(lambda px, py: ask("window_probe", window=target["window"], x=px, y=py), start["size"])
+    if target is not None and look("direct", direct_window=target["window"]) is not None:
+        window = target["window"]
+        menu = find_menu(lambda px, py: ask("window_probe", window=window, x=px, y=py), start["size"])
         closed = look("menu closed")
-        if spot is None or closed is None:
+        if menu is None or closed is None:
             out("SKIP  no File, Edit or View menu button found by point; the menu steps are skipped")
-        elif report.step("click (a menu button)", lambda: drive.click(code, *spot)) is not None:
-            opened = look("menu open")
-            box = changed_box(closed, opened) if opened is not None else None
-            report.verdict("the click opened the menu", box is not None and (box[3] - box[1]) > 60,
-                           f"changed area {box}" if box else "nothing changed")
-            if box is not None and (box[3] - box[1]) > 60:
-                item = ((box[0] + box[2]) // 2, box[1] + max(40, (box[3] - box[1]) // 6))
-                # Read-only: what the bridge says is under a point inside the open menu.
-                try:
-                    ask("window_screenshot", window=target["window"])
-                    under = ask("window_probe", window=target["window"], x=item[0], y=item[1])
-                    out(f"INFO  a point inside the open menu can be reached: role {under.get('role')}")
-                except desktop.DesktopError as exc:
-                    out(f"INFO  a point inside the open menu cannot be reached: {exc}")
-            if look("before closing the menu") is not None:
-                report.step("click (text area, closes the menu)", lambda: drive.click(code, x, y))
+        else:
+            name, spot = menu
+            box = open_menu(spot, closed)
+            if name != "view":
+                skip("picking from a menu", "the View menu button was not found")
+                if box is not None:
+                    close_menu()
+            elif box is not None:
+                item, covered = status_item(window, box)
+                if item is None:
+                    if covered:
+                        report.verdict(picked, False, "the bridge refused points in the open menu as covered")
+                    else:
+                        skip("picking from a menu", "the Status bar item was not found")
+                    close_menu()
+                else:
+                    changed = pick_status_item(item)
+                    difference = status_bar_difference(closed, changed) if changed is not None else None
+                    toggled = difference is not None and difference > strip_tolerance
+                    report.verdict(picked, toggled, "bottom strip changed" if toggled else "no change verified")
+                    if toggled:
+                        box = open_menu(spot, changed, again=True)
+                        item, _ = status_item(window, box) if box is not None else (None, False)
+                        back = pick_status_item(item, again=True) if item is not None else None
+                        difference = status_bar_difference(closed, back) if back is not None else None
+                        report.verdict(restored, difference is not None and difference <= strip_tolerance,
+                                       "compared with the first screenshot's bottom strip"
+                                       if difference is not None else "restoration could not be verified")
+                        if box is not None and back is None:
+                            close_menu()
+                    elif changed is None:
+                        close_menu()
 
     # 4. Switching windows: Character Map to the front, then Notepad back.
     open_program("charmap")
@@ -208,8 +282,7 @@ def _check(drive, code, ask, report, open_program, records, skipped):
         if other["front"]:
             out("      Character Map took the front by itself")
         elif report.step("front (bring Character Map forward)", lambda: drive.front(code, other["n"])) is not None:
-            time.sleep(base.SETTLE)
-            shot = report.step("screenshot (Character Map)", lambda: drive.screenshot(code))
+            shot = look("Character Map", notepad=False)
             if shot is not None:
                 report.verdict("Character Map came to the front", is_charmap(shot),
                                f"the new screenshot shows program {shot['app'] or '?'}")

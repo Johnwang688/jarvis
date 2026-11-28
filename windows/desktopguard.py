@@ -71,6 +71,10 @@ class Desktop(Protocol):
         """Return the top-level window at a screen point, or None."""
         ...
 
+    def owner(self, hwnd: int) -> int | None:
+        """Return the window that owns this top-level window, or None."""
+        ...
+
 
 # The role of a container kept only as a step on the way to its unmasked
 # children. No real control has it, so a ref can never resolve to one.
@@ -208,6 +212,8 @@ class Guard:
         self._sensitive = None
         self._ids = {}
         self._issued = set()
+        # Why the last pop-up asked for was not accepted, for the bridge's own log. Never sent on.
+        self.popup_refusal = None
 
     def set_hud(self, sensitive):
         self._sensitive = (
@@ -351,8 +357,47 @@ class Guard:
             raise Refused("A protected window covers part of this window.")
         return Grant(hwnd, rect, masks)
 
-    def act(self, window_id, *, point=None, element=None, keys=None, focus=None) -> Grant:
-        hwnd, _, kind, masks = self._target(window_id)
+    def surface_at(self, window_id, point, *, popups=False) -> int | None:
+        hwnd, order, kind, masks = self._target(window_id)
+        return self._surface_at(window_id, point, hwnd, order, kind, masks, popups)
+
+    def _surface_at(self, window_id, point, hwnd, order, kind, masks, popups):
+        self.popup_refusal = None
+        hit = self._read("window_at", *point)
+        if hit == hwnd:
+            return hwnd
+        if popups is not True:
+            return None
+        self.popup_refusal = self._popup_refusal(window_id, hit, hwnd, order, kind, masks)
+        return hit if self.popup_refusal is None else None
+
+    def _popup_refusal(self, window_id, hit, hwnd, order, kind, masks):
+        """None when the top window `hit` is a pop-up of the target, else a short reason."""
+        if (kind, masks) != (policy.DRIVABLE, ()):
+            return "the target is not plainly drivable"
+        if type(hit) is not int or hit <= 0 or hit not in order:
+            return "the top window is not a listed window"
+        if not self.in_front(hwnd):
+            return "the target is not in the foreground"
+        facts = self._read("facts", hit)
+        identity = self._identity(hit, facts)
+        if identity is None or identity[1:] != self._ids[window_id][1:]:
+            return "the top window belongs to another process or program"
+        if self._classify(hit, facts) != (policy.DRIVABLE, ()):
+            return "the top window is not plainly drivable"
+        seen = {hit}
+        owner = hit
+        for step in range(1, 9):
+            owner = self._read("owner", owner, fallback=lambda _: None)
+            if type(owner) is not int or owner <= 0 or owner in seen:
+                return f"the owner chain ends at step {step} without reaching the target"
+            if owner == hwnd:
+                return None
+            seen.add(owner)
+        return "the owner chain is longer than 8 steps"
+
+    def act(self, window_id, *, point=None, element=None, keys=None, focus=None, popups=False) -> Grant:
+        hwnd, order, kind, masks = self._target(window_id)
         if not policy.may_input(kind):
             raise Refused(policy.refusal(kind))
         if point is None and element is None and keys is None:
@@ -371,7 +416,7 @@ class Guard:
             x, y = point
             if policy.masked(x, y, ()) or not policy.masked(x, y, (rect,)):
                 raise Refused("The point is outside the window.")
-            if self._read("window_at", x, y) != hwnd:
+            if self._surface_at(window_id, point, hwnd, order, kind, masks, popups) is None:
                 raise Refused("Another window covers this point.")
             if policy.masked(x, y, masks):
                 raise Refused("The point is in a protected area.")

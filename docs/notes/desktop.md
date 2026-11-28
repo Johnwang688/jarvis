@@ -169,20 +169,22 @@ Clicking, scrolling and switching windows (same day, the next change):
 - `tests/v3/computer_live_smoke.py` is an owner-run check on real Windows. It
   starts its own bridge on a private port, builds its own driving permission in
   its own process and acts only inside a Notepad window showing its own file; it
-  also reports whether a point inside an open menu can be reached. For window
+  toggles Notepad's status bar through its View menu and restores it. For window
   switching it opens Character Map, brings it to the front with `front` when it
   opened behind Notepad, and brings Notepad back.
 
 State: the owner ran the check on real Windows on 2026-11-28 (3.17.2).
 Screenshots, a click by point, the wheel in both directions, opening a Notepad
 menu by point, the action log and stop all passed through `ComputerDrive`.
-Two things it showed:
+Follow-up on that run:
 
-- **A point inside an open menu is refused** ("The requested point is
-  covered"). Notepad draws its menu as a separate window, and the bridge only
-  accepts a point whose top window is the target. Until that changes, a driving
-  thread can open such a menu but cannot pick from it; the same holds for
-  drop-downs and right-click menus drawn that way.
+- **Points inside an owned pop-up (3.18.0).** The bridge now accepts a drivable
+  menu, drop-down or right-click menu if it has the front window's process ID
+  and image, its owner chain leads to that window, and the window is still in
+  the foreground. Each request opts in, so older window tools keep their
+  existing behavior. Input still refuses points outside the front window's own
+  rectangle and pop-ups of windows with protected areas. Built and tested
+  with fakes. The change has yet to run on Windows.
 - **`front` was not exercised.** Character Map opened behind Notepad, so that
   run skipped the step. The check was changed afterwards (3.17.3) to bring
   Character Map forward itself; that version has not been run on Windows yet.

@@ -245,13 +245,13 @@ class ComputerDrive:
             extra["amount"] = amount
         self._require_log()
         point = {"x": x, "y": y}
-        probe = self._request(grant, "window_probe", window=window.id, **point)
+        probe = self._request(grant, "window_probe", window=window.id, popups=True, **point)
         name, role = (probe.get("name"), probe.get("role")) if isinstance(probe, dict) else (None, None)
         if not isinstance(name, str) or not isinstance(role, str) or not role:
             raise ComputerError("The desktop bridge returned an invalid control.")
         control = {"name": name[:200], "role": role[:200]}
         self._act(grant, op, window, {**point, "control": dict(control), **extra},
-                  {**point, "expect": {"name": name, "role": role}, **extra},
+                  {**point, "expect": {"name": name, "role": role}, "popups": True, **extra},
                   still=lambda: self._latest(grant, "screenshot", shot))
         return {"control": control, "app": window.app, "title": window.title, **extra}
 

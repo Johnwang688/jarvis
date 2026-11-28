@@ -1185,6 +1185,10 @@ class WindowsDesktop:
         hit = self.user.WindowFromPoint(wt.POINT(x, y))
         return (self.user.GetAncestor(hit, 2) or None) if hit else None
 
+    def owner(self, hwnd: int) -> int | None:
+        # Windows verification pending: GW_OWNER looks up the owner of a top-level window.
+        return self.user.GetWindow(hwnd, 4) or None
+
     def move_pointer(self, point):
         # Windows verification pending: SetCursorPos and GetCursorPos use guard coordinates.
         if not self.user.SetCursorPos(*point):
@@ -1318,6 +1322,7 @@ def _owned_window_control(node, hwnd):
 
 def _window_control(req, grant, selector, point=None):
     backend = _window_backend(grant.hwnd)
+    surface = grant.hwnd
     if selector == "ref":
         meta = _WINDOW_REFS.get(_window_context(req), {}).get(req["ref"])
         if meta is None:
@@ -1328,7 +1333,11 @@ def _window_control(req, grant, selector, point=None):
             raise Refused("The control changed. Take a fresh snapshot.") from None
     elif selector == "point":
         grant.check_point(point)
-        if _WINDOW_DESKTOP.window_at(*point) != grant.hwnd:
+        surface = _WINDOW_GUARD.surface_at(req.get("window"), point, popups=req.get("popups") is True)
+        if surface is None:
+            if _WINDOW_GUARD.popup_refusal:
+                # Local log only: says why, never which window.
+                print(f"[bridge] pop-up not accepted: {_WINDOW_GUARD.popup_refusal}", flush=True)
             raise Refused("The requested point is covered.")
         # Windows verification pending: UIA hit testing must follow screen coordinates.
         node = auto.ControlFromPoint(*point)
@@ -1339,21 +1348,22 @@ def _window_control(req, grant, selector, point=None):
         node = auto.GetFocusedControl()
         if node is None or not node.HasKeyboardFocus:
             raise Refused("The focused control is unavailable.")
-    if not _owned_window_control(node, grant.hwnd):
+    if not (_owned_window_control(node, surface)
+            or (surface != grant.hwnd and _owned_window_control(node, grant.hwnd))):
         raise Refused("The control does not belong to this window.")
     info = backend.describe(node)
     bounds = ScreenRect(*info["rect"])
     if info["offscreen"]:
         raise Refused("The requested control is offscreen.")
     grant.check_control(bounds, point)
-    return node, info, bounds
+    return node, info, bounds, surface
 
 
 def op_window_probe(req):
     selector = _window_selector(req, focus=True)
     grant = _window_grant(req)
     point = _window_point(req, grant) if selector == "point" else None
-    _, info, _ = _window_control(req, grant, selector, point)
+    _, info, _, _ = _window_control(req, grant, selector, point)
     if grant != _window_grant(req):
         raise Refused("The window changed during the probe. Inspect it again.")
     return {"name": info["name"], "role": info["role"], "rect": info["rect"]}
@@ -1362,30 +1372,31 @@ def op_window_probe(req):
 def _window_input_control(req, grant, selector, point, *, keys=None):
     live = _window_grant(req)
     _same_window(grant, live)
-    node, info, bounds = _window_control(req, live, selector, point)
+    node, info, bounds, surface = _window_control(req, live, selector, point)
     require_expected_control(req.get("expect"), info)
     if not info["enabled"]:
         raise Refused("The control is disabled.")
     if selector == "ref":
         point = ((bounds.left + bounds.right) // 2, (bounds.top + bounds.bottom) // 2)
+    options = {"popups": req.get("popups") is True} if selector == "point" else {}
     acted = _WINDOW_GUARD.act(req["window"], point=point, element=bounds, keys=keys,
-                              focus=bounds if keys is not None else None)
+                              focus=bounds if keys is not None else None, **options)
     _same_window(live, acted)
     if any(mask not in live.masks for mask in acted.masks):
         raise Refused("The protected areas changed. Inspect the window again.")
-    return node, info, point
+    return node, info, point, surface
 
 
 def _window_mouse(req, *, amount=None):
     selector = _window_selector(req)
     grant = _window_grant(req)
     point = _window_point(req, grant) if selector == "point" else None
-    _, _, destination = _window_input_control(req, grant, selector, point)
+    _, _, destination, surface = _window_input_control(req, grant, selector, point)
     _WINDOW_DESKTOP.require_idle_input()
     _WINDOW_DESKTOP.move_pointer(destination)
     # Re-read after moving the pointer: hover can open or replace a control.
-    node, _, current = _window_input_control(req, grant, selector, point)
-    if destination != current or not _WINDOW_DESKTOP.pointer_at(current):
+    node, _, current, current_surface = _window_input_control(req, grant, selector, point)
+    if surface != current_surface or destination != current or not _WINDOW_DESKTOP.pointer_at(current):
         raise Refused("The pointer or control moved. Inspect the window again.")
     if selector == "ref":
         # Windows verification pending: a physical click or wheel hit must still be the ref.
@@ -1485,7 +1496,7 @@ def op_window_type(req):
             or type(submit) is not bool):
         raise Refused("Provide plain text and a boolean submit flag.")
     grant = _window_grant(req)
-    node, info, point = _window_input_control(req, grant, selector, None)
+    node, info, point, _ = _window_input_control(req, grant, selector, None)
     if info["role"] not in ("editable", "combobox"):
         raise Refused("The ref must identify a text field.")
     if _WINDOW_DESKTOP.foreground() != grant.hwnd:
@@ -1494,7 +1505,7 @@ def op_window_type(req):
     node.SetFocus()
 
     def verify_focus(keys):
-        focused, _, _ = _window_input_control(req, grant, "focus", None, keys=keys)
+        focused, _, _, _ = _window_input_control(req, grant, "focus", None, keys=keys)
         # Windows verification pending: UIA element identity survives a fresh focus lookup.
         if not auto.ControlsAreSame(node, focused) or _WINDOW_DESKTOP.window_at(*point) != grant.hwnd:
             raise Refused("The requested text field lost focus.")
