@@ -11,13 +11,14 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from jarvis import config
+from jarvis import config, rules
 from jarvis.v3.daemon import Daemon
 from tests.v3.computer_check import FakeDesktop, SHOT, row
 
 
 OWNER = "/v3/owner/computer"
 DRIVER = "/v3/owner/computer/do"
+BRIDGE_START = "/v3/owner/bridge/start"
 PHONE_HOST = "phone.example.invalid"
 DRIVER_FIELDS = {
     "screenshot": {}, "windows": {}, "click": {"x": 10, "y": 20},
@@ -95,9 +96,11 @@ class ComputerRoutesCheck(unittest.TestCase):
         code = self.grant()
         self.assertEqual(self.post(OWNER, {"action": "status"}),
                          (200, {"enabled": True, "driving": True, "bridge": True}))
-        self.assertEqual(self.post(DRIVER, {"op": "screenshot", "code": code}),
-                         (200, {"image_b64": SHOT["image_b64"], "size": [800, 600],
-                                "app": "notepad.exe", "title": "Notes"}))
+        status, screenshot = self.post(DRIVER, {"op": "screenshot", "code": code})
+        self.assertRegex(screenshot.pop("shot"), r"^[0-9a-f]{16}$")
+        self.assertEqual((status, screenshot), (200, {
+            "image_b64": SHOT["image_b64"], "size": [800, 600], "app": "notepad.exe", "title": "Notes",
+        }))
         self.assertEqual([op for op, _, _ in self.bridge.calls], ["windows", "window_screenshot"])
         self.assertEqual(self.bridge.calls[1][2]["window"], "b" * 16)
         for expected in (True, False):
@@ -125,6 +128,49 @@ class ComputerRoutesCheck(unittest.TestCase):
         self.assertEqual(result.stdout.splitlines(),
                          [str(path), "window: notepad.exe - Notes", "size: 800x600"])
         self.assertEqual(path.read_bytes(), base64.b64decode(SHOT["image_b64"]))
+
+    def test_cli_starts_only_one_bridge_without_voice_or_a_grant(self):
+        self.bridge.bound_port = 19204
+        self.start()
+        self.bridge.connected = False
+        env = {**os.environ, "JARVIS_V3_PORT": str(self.daemon.port)}
+        process = Mock()
+        process.poll.return_value = None
+        with (patch("jarvis.v3.daemon.desk_bridge.launch", return_value=process) as launch,
+              patch.object(self.daemon._voice_link, "launch_helper") as voice):
+            for expected in ("Started the Windows desktop bridge.", "already starting"):
+                result = subprocess.run([sys.executable, "-m", "jarvis", "bridge", "start"],
+                                        env=env, capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(expected, result.stdout)
+            self.bridge.connected = True
+            self.assertEqual(self.post(BRIDGE_START, {}),
+                             (200, {"message": "The Windows desktop bridge is connected."}))
+            self.assertEqual(self.post(OWNER, {"action": "status"}),
+                             (200, {"enabled": True, "driving": False, "bridge": True}))
+            launch.assert_called_once_with(19204)
+            voice.assert_not_called()
+        self.daemon.stop()
+        process.terminate.assert_called_once()
+
+    def test_bridge_start_refuses_invalid_requests_and_a_disabled_daemon(self):
+        self.start(enabled=False)
+        with patch("jarvis.v3.daemon.desk_bridge.launch") as launch:
+            self.assertEqual(self.post(BRIDGE_START, {}, origin=False)[0], 403)
+            self.assertIn(self.post(BRIDGE_START, {}, phone=True)[0], (403, 404, 405))
+            self.assertEqual(self.post(BRIDGE_START, {"port": 19204})[0], 400)
+            status, body = self.post(BRIDGE_START, {})
+            self.assertEqual(status, 409)
+            self.assertIn("switched off", body["message"])
+            launch.assert_not_called()
+
+    def test_bridge_start_is_an_owner_operation(self):
+        for command in ("jarvis bridge start", "python -m jarvis bridge start",
+                        "python -c 'from jarvis.v3 import desk_bridge; desk_bridge.launch(19204)'"):
+            with self.subTest(command=command):
+                verdict = rules.decide(command)
+                self.assertEqual(verdict.decision, rules.DENY)
+                self.assertIn("only the owner may use to launch the desktop bridge", verdict.reason)
 
     def test_switched_off_is_conflict(self):
         self.start(enabled=False)
@@ -193,8 +239,11 @@ class ComputerRoutesCheck(unittest.TestCase):
             {"n": 1, **label, "front": False, "access": "drivable"},
             {"n": 2, **label, "front": True, "access": "drivable"},
         ]}))
-        self.assertEqual(call("screenshot"), (200, {**label, "image_b64": SHOT["image_b64"],
-                                                   "size": SHOT["size"]}))
+        status, screenshot = call("screenshot")
+        self.assertRegex(screenshot.pop("shot"), r"^[0-9a-f]{16}$")
+        self.assertEqual((status, screenshot), (200, {
+            **label, "image_b64": SHOT["image_b64"], "size": SHOT["size"],
+        }))
         self.assertEqual(call("click"), (200, reply))
         click, = map(json.loads, at_click)
         self.assertEqual((click["state"], click["op"], click["x"], click["y"]), ("start", "click", 10, 20))

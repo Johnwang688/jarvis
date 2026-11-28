@@ -49,6 +49,7 @@ class Route:
     with_voice_helper: bool = field(default=False, kw_only=True)
     with_voice_panel: bool = field(default=False, kw_only=True)
     with_computer: bool = field(default=False, kw_only=True)
+    with_bridge_start: bool = field(default=False, kw_only=True)
 
     def run(self, body: dict | None, get_feed: Callable[[], Feed],
             chat: ChatService | None = None, *, data_dir: Path | None = None,
@@ -56,7 +57,10 @@ class Route:
             get_proposals: Callable[[], ProposalStore] | None = None,
             voice_helper: Callable | None = None,
             voice_panel: Callable | None = None,
-            computer: ComputerDrive | None = None) -> tuple[int, object]:
+            computer: ComputerDrive | None = None,
+            bridge_start: Callable[[], tuple[int, object]] | None = None) -> tuple[int, object]:
+        if self.with_bridge_start:
+            return self.handler(body, bridge_start)
         if self.with_computer:
             return self.handler(body, computer)
         if self.with_voice_panel:
@@ -324,6 +328,14 @@ def _voice_panel(body, panel):
     return panel(body)
 
 
+def _bridge_start(body, start):
+    if body != {}:
+        return 400, {"error": "Invalid bridge request."}
+    if start is None:
+        return 503, {"message": "The desktop bridge is unavailable."}
+    return start()
+
+
 def _computer_control(body, computer):
     if not isinstance(body, dict) or set(body) != {"action"} or body["action"] not in ("start", "stop", "status"):
         return 400, {"error": "Invalid action."}
@@ -368,6 +380,7 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("GET", "/v3/owner/voice"): Route(_voice_panel, with_voice_panel=True),
     ("POST", "/v3/owner/voice/settings"): Route(_voice_panel, with_voice_panel=True),
     ("POST", "/v3/owner/voice/helper"): Route(_voice_helper, with_voice_helper=True),
+    ("POST", "/v3/owner/bridge/start"): Route(_bridge_start, with_bridge_start=True),
     ("POST", "/v3/owner/computer"): Route(_computer_control, with_computer=True),
     ("POST", "/v3/owner/computer/do"): Route(_computer_do, with_computer=True),
     ("GET", "/v3/owner/work"): Route(_work_snapshot, with_work=True),

@@ -50,6 +50,7 @@ class ComputerDriveCheck(unittest.TestCase):
                             row("c" * 16)])
         code = drive.start()
         shot = drive.screenshot(code)
+        self.assertRegex(shot.pop("shot"), r"^[0-9a-f]{16}$")
         self.assertEqual(shot, {"image_b64": SHOT["image_b64"], "size": [800, 600],
                                 "app": "chrome.exe", "title": "Docs"})
         self.assertEqual([op for op, _, _ in self.desktop.calls], ["windows", "window_screenshot"])

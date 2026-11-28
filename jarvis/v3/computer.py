@@ -22,6 +22,9 @@ class ComputerError(Exception):
     """A reason safe to show the driver."""
 
 
+_REPLACED = "A newer screenshot or window list replaced the one this action used. Look again."
+
+
 class ComputerActionLog:
     def __init__(self, data_dir: Path):
         self._data_dir = data_dir
@@ -56,11 +59,22 @@ class _Window:
     title: str
 
 
+@dataclass(frozen=True)
+class _Screenshot:
+    window: _Window
+    width: int
+    height: int
+    id: str
+
+
 @dataclass(eq=False, repr=False)
 class _Grant:
     code: str
     scope: str
-    screenshot: tuple[_Window, int, int] | None = None
+    screenshot: _Screenshot | None = None
+    # A caller that carries its screenshot's id (the voice brain) keeps its own latest one, so it
+    # and the command-line driver never aim with each other's picture.
+    private: _Screenshot | None = None
     windows: tuple[_Window, ...] | None = None
 
 
@@ -152,13 +166,15 @@ class ComputerDrive:
             raise ComputerError("The desktop driving code is invalid or expired.")
         return grant
 
-    def _request(self, grant: _Grant, op: str, *, input_op=False, still=None, **fields):
+    def _request(self, grant: _Grant, op: str, *, input_op=False, still=None, wanted=None, **fields):
         """One bridge call. `still()` says whether the screenshot or list an action was aimed with is the latest."""
         def unwanted():
             if not self._current(grant):
                 return "The desktop driving grant ended."
+            if wanted is not None and not wanted():
+                return "The chat turn is stopping."
             if still is not None and not still():
-                return "A newer screenshot or window list replaced the one this action used. Look again."
+                return _REPLACED
             return None
 
         if (reason := unwanted()) is not None:
@@ -176,12 +192,13 @@ class ComputerDrive:
             raise ComputerError("The desktop driving grant ended.")
         return result
 
-    def screenshot(self, code) -> dict:
+    def screenshot(self, code, *, wanted=None, private=False) -> dict:
+        slot = "private" if private else "screenshot"
         with self._lock:
             grant = self._grant_for_code(code)
-            grant.screenshot = None
+            setattr(grant, slot, None)
 
-        rows = self._window_rows(grant)
+        rows = self._window_rows(grant, wanted=wanted)
         front = [row for row in rows if row.get("front") is True
                  and row.get("access") in ("drivable", "see_only")
                  and isinstance(row.get("window"), str) and row["window"]]
@@ -189,7 +206,7 @@ class ComputerDrive:
             raise ComputerError("There is no single front window available to capture.")
 
         window = front[0]
-        shot = self._request(grant, "window_screenshot", window=window["window"], front=True)
+        shot = self._request(grant, "window_screenshot", window=window["window"], front=True, wanted=wanted)
         if not isinstance(shot, dict):
             raise ComputerError("The desktop bridge returned an invalid screenshot.")
         image, size = shot.get("image_b64"), shot.get("size")
@@ -203,28 +220,29 @@ class ComputerDrive:
         app, title = window.get("app"), window.get("title")
         app = app if isinstance(app, str) else ""
         title = title if isinstance(title, str) else ""
+        shot_id = secrets.token_hex(8)
         with self._lock:
             self._require_current_locked(grant)
-            grant.screenshot = (_Window(window["window"], app[:200], title[:200]), *size)
-        return {"image_b64": image, "size": size,
+            setattr(grant, slot, _Screenshot(_Window(window["window"], app[:200], title[:200]), *size, shot_id))
+        return {"image_b64": image, "size": size, "shot": shot_id,
                 "app": app, "title": title}
 
     def _require_current_locked(self, grant: _Grant) -> None:
         if not self._current_locked(grant):
             raise ComputerError("The desktop driving grant ended.")
 
-    def _window_rows(self, grant: _Grant) -> list[dict]:
-        result = self._request(grant, "windows")
+    def _window_rows(self, grant: _Grant, *, wanted) -> list[dict]:
+        result = self._request(grant, "windows", wanted=wanted)
         rows = result.get("windows") if isinstance(result, dict) else None
         if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
             raise ComputerError("The desktop bridge returned an invalid window list.")
         return rows
 
-    def windows(self, code) -> list[dict]:
+    def windows(self, code, *, wanted=None) -> list[dict]:
         with self._lock:
             grant = self._grant_for_code(code)
             grant.windows = None
-        rows = self._window_rows(grant)
+        rows = self._window_rows(grant, wanted=wanted)
         windows, listed, ids = [], [], set()
         for n, row in enumerate(rows, 1):
             window, access = row.get("window"), row.get("access")
@@ -243,20 +261,23 @@ class ComputerDrive:
             grant.windows = tuple(windows)
         return listed
 
-    def click(self, code, x, y) -> dict:
-        return self._mouse(code, "click", x, y)
+    def click(self, code, x, y, *, shot=None, wanted=None) -> dict:
+        return self._mouse(code, "click", x, y, shot=shot, wanted=wanted)
 
-    def scroll(self, code, x, y, amount) -> dict:
-        return self._mouse(code, "scroll", x, y, amount)
+    def scroll(self, code, x, y, amount, *, shot=None, wanted=None) -> dict:
+        return self._mouse(code, "scroll", x, y, amount, shot=shot, wanted=wanted)
 
-    def _mouse(self, code, op: str, x, y, amount=None) -> dict:
+    def _mouse(self, code, op: str, x, y, amount=None, *, shot, wanted) -> dict:
+        slot = "screenshot" if shot is None else "private"
         with self._lock:
             grant = self._grant_for_code(code)
-            shot = grant.screenshot
-        if shot is None:
+            latest = getattr(grant, slot)
+        if shot is not None and (latest is None or shot != latest.id):
+            raise ComputerError(_REPLACED)
+        if latest is None:
             raise ComputerError("Take a screenshot before using coordinates.")
-        window, width, height = shot
-        if type(x) is not int or type(y) is not int or not (0 <= x < width and 0 <= y < height):
+        window = latest.window
+        if type(x) is not int or type(y) is not int or not (0 <= x < latest.width and 0 <= y < latest.height):
             raise ComputerError("Use whole-number coordinates inside the latest screenshot.")
         extra = {}
         if op == "scroll":
@@ -265,17 +286,21 @@ class ComputerDrive:
             extra["amount"] = amount
         self._require_log()
         point = {"x": x, "y": y}
-        probe = self._request(grant, "window_probe", window=window.id, popups=True, **point)
+        def still():
+            return self._latest(grant, slot, latest)
+
+        probe = self._request(grant, "window_probe", window=window.id, popups=True,
+                              still=still if shot is not None else None, wanted=wanted, **point)
         name, role = (probe.get("name"), probe.get("role")) if isinstance(probe, dict) else (None, None)
         if not isinstance(name, str) or not isinstance(role, str) or not role:
             raise ComputerError("The desktop bridge returned an invalid control.")
         control = {"name": name[:200], "role": role[:200]}
         self._act(grant, op, window, {**point, "control": dict(control), **extra},
                   {**point, "expect": {"name": name, "role": role}, "popups": True, **extra},
-                  still=lambda: self._latest(grant, "screenshot", shot))
+                  still=still, wanted=wanted)
         return {"control": control, "app": window.app, "title": window.title, **extra}
 
-    def front(self, code, n) -> dict:
+    def front(self, code, n, *, wanted=None) -> dict:
         with self._lock:
             grant = self._grant_for_code(code)
             windows = grant.windows
@@ -285,7 +310,8 @@ class ComputerDrive:
             raise ComputerError("Use a window number from the latest list.")
         self._require_log()
         window = windows[n - 1]
-        self._act(grant, "front", window, {}, {}, still=lambda: self._latest(grant, "windows", windows))
+        self._act(grant, "front", window, {}, {}, still=lambda: self._latest(grant, "windows", windows),
+                  wanted=wanted)
         return {"app": window.app, "title": window.title}
 
     def _require_log(self) -> None:
@@ -296,7 +322,7 @@ class ComputerDrive:
         with self._lock:
             return getattr(grant, kind) is value
 
-    def _act(self, grant: _Grant, op: str, window: _Window, record: dict, fields: dict, *, still) -> None:
+    def _act(self, grant: _Grant, op: str, window: _Window, record: dict, fields: dict, *, still, wanted) -> None:
         if not self._current(grant):
             raise ComputerError("The desktop driving grant ended.")
         id_ = secrets.token_hex(16)
@@ -307,11 +333,12 @@ class ComputerDrive:
             raise ComputerError("Could not write the desktop action log.") from None
         state, detail = "failed", ""
         try:
-            self._request(grant, f"window_{op}", input_op=True, still=still, window=window.id, **fields)
+            self._request(grant, f"window_{op}", input_op=True, still=still, wanted=wanted,
+                          window=window.id, **fields)
             if op == "front":
                 with self._lock:
                     if self._grant is grant:
-                        grant.screenshot = None
+                        grant.screenshot = grant.private = None
         except ComputerError as exc:
             detail = str(exc)
             state = "refused" if detail.startswith("Refused:") else "failed"
