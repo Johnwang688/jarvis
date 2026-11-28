@@ -302,6 +302,8 @@ class ChatApprover:
                 try:
                     if name in HANDOFF_TOOLS and turn.delegated >= DELEGATE_PER_TURN:
                         return tools.Refusal(_DELEGATE_TURN_ERROR)
+                    if name == "work_send" and turn.phone_input() and _is_driver(turn, call_args):
+                        return tools.Refusal(pc.PHONE_REFUSAL)
                     preview = _work_preview(turn.work, name, call_args)
                 except WorkError as exc:
                     return tools.Refusal(str(exc))
@@ -708,6 +710,11 @@ def delegate(
     return result if project is None else f"{result} in {project}"
 
 
+def _is_driver(turn, args):
+    check = getattr(turn.work, "is_driver", None)
+    return callable(check) and check(args.get("thread_id")) is True
+
+
 def _screen_ready(turn):
     if turn.computer is None:
         return False
@@ -762,6 +769,8 @@ def work_send(
     if grant is None:
         return "Error: Sending to a coding thread requires approval."
     turn = _TURN.get()
+    if turn.phone_input() and _is_driver(turn, {"thread_id": thread_id}):
+        return f"Refused: {pc.PHONE_REFUSAL}"
     turn.work.send(thread_id, message, guard=_not_stopping(turn))
     return f"Sent message to T3 thread {card_text(thread_id, limit=None)}."
 

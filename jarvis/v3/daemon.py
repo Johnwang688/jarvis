@@ -685,9 +685,11 @@ class Daemon:
                 message = ("Asked the Windows voice helper to quit." if link.request_quit()
                            else "No Windows voice helper is connected.")
                 stopped = self.computer.stop("voice stopped")
-                self._stop_bridge_process()
+                bridge_stopped = self._stop_bridge_process()
                 if stopped:
                     message += " Desktop driving stopped."
+                if not bridge_stopped:
+                    message += " The Windows bridge could not be stopped; close it on Windows."
                 return 200, {"message": message}
             try:
                 started = link.launch_helper()
@@ -700,22 +702,35 @@ class Daemon:
             return 200, {"message": message}
 
     def _start_voice_driving(self):
+        bridge_problem = None
+        if not self.desktop.connected and (
+            self._bridge_process is None or self._bridge_process.poll() is not None
+        ):
+            port = self.desktop.bound_port  # the listener this daemon really has open
+            try:
+                if port is None:
+                    raise desk_bridge.BridgeUnavailable("The daemon's desktop listener is not open.")
+                self._bridge_process = desk_bridge.launch(port)
+            except desk_bridge.BridgeUnavailable as error:
+                bridge_problem = str(error)
+        if bridge_problem is not None:
+            # No new grant without a bridge. A grant that was already active stays, and the reply says so.
+            if self.computer.status()["driving"]:
+                return f"Desktop driving stays on, but the Windows bridge was not started: {bridge_problem}"
+            return f"Desktop driving is not on: {bridge_problem}"
         try:
-            if not self.desktop.connected and (
-                self._bridge_process is None or self._bridge_process.poll() is not None
-            ):
-                self._bridge_process = desk_bridge.launch(config.DESKTOP_PORT)
             self.computer.ensure_started()
-        except (desk_bridge.BridgeUnavailable, ComputerError) as error:
+        except ComputerError as error:
             return f"Desktop driving is not on: {error}"
         if self.desktop.connected:
             return "Desktop driving is on."
         return "Desktop driving is on; the Windows bridge is starting."
 
-    def _stop_bridge_process(self):
+    def _stop_bridge_process(self) -> bool:
+        """End the bridge this daemon launched. False when it may still be running."""
         process = self._bridge_process
         if process is None:
-            return
+            return True
         try:
             if process.poll() is None:
                 process.terminate()
@@ -726,8 +741,9 @@ class Daemon:
                     process.wait(timeout=1)
         except (OSError, subprocess.SubprocessError):
             LOG.warning("Could not stop the Windows desktop bridge process.")
-            return
+            return False
         self._bridge_process = None
+        return True
 
     def start(self) -> None:
         with self._lock:

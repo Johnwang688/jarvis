@@ -32,7 +32,9 @@ from jarvis import config, untrusted
 
 from . import t3_client
 from ._paths import open_directory
-from .work_status import FINAL as _FINAL_STATUSES, category as work_category, scrub_drive_messages
+from .work_status import (
+    FINAL as _FINAL_STATUSES, category as work_category, remember_drive_code, scrub_drive_messages,
+)
 
 
 _REGISTRY_LIMIT = 256 * 1024
@@ -717,7 +719,15 @@ class WorkService:
         if not isinstance(code, str) or not code or any(char.isspace() for char in code):
             raise WorkError("Invalid desktop driving code.")
         _checked(t3_client._message, code)
+        remember_drive_code(code)  # before T3 sees it, so nothing read back can carry it
         return self._start_handoff(preview, origin, guard, drive_code=code)
+
+    def is_driver(self, thread_id) -> bool:
+        """Whether this is a driver thread Jarvis started (false for an unknown thread)."""
+        try:
+            return self._ledger.get(thread_id).drive
+        except WorkError:
+            return False
 
     def _start_handoff(self, preview, origin, guard, *, drive_code=None):
         if (type(preview) is not dict or preview.keys() != _PLAN_FIELDS | {"task", "named"}
