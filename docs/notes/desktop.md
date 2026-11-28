@@ -169,7 +169,23 @@ Clicking, scrolling and switching windows (same day, the next change):
 - `tests/v3/computer_live_smoke.py` is an owner-run check on real Windows. It
   starts its own bridge on a private port, builds its own driving permission in
   its own process and acts only inside a Notepad window showing its own file; it
-  also reports whether a point inside an open menu can be reached.
+  also reports whether a point inside an open menu can be reached. For window
+  switching it opens Character Map, brings it to the front with `front` when it
+  opened behind Notepad, and brings Notepad back.
 
-State: built and tested with fakes; the daemon routes and the commands have not
-yet been run against a real bridge, and the owner has not yet run the new check.
+State: the owner ran the check on real Windows on 2026-11-28 (3.17.2).
+Screenshots, a click by point, the wheel in both directions, opening a Notepad
+menu by point, the action log and stop all passed through `ComputerDrive`.
+Two things it showed:
+
+- **A point inside an open menu is refused** ("The requested point is
+  covered"). Notepad draws its menu as a separate window, and the bridge only
+  accepts a point whose top window is the target. Until that changes, a driving
+  thread can open such a menu but cannot pick from it; the same holds for
+  drop-downs and right-click menus drawn that way.
+- **`front` was not exercised.** Character Map opened behind Notepad, so that
+  run skipped the step. The check was changed afterwards (3.17.3) to bring
+  Character Map forward itself; that version has not been run on Windows yet.
+
+The daemon routes and the `jarvis computer` commands themselves have not been
+run against a real bridge: the check calls `ComputerDrive` in its own process.

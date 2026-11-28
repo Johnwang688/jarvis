@@ -3,8 +3,9 @@
 This one ACTS, through the same code the daemon runs (jarvis/v3/computer.py):
 it opens Notepad on a throwaway text file, takes pictures of the front window,
 clicks in Notepad, turns the wheel there, opens one of its menus, then opens
-Character Map and brings Notepad back to the front. It clicks nothing outside
-that Notepad window, presses no key and types nothing. Run it yourself from
+Character Map, brings it to the front if it did not come by itself, and brings
+Notepad back to the front. It clicks nothing outside that Notepad window,
+presses no key and types nothing. Run it yourself from
 WSL, at the desk, hands off the mouse and keyboard (about a minute):
 
     PYTHONPATH=$PWD .venv/bin/python tests/v3/computer_live_smoke.py
@@ -65,22 +66,35 @@ def find_menu(probe, size):
     return None
 
 
+def is_charmap(reply):
+    return (reply.get("app") or "").casefold() == "charmap.exe"
+
+
 class WrongWindow(Exception):
     """The front window is not the check's Notepad, so the run must not act any further."""
 
 
 def check(drive, code, ask, report, open_program, records):
-    """The whole run. `ask(op, **fields)` reaches the bridge directly, for read-only looks."""
+    """The whole run. `ask(op, **fields)` reaches the bridge directly, for read-only looks.
+
+    Returns what could not be tested, as a list of short phrases.
+    """
+    skipped = []
     try:
-        _check(drive, code, ask, report, open_program, records)
+        _check(drive, code, ask, report, open_program, records, skipped)
     except WrongWindow:
         report.out("      Stopping here: nothing is clicked in any other window.")
     finally:
         drive.stop("check finished")
+    return skipped
 
 
-def _check(drive, code, ask, report, open_program, records):
+def _check(drive, code, ask, report, open_program, records, skipped):
     out = report.out
+
+    def skip(what, why):
+        skipped.append(what)
+        out(f"SKIP  {why}; {what} is not tested")
 
     def look(name):
         """A new screenshot. Every click and wheel turn after it lands in the window it shows,
@@ -93,10 +107,19 @@ def _check(drive, code, ask, report, open_program, records):
             raise WrongWindow
         return shot
 
-    def numbered():
-        rows = report.step("windows", lambda: drive.windows(code))
-        if rows is None:
-            return None, None
+    def numbered(*, quiet=False):
+        """The numbered window list and the check's Notepad in it. `quiet` is for waiting loops:
+        only a failure is printed."""
+        if quiet:
+            try:
+                rows = drive.windows(code)
+            except Exception as exc:  # the point is to see every failure
+                report.verdict("windows", False, f"{type(exc).__name__}: {exc}")
+                return None, None
+        else:
+            rows = report.step("windows", lambda: drive.windows(code))
+            if rows is None:
+                return None, None
         return rows, next((row for row in rows if is_check_window(row)), None)
 
     # 1. Notepad comes up and is the front window.
@@ -104,12 +127,13 @@ def _check(drive, code, ask, report, open_program, records):
     row, deadline = None, time.monotonic() + 15
     while row is None and time.monotonic() < deadline:
         time.sleep(0.5)
-        rows, row = numbered()
+        rows, row = numbered(quiet=True)
         if rows is None:
             return
     if row is None:
         report.verdict("Notepad showing the check file is listed", False, "it did not appear within 15 seconds")
         return
+    out("PASS  windows")
     out(f"      {len(rows)} windows listed; Notepad is number {row['n']}, "
         f"{'in front' if row['front'] else 'not in front'}")
     out(f"      Hands off the mouse and keyboard; starting in {base.HANDS_OFF} s.")
@@ -169,25 +193,42 @@ def _check(drive, code, ask, report, open_program, records):
             if look("before closing the menu") is not None:
                 report.step("click (text area, closes the menu)", lambda: drive.click(code, x, y))
 
-    # 4. Another window takes the front; bring Notepad back.
+    # 4. Switching windows: Character Map to the front, then Notepad back.
     open_program("charmap")
-    away, deadline = False, time.monotonic() + 10
-    while not away and time.monotonic() < deadline:
+    other, deadline = None, time.monotonic() + 10
+    while other is None and time.monotonic() < deadline:
         time.sleep(0.5)
+        rows, row = numbered(quiet=True)
+        if rows is None:
+            return
+        other = next((item for item in rows if is_charmap(item)), None)
+    if other is None:
+        skip("switching windows", "Character Map did not appear in the window list")
+    else:
+        if other["front"]:
+            out("      Character Map took the front by itself")
+        elif report.step("front (bring Character Map forward)", lambda: drive.front(code, other["n"])) is not None:
+            time.sleep(base.SETTLE)
+            shot = report.step("screenshot (Character Map)", lambda: drive.screenshot(code))
+            if shot is not None:
+                report.verdict("Character Map came to the front", is_charmap(shot),
+                               f"the new screenshot shows program {shot['app'] or '?'}")
         rows, row = numbered()
-        if rows is None or row is None:
-            break
-        away = not row["front"]
-    if not away:
-        out("SKIP  Character Map did not take the front; bringing a window forward is not tested")
-    elif report.step("front (bring Notepad back)", lambda: drive.front(code, row["n"])) is not None:
-        try:
-            drive.click(code, x, y)
-            report.verdict("a click needs a new screenshot after switching windows", False, "the click went through")
-        except ComputerError:
-            report.verdict("a click needs a new screenshot after switching windows", True, "refused")
-        if look("after bringing Notepad forward") is not None:
-            report.verdict("Notepad is in front again", True, "the new screenshot shows it")
+        if rows is None:
+            return
+        if row is None:
+            report.verdict("Notepad showing the check file is still listed", False, "it is gone from the list")
+        elif row["front"]:
+            skip("bringing Notepad back", "Notepad never left the front")
+        elif report.step("front (bring Notepad back)", lambda: drive.front(code, row["n"])) is not None:
+            try:
+                drive.click(code, x, y)
+                report.verdict("a click needs a new screenshot after switching windows", False,
+                               "the click went through")
+            except ComputerError:
+                report.verdict("a click needs a new screenshot after switching windows", True, "refused")
+            if look("after bringing Notepad forward") is not None:
+                report.verdict("Notepad is in front again", True, "the new screenshot shows it")
 
     # 5. The action log, and stopping.
     states = [record.get("state") for record in records]
@@ -228,7 +269,7 @@ def main():
         if not session.wait_for_bridge(20):
             print(f"FAIL  the Windows bridge did not connect and pair. Its output: {log_path}")
             return 1
-        check(drive, drive.start(), ask, report, open_program, records)
+        skipped = check(drive, drive.start(), ask, report, open_program, records)
     finally:
         drive.stop("check ended")
         session.stop()
@@ -244,7 +285,11 @@ def main():
         for name in report.failed:
             print(f"  - {name}")
         return 1
-    print("\nAll steps passed: screenshots, clicks, the wheel and switching windows work through the driving code.")
+    if skipped:
+        print(f"\nEvery step that ran passed. Not tested: {'; '.join(skipped)}.")
+    else:
+        print("\nAll steps passed: screenshots, clicks, the wheel and switching windows work "
+              "through the driving code.")
     return 0
 
 
