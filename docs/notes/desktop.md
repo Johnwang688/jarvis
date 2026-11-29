@@ -341,4 +341,14 @@ rectangle: 63 of 63 points passed without the pop-up, 20 of 63 with it.
   5 changed, all from refused to allowed, all a clear point picking a control
   that reaches under or touches the pop-up only.
 
+Review fixes (3.21.5): a window counted as Jarvis's own only because its
+program could not be read is masked as before and keeps the whole-rectangle
+rule. Two things the review pointed out stay as they are. Any program run by
+the same Python installation counts as Jarvis's own, as it did before, so a
+control of the target that reaches under such a window can also be clicked at
+a clear point; that window itself still cannot be seen or clicked. And v2's
+HUD window tools use the same guard, so a v2 click or scroll by coordinates
+beside the driving badge follows the new rule too; v2's approval of each
+action is unchanged.
+
 Tested with fakes. Not run on Windows.

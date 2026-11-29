@@ -112,6 +112,19 @@ class OwnWindowGuardCheck(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaisesRegex(Refused, "protected window"):
                 guard.capture(guard.windows()[0]["window"])
 
+    def test_a_window_counted_as_own_because_its_program_is_unreadable_keeps_the_old_rule(self):
+        # From the independent review: such a window is masked like a helper, but nothing says
+        # it is one.
+        for image in (None, "", r"C:\fake\HELPER~1.EXE"):
+            desktop = FakeDesktop()
+            own_window(desktop, image=image)
+            guard = Guard(desktop)
+            grant = guard.capture(guard.windows()[0]["window"])
+            with self.subTest(image=image):
+                self.assertEqual((grant.masks, grant.own), ((POPUP,), ()))
+                self.refused(PROTECTED, lambda: grant.check_control(PAGE, (5, 15)))
+                self.refused("The point is in a protected area.", lambda: grant.check_point((50, 87)))
+
     def test_a_grant_built_without_own_windows_is_as_strict_as_before(self):
         grant = Grant(10, TARGET, (POPUP,))
         self.refused(PROTECTED, lambda: grant.check_control(PAGE, (5, 15)))

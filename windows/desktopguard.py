@@ -359,7 +359,12 @@ class Guard:
                     # all driving (live trial 2). They are blacked out of the
                     # capture and left out of the tree like a HUD card.
                     # Every other protected window still refuses.
-                    own.append(bounds)
+                    if policy.image_name(facts.image) is None:
+                        # Counted as own only because its program could not be read: masked as
+                        # before, without the point rule of check_control.
+                        masks += (bounds,)
+                    else:
+                        own.append(bounds)
                     continue
                 overlapping.append(other_kind)
                 masks += tuple(mask for mask in other_masks if policy.overlaps(rect, (mask,)))
