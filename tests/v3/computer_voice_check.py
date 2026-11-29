@@ -167,7 +167,8 @@ class BridgeLaunchCheck(unittest.TestCase):
 class VoiceDriveCheck(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.desktop = SimpleNamespace(connected=False, stop=Mock(), bound_port=19204, quit_bridge=Mock())
+        self.desktop = SimpleNamespace(connected=False, stop=Mock(), bound_port=19204,
+                                       quit_bridge=Mock(return_value=True))
         with (patch.object(daemon, "DesktopSession", return_value=self.desktop),
               patch.object(daemon.Daemon, "_new_voice", return_value=(None, None, None))):
             self.d = daemon.Daemon(port=0, phone_host=None, data_dir=root, jobs=[], browser=Mock())
@@ -283,6 +284,16 @@ class VoiceDriveCheck(unittest.TestCase):
         self.process.terminate.assert_called_once()
         self.d._voice_helper("stop")
         self.desktop.quit_bridge.assert_called_once_with()
+
+    def test_a_busy_bridge_that_was_not_told_to_exit_is_said_in_the_stop_reply(self):
+        # From the independent review: a bridge still working after the wait is only
+        # disconnected, so it redials and keeps running.
+        self.d._voice_helper("start")
+        self.desktop.quit_bridge.return_value = False
+        status, reply = self.d._voice_helper("stop")
+        self.assertEqual(status, 200)
+        self.assertIn("The Windows bridge could not be stopped; close it on Windows.", reply["message"])
+        self.process.terminate.assert_called_once()
 
     def test_voice_stop_keeps_the_independently_started_bridge(self):
         self.assertEqual(self.d._bridge_start()[0], 200)

@@ -305,6 +305,17 @@ Windows program, so no bridge the daemon launched was ever stopped.
   once. A bridge that outlives a daemon that was killed keeps the code it was
   started with.
 
+Review fixes (3.21.4): a bridge still busy with a request two seconds into a
+stop is only disconnected, so it redials and keeps running; the stop reply now
+says the bridge could not be stopped instead of reporting success. The ping
+reply is read with a size limit. Left as they are, from the same review: the
+daemon tells whichever bridge is connected to exit, which in the seconds after
+`jarvis voice start` can be one it did not launch; a bridge run as
+administrator answers the ping, so it is kept although it cannot drive, and a
+usable newcomer is turned away until that bridge is closed; and a faulty
+paired bridge that answers the ping a few bytes at a time can hold up driving
+for longer than two seconds.
+
 Tested with fakes and the real listener and handshake. Not run on Windows.
 
 ## 2026-11-28 — A click near Jarvis's own pop-up is judged by its point (3.21.3)
