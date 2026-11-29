@@ -31,8 +31,10 @@ from windows import v3voice_main
 
 
 YES = ("yes", "yeah", "yep", "yes please", "approve", "approved", "go ahead", "do it",
-       "allow", "allow it", "yes go ahead", "yes do it")
-NO = ("no", "nope", "no thanks", "deny", "denied", "don't", "do not", "cancel", "reject", "stop")
+       "allow", "allow it", "yes go ahead", "yes do it", "ok", "okay", "sure", "yes yes",
+       "yeah yeah", "yeah go ahead", "go for it", "yes please do", "yes please do it",
+       "sounds good", "yes jarvis", "go ahead please", "sure thanks")
+NO = ("no", "nope", "no thanks", "no no", "deny", "denied", "don't", "do not", "cancel", "reject", "stop")
 
 
 class BrokerFixture(unittest.TestCase):
@@ -76,7 +78,7 @@ class ApprovalAnswers(BrokerFixture):
                     card, waiter = self.ask()
                     self.assertTrue(self.arm(card))
                     prefix = ("", "Jarvis, ", "HEY — Jarvis: ")[index % 3]
-                    text = prefix + " / ".join(phrase.upper().split()).replace("'", "’") + "?!"
+                    text = prefix + " / ".join(phrase.upper().split()).replace("'", "’") + ("!." if state == "approved" else "?!")
                     self.assertTrue(self.approving.heard(text))
                     self.assertEqual(waiter.result(3), state == "approved")
                     row = self.rows()[-1]
@@ -93,9 +95,44 @@ class ApprovalAnswers(BrokerFixture):
         card, _ = self.ask()
         self.arm(card)
         for text in ("yes but change the title", "yesterday", "no problem with that plan", "",
-                     "Jarvis", "okay yes", "approve that", "yes no"):
+                     "Jarvis", "okay yes", "approve that", "yes no", "not okay", "don't go for it",
+                     "sure, wait", "okay but", "sounds good, stop", "yes, cancel", "yes, hold on",
+                     "okay, I guess", "yes Jarvis but no", "Sure?", "Okay?", "Sounds good?",
+                     "yes?", "yeah, yeah?", "go ahead\uff1f"):
             self.assertFalse(self.approving.heard(text), text)
         self.assertEqual([row["state"] for row in self.rows()], ["pending"])
+
+    def test_ignored_reason_logs_once_per_card_but_counts_every_time(self):
+        card, _ = self.ask()
+        self.approving.ask(card)
+        with self.assertLogs(approving.LOG, level="INFO") as log:
+            for _ in range(5):
+                self.assertFalse(self.approving.heard("yes"))
+            second, _ = self.ask(turn="second")
+            self.approving.ask(second)
+            self.assertFalse(self.approving.heard("yes"))
+        self.assertEqual([row.getMessage() for row in log.records],
+                         ["Voice answer ignored (no confirmed playback)."] * 2)
+        self.assertEqual(self.approving.status()["ignored_answers"], 6)
+
+    def test_ignored_reasons_have_no_card_or_transcript_text(self):
+        with self.assertLogs(approving.LOG, level="INFO") as log:
+            self.assertFalse(self.approving.heard("OKAY."))
+            card, _ = self.ask()
+            self.approving.ask(card)
+            self.assertFalse(self.approving.heard("YES JARVIS!"))
+            self.arm(card)
+            self.now += 15
+            self.assertFalse(self.approving.heard("SURE."))
+            restricted, _ = self.ask("browser_open", turn="restricted")
+            self.arm(restricted)
+            self.assertTrue(self.approving.heard("SOUNDS GOOD."))
+        self.assertEqual([row.getMessage() for row in log.records], [
+            "Voice answer ignored (card gone).",
+            "Voice answer ignored (no confirmed playback).",
+            "Voice answer ignored (outside window).",
+            "Voice answer ignored (needs click).",
+        ])
 
     def test_replacement_digest_expiry_and_single_use(self):
         first, _ = self.ask(turn="first")
@@ -285,7 +322,7 @@ class VoiceApprovalFlow(BrokerFixture):
         self.frames(8)
         self.frames(25, QUIET, QUIET)
 
-    def request(self, reply_text=None):
+    def request(self, reply_text=None, *, wait_for_audio=True):
         if reply_text is None:
             async def play(client):
                 yield frame("message_start")
@@ -301,7 +338,8 @@ class VoiceApprovalFlow(BrokerFixture):
         card = self.events.wait("asking")
         self.assertEqual(card["expires_in"], 15)
         self.assertTrue(card["voice_waiting"])
-        self.audio.wait(lambda ids: card["id"] in ids)
+        if wait_for_audio:
+            self.audio.wait(lambda ids: card["id"] in ids)
         return card
 
     def played(self, card):
@@ -348,7 +386,7 @@ class VoiceApprovalFlow(BrokerFixture):
         self.assertTrue(card["sentence"].endswith("Approve?"))
         self.played(card)
         self.now += 14
-        self.utter("yes")
+        self.utter("Yes, yes.")
         self.done(card, "The fixture note was added.", approved=True)
         self.assertEqual(self.rows()[-1]["via"], "voice")
         self.assertEqual(self.session.status()["counters"]["voice_approvals"], 1)
@@ -377,12 +415,51 @@ class VoiceApprovalFlow(BrokerFixture):
         card = self.request("The fixture note was added.")
         self.played(card)
         self.now += 16
-        self.utter("yes")
-        until(lambda: self.session.status()["counters"]["ignored_answers"] == 1)
+        with self.assertLogs(approving.LOG, level="INFO") as log:
+            self.utter("Sure, Jarvis.")
+            until(lambda: self.session.status()["counters"]["ignored_answers"] == 1 and log.records)
+        self.assertEqual([row.getMessage() for row in log.records], ["Voice answer ignored (outside window)."])
         self.assertTrue(self.broker.pending())
         self.session.click(card["id"], card["digest"], "approve")
         self.done(card, "The fixture note was added.", approved=True)
         self.assertEqual(self.rows()[-1]["via"], "popup")
+
+    def test_unconfirmed_prompt_shows_playback_reason_and_keeps_click(self):
+        card = self.request("The fixture note was added.")
+        self.now += 10  # Output was handed to the helper but no PLAYED receipt arrived.
+        self.frames(1, QUIET, QUIET)
+        update = self.events.wait("asking", count=2)
+        self.assertEqual((update["voice_playback_failed"], update["voice_allowed"], update["expires_in"]),
+                         (True, False, 0))
+        fields = {key: value for key, value in update.items() if key != "kind"}
+        self.assertEqual(wire.decode_payload(wire.EVENT, wire.encode_event("asking", **fields)), update)
+        with self.assertRaises(wire.ProtocolError):
+            wire.encode_event("asking", **dict(fields, voice_playback_failed="true"))
+        state = drawing.state_from_event(drawing.PopupState(), update)
+        self.assertEqual((state.kind, state.sub), ("needs_click", drawing.PLAYBACK_FAILED_HINT))
+        self.assertTrue(drawing.buttons_enabled(state))
+        self.assertIs(drawing.state_from_event(state, dict(update, voice_playback_failed="true")), state)
+        with self.assertLogs(approving.LOG, level="INFO") as log:
+            self.utter("Yeah, go ahead.")
+            until(lambda: self.session.status()["counters"]["ignored_answers"] == 1 and log.records)
+        self.assertEqual([row.getMessage() for row in log.records],
+                         ["Voice answer ignored (no confirmed playback)."])
+        self.assertTrue(self.broker.pending())
+        self.session.click(card["id"], card["digest"], "approve")
+        self.done(card, "The fixture note was added.", approved=True)
+
+    def test_failed_synthesis_keeps_the_same_card_visible(self):
+        self.voice.fail = True
+        card = self.request("I did not add the fixture note.", wait_for_audio=False)
+        update = self.events.wait("asking", count=2)
+        self.assertEqual((update["id"], update["digest"]), (card["id"], card["digest"]))
+        self.assertTrue(update["voice_playback_failed"])
+        self.assertFalse(update["voice_allowed"])
+        self.assertFalse(any(event["kind"] == "error" for event in self.events.events))
+        self.assertEqual(self.session.status()["counters"]["errors"], 1)
+        self.voice.fail = False
+        self.session.click(card["id"], card["digest"], "deny")
+        self.done(card, "I did not add the fixture note.", approved=False)
 
     def test_ordinary_answer_retires_popup_before_a_slow_tool_finishes(self):
         entered, release = Event(), Event()
@@ -508,6 +585,9 @@ class VoiceApprovalFlow(BrokerFixture):
         self.assertFalse(card["voice_allowed"])
         self.assertTrue(card["sentence"].endswith("This one needs a click."))
         self.played(card)
+        update = self.events.wait("asking", count=2)
+        self.assertFalse(update["voice_playback_failed"])
+        self.assertEqual(drawing.state_from_event(drawing.PopupState(), update).sub, drawing.CLICK_HINT)
         self.now += ECHO_TAIL_S + 0.01
         self.utter("yes")
         notice = self.events.wait("say", count=2)
@@ -526,6 +606,32 @@ class VoiceApprovalFlow(BrokerFixture):
 
 
 class PopupLifetime(unittest.TestCase):
+    def test_playback_update_preserves_an_in_progress_click(self):
+        transport, desktop = Mock(), FakeWin32()
+        helper = v3voice_main.Helper(
+            "127.0.0.1", 0, None, logger=Mock(), devices=FakeDevices(), make_canceller=lambda: None,
+            make_client=Mock(return_value=transport), make_key=Mock(),
+            make_popup=lambda **options: popup.Popup(win32=desktop, **options),
+        )
+        self.addCleanup(helper._popup.close)
+        helper._connected = True
+        card = {"id": "fixture-card", "digest": "fixture-digest"}
+        asking = dict(card, kind="asking", sentence="Apply the fixture change. Approve?",
+                      expires_in=15, click_expires_in=120, voice_allowed=True, voice_waiting=True)
+        helper._event(asking)
+        position, _, _ = desktop.until("paint")
+        left, top, _, _ = dict(drawing._layout(helper._display, 1.5, 470, ()).buttons)["approve"]
+        x, y = position[0] + left + 5, position[1] + top + 5
+        desktop.mouse((0, popup.WM_LBUTTONDOWN, x, y))
+        desktop.sync()
+        helper._event(dict(asking, voice_waiting=False, voice_allowed=False, voice_playback_failed=True,
+                           expires_in=0, click_expires_in=116))
+        desktop.until("paint")
+        desktop.mouse((0, popup.WM_LBUTTONUP, x, y))
+        desktop.sync()
+        helper._send_clicks()
+        transport.send.assert_called_once_with(wire.CLICK, dict(card, decision="approve"))
+
     def test_playback_receipt_keeps_a_click_queued_for_the_same_card(self):
         transport = Mock()
         helper = v3voice_main.Helper(

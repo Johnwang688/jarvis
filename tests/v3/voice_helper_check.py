@@ -672,8 +672,8 @@ class TestClient(unittest.TestCase):
 
 
 class FakePopup:
-    def __init__(self, *, on_click, anchor=None, on_anchor_change=None):
-        self._on_click = on_click
+    def __init__(self, *, on_click, on_drop, anchor=None, on_anchor_change=None):
+        self._on_click, self.on_drop = on_click, on_drop
         self.anchor, self.on_anchor_change = anchor, on_anchor_change
         self.states = []
         self.notices = []
@@ -683,7 +683,7 @@ class FakePopup:
         state, _ = self.states[-1]
         self._on_click(decision, state.id, state.digest)
 
-    def set(self, state, *, expires_in):
+    def set(self, state, *, expires_in, click_expires_in=None, refresh=False):
         self.states.append((state, expires_in))
 
     def notice(self, state):
@@ -818,6 +818,7 @@ class TestMain(unittest.TestCase):
                 helper._popup.click("deny")
                 expected = (wire.CLICK, {"id": "card", "digest": "example-digest", "decision": "deny"})
                 until(lambda: any(call.args == expected for call in fake.send.call_args_list))
+                helper._popup.on_drop("stale paint")
                 devices.fault = OSError(DEVICE_WORDS)
                 until(lambda: helper._popup.states[-1][0].kind == "problem")
                 problem = helper._popup.states[-1][0]
@@ -839,6 +840,7 @@ class TestMain(unittest.TestCase):
         for private in (SECRET_WORDS, DEVICE_WORDS, FAKE_KEY.decode(), "example-digest"):
             self.assertNotIn(private, logged)
         self.assertIn("Voice link connected.", logged)
+        self.assertIn("Voice pop-up click dropped (stale paint).", logged)
         self.assertIn("Voice helper stopped.", logged)
         self.assertNotIn("16384", logged)
 
