@@ -306,3 +306,28 @@ Windows program, so no bridge the daemon launched was ever stopped.
   started with.
 
 Tested with fakes and the real listener and handshake. Not run on Windows.
+
+## 2026-11-28 — A click near Jarvis's own pop-up is judged by its point (3.21.3)
+
+Owner's decision of 2026-11-28. Jarvis's own helper windows that lie over the
+target (the voice pop-up) are masks: blacked out of the picture and never
+clickable. Until now a control was also refused when its whole rectangle
+touched such a mask. A page in a browser is one control from edge to edge and
+the pop-up lies on it, so most of the page was refused ("The requested control
+is protected."). Measured on a browser-engine window with the pop-up's real
+rectangle: 63 of 63 points passed without the pop-up, 20 of 63 with it.
+
+- **Changed.** A control picked by a point may reach under one of Jarvis's own
+  windows. The point itself must be outside every mask.
+- **Unchanged.** A point on the pop-up is refused, and the window found under
+  the pointer must still be the target. Approval cards in the HUD keep the
+  whole-rectangle rule, for points too. A control picked by ref or by focus
+  keeps it for every mask. An elevated or unreadable window of the same
+  program still refuses the whole capture. A rectangle that is both a card
+  and an own window counts as the card.
+- **Compared with the code before:** of 60 guard cases (pop-up, card, both,
+  elevated; five control shapes; point clear, point on the pop-up, no point)
+  5 changed, all from refused to allowed, all a clear point picking a control
+  that reaches under or touches the pop-up only.
+
+Tested with fakes. Not run on Windows.

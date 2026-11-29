@@ -90,6 +90,9 @@ class Grant:
     hwnd: int
     rect: Rect
     masks: tuple[Rect, ...]
+    # The masks that are only Jarvis's own helper windows lying over the target (the voice
+    # pop-up). They are hidden and unclickable like every mask; see check_control.
+    own: tuple[Rect, ...] = ()
 
     def screenshot_point(self, x: int, y: int) -> tuple[int, int]:
         """Translate a screenshot point and check that it can be inspected."""
@@ -110,7 +113,13 @@ class Grant:
         # One pixel wider: a control that only shares an edge with a mask is
         # refused too.
         near = Rect(bounds.left - 1, bounds.top - 1, bounds.right + 1, bounds.bottom + 1)
-        if policy.overlaps(near, self.masks):
+        # A control picked by a point may reach under one of Jarvis's own windows (owner,
+        # 2026-11-28): a page in a browser is one control from edge to edge and the voice
+        # pop-up lies on it, which refused most of the page. The point itself is still refused
+        # inside any mask, here and in check_point. Approval cards, and controls picked by ref
+        # or focus, keep the whole-rectangle rule.
+        strict = self.masks if point is None else tuple(m for m in self.masks if m not in self.own)
+        if policy.overlaps(near, strict):
             raise Refused("The requested control is protected.")
         if point is not None and (not policy.masked(*point, (bounds,))
                                   or policy.masked(*point, self.masks)):
@@ -325,6 +334,7 @@ class Guard:
             raise Refused(policy.refusal(kind))
         rect = self._rect(hwnd)
         overlapping = []
+        own = []
         # Windows behind the target count as much as windows in front. The
         # bridge copies screen pixels, and nothing it can read says a window is
         # opaque: acrylic terminals, shaped windows and windows on another
@@ -349,13 +359,15 @@ class Guard:
                     # all driving (live trial 2). They are blacked out of the
                     # capture and left out of the tree like a HUD card.
                     # Every other protected window still refuses.
-                    masks += (bounds,)
+                    own.append(bounds)
                     continue
                 overlapping.append(other_kind)
                 masks += tuple(mask for mask in other_masks if policy.overlaps(rect, (mask,)))
         if not policy.may_capture(kind, overlapping):
             raise Refused("A protected window covers part of this window.")
-        return Grant(hwnd, rect, masks)
+        # A rectangle that is also an approval card's keeps the card's stricter rule.
+        own = tuple(bounds for bounds in dict.fromkeys(own) if bounds not in masks)
+        return Grant(hwnd, rect, masks + own, own)
 
     def surface_at(self, window_id, point, *, popups=False) -> int | None:
         hwnd, order, kind, masks = self._target(window_id)
