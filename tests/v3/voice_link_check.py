@@ -68,6 +68,9 @@ class Session:
     def playback_stopped(self, number):
         self.calls.append(("flushed", number))
 
+    def set_mute(self, mic, speaker):
+        self.calls.append(("mute", mic, speaker))
+
 
 class Helper:
     def __init__(self, stack, address, *, small_buffer=False):
@@ -152,6 +155,42 @@ class LinkTests(unittest.TestCase):
             until(lambda: self.link._session is self.session)
             self.assertEqual(self.link.status(), {"listening": True, "connected": False})
         return peer
+
+    def test_mute_capability_is_negotiated_and_links_still_accept_old_helpers(self):
+        link = self.start_link()
+        old = self.connect()
+        old.send(wire.PING, b"old-peer")
+        self.assertEqual(old.read(), (wire.PONG, b"old-peer"))
+        old.send(wire.KEY, True)
+        until(lambda: ("key", True) in self.session.calls)
+        old.sock.sendall(old.up.encode(wire.MUTE, wire.encode_payload(wire.MUTE, (True, True)))
+                         + old.up.encode(wire.PING, b"old-peer"))
+        with self.assertRaises((wire.ProtocolError, ConnectionResetError)):
+            old.read()
+        until(lambda: not link.status()["connected"])
+        self.assertFalse(any(row[0] == "mute" for row in self.session.calls))
+
+        new = self.connect(hello=False)
+        new.send(wire.HELLO, dict(HELLO, features=["mute"]))
+        self.assertEqual(new.read(), (wire.EVENT, wire.MUTE_SUPPORT))
+        new.send(wire.MUTE, (True, False))
+        new.send(wire.MUTE, (True, True))
+        new.send(wire.PING, b"new-peer")
+        self.assertEqual(new.read(), (wire.PONG, b"new-peer"))
+        self.assertEqual([row for row in self.session.calls if row[0] == "mute"],
+                         [("mute", True, False), ("mute", True, True)])
+        peer = link._active
+        for index in range(wire.MAX_QUEUED_EVENTS + 1):
+            ident = str(index)
+            link.on_event("say", id=ident, text="Example silent reply.", silent=True)
+            self.assertEqual(new.read(), (wire.EVENT, {
+                "kind": "say", "id": ident, "text": "Example silent reply.", "n": index, "silent": True}))
+            with peer._changed:
+                self.assertNotIn(ident, peer._sentences)
+        new.send(wire.PLAYED, {"id": ident})
+        new.send(wire.PING, b"new-peer")
+        self.assertEqual(new.read(), (wire.PONG, b"new-peer"))
+        self.assertNotIn(("played", ident), self.session.calls)
 
     def test_key_file(self):
         session = Session()
@@ -626,7 +665,8 @@ class WireTests(unittest.TestCase):
               (wire.AUDIO, (b"c" * 640, None)), (wire.KEY, True), (wire.KEY, False),
               (wire.PLAYED, {"id": 42}), (wire.FLUSHED, 42),
               (wire.CLICK, {"id": "example", "digest": "fake-digest", "decision": "deny"}),
-              (wire.PING, b"example!"), (wire.LEVEL, 255)]
+              (wire.PING, b"example!"), (wire.LEVEL, 255),
+              *((wire.MUTE, (mic, speaker)) for mic in (False, True) for speaker in (False, True))]
         events = [dict(kind="state", state="unavailable", reason="example"), dict(kind="partial", text="example"),
                   dict(kind="heard", text="example"), dict(kind="say", id="example", n=9, text="example"),
                   dict(kind="asking", id="example", digest="fake-digest", tool="test-tool", sentence="example",
@@ -641,6 +681,14 @@ class WireTests(unittest.TestCase):
                 with self.subTest(direction=direction, kind=kind):
                     frame = writer.encode(kind, wire.encode_payload(kind, value))
                     self.assertEqual(reader.read(io.BytesIO(frame)), (kind, value))
+
+    def test_mute_refuses_invalid_bits_lengths_and_boolean_fields(self):
+        for payload in (b"", b"\x00\x00", b"\x04", b"\xff"):
+            with self.subTest(payload=payload), self.assertRaises(wire.ProtocolError):
+                wire.decode_payload(wire.MUTE, payload)
+        for mute in ((1, False), (True, 0)):
+            with self.subTest(mute=mute), self.assertRaises(wire.ProtocolError):
+                wire.encode_payload(wire.MUTE, mute)
 
     def test_handshake_and_frame_are_compatible_with_formulas(self):
         a, d = "ab" * 32, "CD" * 32

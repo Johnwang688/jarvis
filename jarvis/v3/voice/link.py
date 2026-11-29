@@ -104,6 +104,7 @@ class _Peer:
         self.pending = True
         self.version = None
         self.canceller = None
+        self.mute_supported = False
         self.level = None
         self.level_times = deque()
         self._changed = threading.Condition()
@@ -153,10 +154,11 @@ class _Peer:
                 return False
             if kind == "say":
                 ident = fields["id"]
-                if ident in self._sentences or len(self._sentences) >= wire.MAX_QUEUED_EVENTS:
-                    self.abort()
-                    return False
-                self._sentences[ident] = _Sentence(self._next_index)
+                if not fields.get("silent"):
+                    if ident in self._sentences or len(self._sentences) >= wire.MAX_QUEUED_EVENTS:
+                        self.abort()
+                        return False
+                    self._sentences[ident] = _Sentence(self._next_index)
                 fields["n"] = self._next_index
                 self._next_index += 1
             elif kind == "flush":
@@ -564,6 +566,9 @@ class VoiceLink:
             with self._lock:
                 peer.version = value["version"]
                 peer.canceller = value["canceller"]
+            if "mute" in value["features"]:
+                peer.mute_supported = True
+                peer.event("notice", {key: value for key, value in wire.MUTE_SUPPORT.items() if key != "kind"})
         elif kind == wire.AUDIO:
             import numpy as np
 
@@ -572,6 +577,12 @@ class VoiceLink:
                                None if cancelled is None else np.frombuffer(cancelled, dtype="<i2"))
         elif kind == wire.KEY:
             self._session.key(value)
+        elif kind == wire.MUTE:
+            if not peer.mute_supported:
+                raise wire.ProtocolError("Voice link MUTE was not negotiated.")
+            set_mute = getattr(self._session, "set_mute", None)
+            if set_mute is not None:
+                set_mute(*value)
         elif kind == wire.PLAYED:
             if peer.played(value["id"], now):
                 self._session.played(value["id"])

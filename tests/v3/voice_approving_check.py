@@ -71,6 +71,18 @@ class BrokerFixture(unittest.TestCase):
 
 
 class ApprovalAnswers(BrokerFixture):
+    def test_marking_a_prompt_unplayed_clears_its_window_and_rejects_late_receipts(self):
+        card, _ = self.ask()
+        self.assertTrue(self.arm(card))
+        self.approving.prompt_unplayed("a-different-card")
+        self.assertIsNotNone(self.approving._card.deadline)
+        self.approving.prompt_unplayed(card["id"])
+        self.assertFalse(self.approving.heard("yes"))
+        self.approving.prompt_finished(card["id"], self.now)
+        self.assertFalse(self.approving.heard("yes"))
+        self.assertTrue(self.broker.pending())
+        self.assertTrue(self.click(card))
+
     def test_every_whole_phrase_and_private_log(self):
         for phrases, state in ((YES, "approved"), (NO, "denied")):
             for index, phrase in enumerate(phrases):
@@ -322,7 +334,7 @@ class VoiceApprovalFlow(BrokerFixture):
         self.frames(8)
         self.frames(25, QUIET, QUIET)
 
-    def request(self, reply_text=None, *, wait_for_audio=True):
+    def request(self, reply_text=None, *, wait_for_audio=True, muted=False):
         if reply_text is None:
             async def play(client):
                 yield frame("message_start")
@@ -336,8 +348,8 @@ class VoiceApprovalFlow(BrokerFixture):
         self.factory.scripts.append(play)
         self.utter("Jarvis, add the fixture note.")
         card = self.events.wait("asking")
-        self.assertEqual(card["expires_in"], 15)
-        self.assertTrue(card["voice_waiting"])
+        self.assertEqual(card["expires_in"], 0 if muted else 15)
+        self.assertEqual(card["voice_waiting"], not muted)
         if wait_for_audio:
             self.audio.wait(lambda ids: card["id"] in ids)
         return card
@@ -423,6 +435,64 @@ class VoiceApprovalFlow(BrokerFixture):
         self.session.click(card["id"], card["digest"], "approve")
         self.done(card, "The fixture note was added.", approved=True)
         self.assertEqual(self.rows()[-1]["via"], "popup")
+
+    def test_sound_off_question_is_text_only_and_spoken_yes_cannot_approve(self):
+        self.session.set_mute(False, True)
+        card = self.request("The fixture note was added.", wait_for_audio=False, muted=True)
+        self.assertTrue(card["sound_off"])
+        self.assertFalse(card["voice_allowed"])
+        state = drawing.state_from_event(drawing.PopupState(), card)
+        self.assertEqual((state.kind, state.sub), ("needs_click", drawing.SOUND_OFF_HINT))
+        self.assertTrue(drawing.buttons_enabled(state))
+        self.session.played(card["id"])
+        self.utter("Yes")
+        until(lambda: self.session.status()["counters"]["ignored_answers"] == 1)
+        self.assertEqual(self.voice.calls.rows, [])
+        self.assertEqual(self.audio.rows, [])
+        self.assertTrue(self.broker.pending())
+        self.session.click(card["id"], card["digest"], "approve")
+        reply = self.events.wait("say")
+        self.assertTrue(reply["silent"])
+        self.assertEqual(reply["text"], "The fixture note was added.")
+        self.assertEqual(self.rows()[-1]["via"], "popup")
+
+    def test_muting_an_unfinished_prompt_flushes_it_and_ignores_late_played(self):
+        card = self.request("The fixture note was added.")
+        with self.session._changed:
+            self.session.set_mute(False, True)
+            self.session.played(card["id"])
+            self.assertIsNone(self.session._answer_until)
+        update = self.events.wait("asking", count=2)
+        self.assertEqual((update["sound_off"], update["expires_in"]), (True, 0))
+        self.events.wait("flush")
+        self.session.set_mute(False, False)
+        self.session.played(card["id"])
+        self.utter("Yes")
+        until(lambda: self.session.status()["counters"]["ignored_answers"] == 1)
+        self.assertEqual(self.session.status()["counters"]["played"], 0)
+        self.assertTrue(self.broker.pending())
+        self.session.click(card["id"], card["digest"], "approve")
+        self.done(card, "The fixture note was added.", approved=True)
+
+    def test_muting_a_heard_card_retires_the_window_even_after_unmuting(self):
+        card = self.request()
+        self.played(card)
+        processed = self.watch_capture_end(card)
+        release = Event()
+        self.addCleanup(release.set)
+        self.asr.hold = release
+        self.now += ECHO_TAIL_S + 0.01
+        with patch.object(self.session, "on_answer", wraps=self.session.on_answer) as hook:
+            self.utter("yes")
+            self.asr.calls.wait(lambda rows: len(rows) == 2)
+            self.session.set_mute(False, True)
+            self.events.wait("asking", count=3)
+            self.assertIsNone(self.session._answer_until)
+            self.session.set_mute(False, False)
+            release.set()
+            self.assertTrue(processed.wait(3))
+            hook.assert_not_called()
+        self.assertTrue(self.broker.pending())
 
     def test_unconfirmed_prompt_shows_playback_reason_and_keeps_click(self):
         card = self.request("The fixture note was added.")
@@ -670,7 +740,7 @@ class PopupLifetime(unittest.TestCase):
                 desktop.sync()
                 (_, position, scale), painted, _ = window._shown
                 self.assertEqual((painted.kind, painted.expires), ("needs_click", 0))
-                self.assertEqual(desktop.watch, decision is not None)
+                self.assertTrue(desktop.watch)
                 left, top, right, bottom = dict(drawing._layout(painted, scale, 470, ()).buttons)["approve"]
                 x, y = position[0] + (left + right) // 2, position[1] + (top + bottom) // 2
                 desktop.mouse((0, popup.WM_LBUTTONDOWN, x, y), (0, popup.WM_LBUTTONUP, x, y))

@@ -25,11 +25,14 @@ MUTED = (159, 176, 186)
 APPROVALS = ("asking", "needs_click")
 
 RESTING_TEXT = 'Say “Jarvis” · or hold Right Ctrl'
+MIC_OFF_TEXT = 'Mic off · hold Right Ctrl to talk'
 SPEAKING_HINT = 'Say “stop” or press the key to interrupt'
 ASKING_HINT = 'Say “yes” or “no”, or click a button.'
 WAITING_HINT = 'Click a button, or wait for the prompt.'
 CLICK_HINT = 'Voice can’t approve this one. Click here or use your phone.'
 PLAYBACK_FAILED_HINT = 'Couldn’t play the question. Click here or use your phone.'
+SOUND_OFF_HINT = 'Sound is off. Voice can’t answer. Click here or use your phone.'
+MUTE_ACTIONS = ("mic", "speaker")
 FINISHED_HINT = 'Ask “what happened?” for more'
 LABELS = {
     "listening": "Listening", "working": "Working", "speaking": "Jarvis",
@@ -55,6 +58,8 @@ class PopupState:
     id: str = ""
     digest: str = ""
     click_live: bool | None = None
+    mic_muted: bool = False
+    speaker_muted: bool = False
 
 
 def _clean(value):
@@ -101,7 +106,8 @@ def state_from_event(previous, event, *, device_error=False):
         return PopupState(kind=kind, label=LABELS.get(kind, "") if label is None else label,
                           line=line, sub=HINTS.get(kind, "") if sub is None else sub, level=previous.level,
                           expires=float(buttons), buttons=buttons, t=previous.t,
-                          id=card_id, digest=digest)
+                          id=card_id, digest=digest, mic_muted=previous.mic_muted,
+                          speaker_muted=previous.speaker_muted)
 
     def problem():
         reason = _clean(event.get("reason"))
@@ -150,14 +156,18 @@ def state_from_event(previous, event, *, device_error=False):
                 or type(playback_failed) is not bool
                 or ("voice_allowed" in event and type(voice_allowed) is not bool)):
             return previous
-        click_only = voice_allowed is False or (voice_allowed is not True and previous.kind == "needs_click")
+        sound_off = event.get("sound_off") is True or previous.speaker_muted
+        click_only = (sound_off or voice_allowed is False
+                      or (voice_allowed is not True and previous.kind == "needs_click"))
         kind = "needs_click" if click_only else "asking"
         sentence = _clean(event.get("sentence")) or _clean(event.get("tool"))
         state = show(kind, sentence, buttons=valid_duration(click_remaining),
                      card_id=event.get("id", ""), digest=event.get("digest", ""))
         if "click_expires_in" in event:
             state = replace(state, click_live=state.buttons, expires=float(valid_duration(remaining)))
-        if waiting and not click_only:
+        if sound_off:
+            state = replace(state, sub=SOUND_OFF_HINT, expires=0, click_live=state.buttons)
+        elif waiting and not click_only:
             state = replace(state, sub=WAITING_HINT)
         elif click_only and playback_failed:
             state = replace(state, sub=PLAYBACK_FAILED_HINT)
@@ -268,8 +278,10 @@ class _Layout:
     hint_top: float = 0
     # The two rectangles are snapped in output pixels for drawing and hit testing.
     buttons: tuple[tuple[str, tuple[int, int, int, int]], ...] = ()
+    mute_buttons: tuple[tuple[str, tuple[int, int, int, int]], ...] = ()
     body_width: float = 0
     hint_width: float = 0
+    trailing_right: float = 0
 
 
 def _layout(state, scale, width, paths):
@@ -285,18 +297,30 @@ def _layout(state, scale, width, paths):
     def output(w, h):
         return max(1, round(w * scale)), max(1, round(h * scale))
 
+    def mute_buttons(w, center, inset):
+        if w < 150:
+            return ()
+        return tuple((action, tuple(round(coord * scale) for coord in
+                                   (right - 34, center - 14, right, center + 14)))
+                     for action, right in zip(MUTE_ACTIONS, (w - inset - 40, w - inset)))
+
     if state.kind == "resting":
-        w, h = min(width, 250), 38
-        lines = measured(_clean(state.line) or RESTING_TEXT, 12.5, w - 54)
+        w, h = min(width, 328), 38
+        controls = mute_buttons(w, h / 2, 8)
+        available = w - (130 if controls else 54)
+        line = MIC_OFF_TEXT if state.mic_muted else _clean(state.line) or RESTING_TEXT
+        lines = measured(line, 12.5, available)
         return _Layout(output(w, h), (w, h), (10, 8, 22), (41, 11), lines=lines,
-                       body_width=w - 54)
+                       mute_buttons=controls, body_width=available)
 
     w = min(width, 470)
+    approval = state.kind in APPROVALS
+    has_mute = not approval and w >= 150
+    edge = w - (99 if has_mute else 15)
     trailing = {"listening": 51, "speaking": 39, "working": 28, "finished": 22}.get(state.kind, 0)
-    available = w - 71 - 15 - (trailing + 12 if trailing else 0)
+    available = edge - 71 - (trailing + 12 if trailing else 0)
     label = measured((_clean(state.label) or LABELS.get(state.kind, "")).upper(), 11, available, bold=True)
     lines = measured(state.line, 14, available, 2)
-    approval = state.kind in APPROVALS
     sub = () if approval else measured(state.sub, 12, available, 2 if state.kind == "problem" else 1)
     body_h = 13 + (2 + 19 * len(lines) if lines else 0) + (3 + 15 * len(sub) if sub else 0)
     row_h = max(46, body_h)
@@ -305,7 +329,8 @@ def _layout(state, scale, width, paths):
     body = (71, center - body_h / 2)
     if not approval:
         h = 24 + row_h
-        return _Layout(output(w, h), (w, h), orb, body, label, lines, sub, body_width=available)
+        return _Layout(output(w, h), (w, h), orb, body, label, lines, sub,
+                       mute_buttons=mute_buttons(w, center, 15), body_width=available, trailing_right=edge)
 
     row_top = 12 + row_h + 10
     buttons = ()
@@ -329,9 +354,10 @@ def size(state, *, scale=1.0, width=470, font_paths=()):
 
 
 def hit_test(state, x, y, *, scale=1.0, width=470, font_paths=()):
-    if not buttons_enabled(state):
+    if state.kind in APPROVALS and not buttons_enabled(state):
         return None
-    for action, (left, top, right, bottom) in _layout(state, scale, width, tuple(font_paths)).buttons:
+    layout = _layout(state, scale, width, tuple(font_paths))
+    for action, (left, top, right, bottom) in layout.buttons + layout.mute_buttons:
         if left <= x < right and top <= y < bottom:
             return action
     return None
@@ -412,7 +438,7 @@ def _glass(dimensions, radius, rim, factor):
     return image, mask
 
 
-def render(state, *, scale=1.0, width=470, font_paths=()):
+def render(state, *, scale=1.0, width=470, font_paths=(), controls=True):
     """Return a straight-alpha RGBA frame, supersampled at twice the output DPI."""
     paths = tuple(font_paths)
     layout = _layout(state, scale, width, paths)
@@ -469,9 +495,9 @@ def render(state, *, scale=1.0, width=470, font_paths=()):
     if kind in ("listening", "speaking"):
         phases = (0, .9, .3, .7, .1, .5, .8, .2, .6)
         phases = phases if kind == "listening" else phases[:7]
-        level = _fraction(state.level)
+        level = 0 if kind == "speaking" and state.speaker_muted else _fraction(state.level)
         for i, phase in enumerate(phases):
-            x = w - 15 - (len(phases) - i) * 6 + 3
+            x = layout.trailing_right - (len(phases) - i) * 6 + 3
             pulse = .5 + .5 * cos(tau * (t + phase) / 1.1)
             half = 2 + level * (2.5 + 10.5 * pulse)
             color = CYAN if kind == "listening" else (*CYAN_HI, 217)
@@ -479,11 +505,11 @@ def render(state, *, scale=1.0, width=470, font_paths=()):
                                    round(1.5 * factor), fill=color)
     elif kind == "working":
         for i in range(3):
-            x = w - 43 + i * 11
+            x = layout.trailing_right - 28 + i * 11
             alpha = round(140 + 115 * cos(tau * (t - i * .15) / 1.2))
             draw.ellipse(box(x, center - 3, x + 6, center + 3), fill=(*CYAN, alpha))
     elif kind == "finished":
-        x = w - 37
+        x = layout.trailing_right - 22
         draw.ellipse(box(x, center - 11, x + 22, center + 11), fill=(*CYAN, 41),
                      outline=(*CYAN, 128), width=max(1, round(factor)))
         draw.line([box(x + 6, center), box(x + 10, center + 4), box(x + 16, center - 5)],
@@ -510,6 +536,35 @@ def render(state, *, scale=1.0, width=470, font_paths=()):
             draw.rectangle((0, bar_top, pixels[0] - 1, bar_bottom), fill=(*AMBER, 41))
             if filled:
                 draw.rectangle((0, bar_top, filled - 1, bar_bottom), fill=AMBER)
+
+    if controls:
+        for action, (left, top, right, bottom) in layout.mute_buttons:
+            muted = state.mic_muted if action == "mic" else state.speaker_muted
+            center_x, center_y = (left + right) / (2 * scale), (top + bottom) / (2 * scale)
+            ink = TEXT if muted else CYAN_HI
+            draw.rounded_rectangle((left * 2, top * 2, right * 2 - 1, bottom * 2 - 1),
+                                   round(9 * factor), fill=(255, 255, 255, 22 if muted else 10),
+                                   outline=(255, 255, 255, 49 if muted else 29),
+                                   width=max(1, round(factor)))
+            detail = ImageDraw.Draw(overlay)
+
+            def point(x, y):
+                return box(center_x + x, center_y + y)
+
+            stroke = max(1, round(1.4 * factor))
+            if action == "mic":
+                detail.rounded_rectangle((*point(-3, -7), *point(3, 2)), round(3 * factor), fill=ink)
+                detail.arc((*point(-5, -5), *point(5, 5)), 0, 180, fill=ink, width=stroke)
+                detail.line((point(0, 5), point(0, 8)), fill=ink, width=stroke)
+            else:
+                detail.polygon([point(x, y) for x, y in
+                                ((-7, -2), (-4, -2), (0, -6), (0, 6), (-4, 2), (-7, 2))], fill=ink)
+                if not muted:
+                    detail.arc((*point(-4, -6), *point(7, 6)), -65, 65, fill=ink, width=stroke)
+            if muted:
+                slash = (point(-8, 8), point(8, -8))
+                detail.line(slash, fill=(30, 44, 54), width=stroke * 3)
+                detail.line(slash, fill=ink, width=stroke)
 
     image.alpha_composite(overlay)
     # Clip all decoration to the same rounded silhouette, including the countdown.

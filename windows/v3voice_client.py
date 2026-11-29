@@ -89,6 +89,7 @@ class _Outbox:
     def __init__(self):
         self.items = deque()
         self.audio = self.dropped = 0
+        self.capture_epoch = 0
 
     def put(self, kind, payload):
         if kind == wire.AUDIO:
@@ -109,6 +110,12 @@ class _Outbox:
 
     def discard_clicks(self):
         self.items = deque(item for item in self.items if item[0] != wire.CLICK)
+
+    def discard_capture(self):
+        self.capture_epoch += 1
+        self.items = deque(item for item in self.items if item[0] not in (wire.AUDIO, wire.LEVEL))
+        self.dropped += self.audio
+        self.audio = 0
 
 
 def _interrupt(sock):
@@ -142,7 +149,7 @@ class Client:
         with Path(key_path).open("rb") as stream:
             self._key = wire.derive_k3(wire.parse_key(stream.read(66)))
         self._hello = wire.encode_payload(wire.HELLO, {
-            "features": ["audio", "playback", "talk_key", "popup", "level"],
+            "features": ["audio", "playback", "talk_key", "popup", "level", "mute"],
             "canceller": bool(canceller), "version": VERSION,
         })
         self._connect, self._disconnect = on_connect, on_disconnect
@@ -151,6 +158,7 @@ class Client:
         self._stop = threading.Event()
         self._sock = self._outbox = None
         self._card = None
+        self._mute_supported = False
         self._live = 0.0
         self._pings = {}
 
@@ -163,7 +171,8 @@ class Client:
 
     def send(self, kind, value):
         with self._changed:
-            if self._outbox is None or self._stop.is_set():
+            if (self._outbox is None or self._stop.is_set()
+                    or (kind == wire.MUTE and not self._mute_supported)):
                 return False
             payload = wire.encode_payload(kind, value)
             if kind == wire.CLICK and (
@@ -189,6 +198,12 @@ class Client:
                              None if cancelled is None else cancelled.astype("<i2", copy=False).tobytes())))
             self._changed.notify()
 
+    def discard_capture(self):
+        with self._changed:
+            if self._outbox is not None:
+                self._outbox.discard_capture()
+                self._changed.notify()
+
     def _handshake(self, sock, reader):
         nonce = wire.new_nonce()
         _send(sock, wire.json_line(wire.helper_hello(nonce)), reader.deadline)
@@ -202,16 +217,19 @@ class Client:
     def _write_click(self, sock, frames, payload, card, outbox, deadline):
         if card is None:
             return frames
+        return self._write_if_current(sock, frames, wire.CLICK, payload, outbox, deadline,
+                                      min(card.expires_at, deadline), lambda: self._card is card)
+
+    def _write_if_current(self, sock, frames, kind, payload, outbox, deadline, limit, current):
         # Reserve the sequence number only if this frame reaches the socket.
         candidate = copy(frames)
-        data = candidate.encode(wire.CLICK, payload)
-        limit = min(card.expires_at, deadline)
+        data = candidate.encode(kind, payload)
         while True:
             remaining = limit - time.monotonic()
             if remaining <= 0 or not select.select([], [sock], [], remaining)[1]:
                 return frames
             with self._changed:
-                if (self._outbox is not outbox or self._stop.is_set() or self._card is not card
+                if (self._outbox is not outbox or self._stop.is_set() or not current()
                         or time.monotonic() >= limit):
                     return frames
                 try:
@@ -255,8 +273,13 @@ class Client:
                         return
                     deadline = self._live
                     card = self._card
+                    capture_epoch = outbox.capture_epoch
                 if kind == wire.CLICK:
                     frames = self._write_click(sock, frames, payload, card, outbox, deadline)
+                elif kind in (wire.AUDIO, wire.LEVEL):
+                    frames = self._write_if_current(sock, frames, kind, payload, outbox,
+                                                    deadline, deadline,
+                                                    lambda: outbox.capture_epoch == capture_epoch)
                 else:
                     _send(sock, frames.encode(kind, payload), deadline)
                 if kind == wire.AUDIO:
@@ -286,7 +309,13 @@ class Client:
             if kind == wire.EVENT:
                 # The frozen codec supports extension fields on notice events.
                 # Translate the exact reserved envelope after frame authentication.
-                if value == {"kind": "notice", "title": "", "text": "", "helper_action": "quit"}:
+                if value == wire.MUTE_SUPPORT:
+                    with self._changed:
+                        if self._mute_supported:
+                            continue
+                        self._mute_supported = True
+                    value = {"kind": "mute_supported"}
+                elif value == {"kind": "notice", "title": "", "text": "", "helper_action": "quit"}:
                     value = {"kind": "quit"}
                 self._event(value)
             elif kind == wire.AUDIO_OUT:
@@ -303,6 +332,7 @@ class Client:
             if self._stop.is_set():
                 return 0
             self._outbox = outbox
+            self._mute_supported = False
             self._live = reader.deadline = time.monotonic() + wire.LIVENESS_S
             self._pings.clear()
         thread = threading.Thread(target=self._write, args=(sock, writer, outbox), daemon=True)

@@ -206,7 +206,9 @@ class _Win32:
                 return 3  # MA_NOACTIVATE
             if hwnd == self.hwnd:
                 if message == WM_NCHITTEST:
-                    return HTCAPTION if self._draggable else HTCLIENT
+                    x = ctypes.c_short(lparam & 0xFFFF).value
+                    y = ctypes.c_short((lparam >> 16) & 0xFFFF).value
+                    return HTCAPTION if self._draggable and not button_at(x, y) else HTCLIENT
                 if message == WM_SETCURSOR and (lparam & 0xFFFF) in (HTCLIENT, HTCAPTION):
                     point = w.POINT()
                     over_button = u.GetCursorPos(ctypes.byref(point)) and button_at(point.x, point.y)
@@ -436,13 +438,14 @@ class _Win32:
 class Popup:
     """Publish immutable state from any thread. Clicks run on the window thread.
 
-    The callback receives a dict with id, digest and decision and should return
-    promptly. Off Windows, a window requires an explicit adapter.
+    The approval callback receives id, digest and decision. The mute callback
+    receives the control name. Both should return promptly.
     """
 
-    def __init__(self, on_click=None, *, on_drop=None, anchor=None, on_anchor_change=None,
+    def __init__(self, on_click=None, *, on_mute=None, on_drop=None, anchor=None, on_anchor_change=None,
                  win32=None, font_paths=()):
         self._on_click = on_click
+        self._on_mute = on_mute
         self._on_drop = on_drop
         self._anchor, self._on_anchor_change = anchor, on_anchor_change
         self._fonts = tuple(font_paths)
@@ -480,10 +483,12 @@ class Popup:
                 state = replace(state, t=0.0)
             if state.kind in _STATIC:
                 state = drawing.PopupState(kind=state.kind, t=state.t, label=drawing._clean(state.label),
-                                           line=drawing._clean(state.line), sub=drawing._clean(state.sub))
+                                           line=drawing._clean(state.line), sub=drawing._clean(state.sub),
+                                           mic_muted=state.mic_muted, speaker_muted=state.speaker_muted)
                 if state == self._state:
                     return
             previous = self._state
+            level_only = state.kind == "listening" and replace(state, level=previous.level) == previous
             same_card = (refresh and self._click_until is not None
                          and drawing.valid_duration(click_expires_in)
                          and drawing.buttons_enabled(previous) and drawing.buttons_enabled(state)
@@ -502,7 +507,7 @@ class Popup:
                     self._countdown = monotonic() + expires_in, expires_in
             self._state = state
             self._publication += 1
-            if not same_card:
+            if not (same_card or level_only):
                 self._revision += 1
             self._wake()
 
@@ -547,7 +552,8 @@ class Popup:
             return
         action = self._hit_button(target, state, x, y)
         if action is None:
-            self._drop("missed buttons")
+            if pressed is not None or state.kind in drawing.APPROVALS:
+                self._drop("missed buttons")
             return
         hit = target, action
         if message == WM_LBUTTONDOWN:
@@ -585,8 +591,11 @@ class Popup:
 
     def _clickable(self, target, state):
         with self._lock:
-            return (not self._closed and target[0] == self._revision
-                    and drawing.buttons_enabled(state)
+            if self._closed or target[0] != self._revision or state.kind == "hidden":
+                return False
+            if state.kind not in drawing.APPROVALS:
+                return True
+            return (drawing.buttons_enabled(state)
                     and (self._click_until is None or monotonic() < self._click_until)
                     and (self._click_until is not None or self._countdown is None
                          or monotonic() < self._countdown[0]))
@@ -646,8 +655,6 @@ class Popup:
                         work, monitor_scale = api.monitor()
                         scale = monitor_scale
                         enabled = drawing.buttons_enabled(state)
-                        if not enabled:
-                            api.watch_mouse(False)
                         panel = drawing.render(state, scale=scale, font_paths=self._fonts)
                         if self._anchor is None:
                             position = placement(work, panel.size, scale)
@@ -664,7 +671,7 @@ class Popup:
                             self._shown = self._pressed = None
                         frame, paint_at = panel, position
                         if notice is not None:
-                            banner = drawing.render(notice[0], scale=scale, font_paths=self._fonts)
+                            banner = drawing.render(notice[0], scale=scale, font_paths=self._fonts, controls=False)
                             frame, paint_at = _stack_notice(panel, position, banner, work, round(8 * scale))
                         api.paint(paint_at, frame.size, premultiplied_bgra(frame))
                         dx, dy = position[0] - paint_at[0], position[1] - paint_at[1]
@@ -672,8 +679,7 @@ class Popup:
                         painted_at = self._shown[2] if same_target else api.painted_at
                         self._shown = target, state, painted_at
                         api.set_draggable(not enabled)
-                        if enabled:
-                            api.watch_mouse(self._clickable(target, state))
+                        api.watch_mouse(True)
                         interval = _COUNTDOWN_FRAME_SECONDS if timed else _FRAME_SECONDS
                         deadline = now + interval if animated else None
                         if timed:
@@ -689,18 +695,23 @@ class Popup:
                 pending, self._pending = self._pending, None
                 if pending is not None and self._shown is not None:
                     target, action = pending
-                    if target == self._shown[0] and revision != answered and self._on_click is not None:
+                    if target == self._shown[0]:
                         # Serialize delivery with state publications. The callback only queues work.
                         with self._lock:
                             shown_state = self._shown[1]
-                            if self._clickable(target, shown_state):
+                            if not self._clickable(target, shown_state):
+                                self._drop("not clickable")
+                            elif action in drawing.MUTE_ACTIONS and shown_state.kind not in drawing.APPROVALS:
+                                if self._on_mute is not None:
+                                    self._on_mute(action)
+                            elif revision == answered:
+                                self._drop("already answered")
+                            elif action in ("approve", "deny") and self._on_click is not None:
                                 answered = revision
                                 self._on_click({"id": shown_state.id, "digest": shown_state.digest,
                                                 "decision": action})
-                            else:
-                                self._drop("not clickable")
                     else:
-                        self._drop("press/release mismatch" if target != self._shown[0] else "already answered")
+                        self._drop("press/release mismatch")
                 for reason in self._drop_reasons:
                     self._on_drop(reason)
                 self._drop_reasons.clear()
@@ -746,6 +757,10 @@ def _render_dir(folder):
         if state.kind == "listening":
             for index, t in enumerate((.25, .5, .75), 1):
                 drawing.render(replace(state, t=t)).save(folder / f"listening-{index}.png")
+        if state.kind == "resting":
+            drawing.render(replace(state, mic_muted=True, speaker_muted=True)).save(folder / "resting-muted.png")
+        if state.kind == "speaking":
+            drawing.render(replace(state, speaker_muted=True)).save(folder / "speaking-muted.png")
 
 
 def main():

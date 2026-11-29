@@ -293,6 +293,7 @@ class Capture:
         self._started_before = False
         self._stopping = True
         self._generation = 0
+        self._forwarding = True
         self._frames = deque(maxlen=MAX_FRAMES)
         self.reason = None
         self.opened = [False, False]
@@ -367,7 +368,7 @@ class Capture:
     def forward(self, generation, frame, send_audio, send_level):
         """Forward a dequeued frame only while its capture run is still active."""
         with self._changed:
-            if self._stopping or generation != self._generation:
+            if self._stopping or not self._forwarding or generation != self._generation:
                 return False
             raw, clean, level = frame
             send_audio(raw, clean)
@@ -375,9 +376,19 @@ class Capture:
                 send_level(level)
             return True
 
+    def set_forwarding(self, enabled, *, reset=False):
+        """Cut the capture stream at a mute or push-to-talk boundary."""
+        with self._changed:
+            if reset or enabled != self._forwarding:
+                self._generation += 1
+                self._forwarding = enabled
+                self._frames.clear()
+                self._pair.mic.clear()
+
     def _record(self, reference):
         try:
             resampler = Resampler(DEVICE_RATE, VOICE_RATE)
+            filter_generation = None
             with ExitStack() as stack:
                 with self._changed:
                     if self._stopping:
@@ -386,12 +397,21 @@ class Capture:
                     self.opened[reference] = True
                     target = self._pair.ref if reference else self._pair.mic
                 while not self._stopping:
-                    frame = pcm16(resampler.process(recorder.read()))
-                    if len(frame) != STEP:
-                        raise OSError("Audio recorder returned an incomplete block.")
+                    with self._changed:
+                        generation = self._generation
+                    samples = recorder.read()
                     with self._changed:
                         if self._stopping:
                             return
+                        if not reference and (not self._forwarding or generation != self._generation):
+                            continue
+                        if not reference and generation != filter_generation:
+                            if filter_generation is not None:
+                                resampler = Resampler(DEVICE_RATE, VOICE_RATE)
+                            filter_generation = generation
+                        frame = pcm16(resampler.process(samples))
+                        if len(frame) != STEP:
+                            raise OSError("Audio recorder returned an incomplete block.")
                         self.received[reference] += 1
                         if len(target) >= MAX_FRAMES * 2:
                             target.popleft()
@@ -409,6 +429,7 @@ class Capture:
 
         raw, cancelled = [], []
         ordinal = 0
+        previous_generation = None
         try:
             reset = getattr(self._canceller, "reset", None)
             if self._started_before and reset is not None:
@@ -423,6 +444,13 @@ class Capture:
                         self._changed.wait()
                     if self._stopping:
                         return
+                    generation = self._generation
+                if generation != previous_generation:
+                    raw.clear()
+                    cancelled.clear()
+                    if previous_generation is not None and reset is not None:
+                        reset()
+                    previous_generation = generation
                 near, far = pair
                 clean = self._canceller.process(near, far) if self.canceller else None
                 if self._on_pair is not None:
@@ -443,6 +471,8 @@ class Capture:
                     with self._changed:
                         if self._stopping:
                             return
+                        if generation != self._generation:
+                            continue
                         if len(self._frames) == MAX_FRAMES:
                             self.dropped_frames += 1
                         self._frames.append((near, clean, level))

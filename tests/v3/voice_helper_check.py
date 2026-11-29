@@ -171,6 +171,79 @@ class TestAudio(unittest.TestCase):
         send_audio.assert_not_called()
         send_level.assert_not_called()
 
+    def test_capture_gate_discards_a_read_crossing_into_a_new_hold(self):
+        devices = FakeDevices()
+        blocks, requests, processed = Queue(), Queue(), Queue()
+        recorder = devices.recorder
+
+        @contextmanager
+        def controlled(reference):
+            if reference:
+                with recorder(reference) as stream:
+                    yield stream
+            else:
+                def read():
+                    requests.put(None)
+                    return blocks.get(timeout=1)
+
+                yield SimpleNamespace(read=read)
+
+        devices.recorder = controlled
+        previous = np.zeros(audio.STEP, dtype="<i2")
+
+        def cancel(near, _far):
+            nonlocal previous
+            clean, previous = previous, near
+            return clean
+
+        canceller = Mock()
+        canceller.process.side_effect = cancel
+        canceller.reset.side_effect = lambda: cancel(np.zeros(audio.STEP, dtype="<i2"), None)
+        capture = audio.Capture(devices, canceller, on_pair=lambda near, *_: processed.put(near))
+        self.addCleanup(capture.stop)
+        capture.start()
+        requests.get(timeout=1)
+        marker = np.full(audio.DEVICE_STEP, .5, dtype=np.float32)
+        quiet = np.zeros_like(marker)
+        blocks.put(marker)
+        self.assertTrue(np.any(processed.get(timeout=1)))  # One half-frame before the mute.
+        requests.get(timeout=1)  # A read started before the mute.
+        capture.set_forwarding(False)
+        self.assertFalse(capture.forward(capture.generation, (marker, None, None), Mock(), Mock()))
+        before = capture.received[False]
+        blocks.put(marker)
+        requests.get(timeout=1)
+        blocks.put(marker)  # Entirely inside the muted interval.
+        requests.get(timeout=1)
+        self.assertEqual(capture.received[False], before)
+        capture.set_forwarding(True)
+        blocks.put(marker)
+        requests.get(timeout=1)
+        for _ in range(3):
+            blocks.put(quiet)
+        raw, clean, _ = capture.get(1)
+        self.assertFalse(np.any(raw))
+        self.assertFalse(np.any(clean))
+
+    def test_capture_gate_rejects_a_frame_being_assembled_when_muted(self):
+        entered, release, processed = threading.Event(), threading.Event(), Queue()
+
+        def pair(near, *_):
+            processed.put(None)
+            if not entered.is_set() and processed.qsize() >= 2:
+                entered.set()
+                release.wait(2)
+
+        devices = FakeDevices()
+        capture = audio.Capture(devices, on_pair=pair)
+        self.addCleanup(capture.stop)
+        self.addCleanup(release.set)
+        capture.start()
+        self.assertTrue(entered.wait(1))
+        capture.set_forwarding(False)
+        release.set()
+        self.assertIsNone(capture.get(0.1))
+
     def test_clock_drift_in_both_directions_for_an_hour(self):
         frame = np.zeros(audio.STEP, dtype="<i2")
         for faster in ("mic", "ref"):
@@ -494,7 +567,8 @@ class TestClient(unittest.TestCase):
         self.link.on_event("say", id="sentence", text=SECRET_WORDS)
         self.link.on_audio("sentence", raw, 24000, True)
         until(lambda: events and self.audio)
-        self.assertEqual(events[0], {"kind": "say", "id": "sentence", "n": 0, "text": SECRET_WORDS})
+        self.assertEqual(events[:2], [{"kind": "mute_supported"},
+                                     {"kind": "say", "id": "sentence", "n": 0, "text": SECRET_WORDS}])
         self.assertEqual(self.audio, [(0, wire.FIRST | wire.LAST, 24000, raw.tobytes())])
         helper.send(wire.PLAYED, {"id": "sentence"})
         until(lambda: self.session.plays == ["sentence"])
@@ -513,6 +587,59 @@ class TestClient(unittest.TestCase):
         run.join(2)
         self.assertFalse(run.is_alive())
         self.assertEqual(events[-1], {"kind": "quit"})
+
+    def test_new_client_keeps_using_legacy_frames_with_an_old_daemon(self):
+        deliver = self.link._deliver
+
+        def legacy(peer, kind, value, now):
+            if kind == link.wire.HELLO:
+                value = dict(value, features=[feature for feature in value["features"] if feature != "mute"])
+            deliver(peer, kind, value, now)
+
+        old_types = dict(link.wire._TYPES)
+        old_types[link.wire.UP] = frozenset(range(link.wire.HELLO, link.wire.LEVEL + 1))
+        self.enterContext(patch.object(link.wire, "_TYPES", old_types))
+        self.enterContext(patch.object(self.link, "_deliver", side_effect=legacy))
+        helper, _ = self.connect()
+        until(lambda: self.link.status()["connected"])
+        self.assertFalse(helper.send(wire.MUTE, (True, True)))
+        self.assertTrue(helper.send(wire.KEY, True))
+        until(lambda: self.session.keys == [True])
+        self.assertEqual(len(self.connected), 1)
+        self.assertEqual(self.events, [])
+
+    def test_capture_waiting_for_the_socket_is_discarded_at_the_mute_boundary(self):
+        helper = client.Client("127.0.0.1", self.link.port, self.path, canceller=False,
+                               on_connect=Mock(), on_disconnect=Mock(), on_event=Mock(),
+                               on_audio=Mock(), on_state=Mock())
+        outbox = helper._outbox = client._Outbox()
+        helper._live = time.monotonic() + 10
+        raw = np.arange(320, dtype="<i2")
+        helper.send_audio(raw, None)
+        helper.send(wire.LEVEL, 100)
+        helper.send(wire.KEY, False)
+        sock = Mock()
+        waiting_for_capture = True
+
+        def ready(*_):
+            nonlocal waiting_for_capture
+            if waiting_for_capture:
+                waiting_for_capture = False
+                helper.discard_capture()
+                self.assertEqual(list(outbox.items), [(wire.KEY, b"\x00")])
+            return [], [sock], []
+
+        def send(frame):
+            helper._stop.set()
+            self.assertEqual(wire.FrameReader(bytes(32), wire.UP).read(io.BytesIO(frame)), (wire.KEY, False))
+            return len(frame)
+
+        sock.send.side_effect = send
+        with patch.object(client.select, "select", side_effect=ready):
+            helper._write(sock, wire.FrameWriter(bytes(32), wire.UP), outbox)
+        sock.send.assert_called_once()
+        self.assertFalse(outbox.items)
+        self.assertEqual(outbox.audio, 0)
 
     def test_refuses_wrong_proof_after_nonce_without_sending_anything_else(self):
         with socket.socket() as listener:
@@ -557,7 +684,7 @@ class TestClient(unittest.TestCase):
 
     def test_both_mac_and_sequence_errors_close_and_reconnect(self):
         helper, _ = self.connect()
-        until(lambda: self.link.status().get("helper_version"))
+        until(lambda: len(self.events) == 1)
         encode = wire.FrameWriter.encode
         for operation in ("mac", "sequence"):
             def corrupt(writer, kind, payload):
@@ -569,9 +696,9 @@ class TestClient(unittest.TestCase):
             with patch.object(wire.FrameWriter, "encode", corrupt):
                 self.link.on_event("partial", text=SECRET_WORDS)
                 until(lambda: len(self.disconnected) > previous)
-            until(lambda: len(self.connected) == previous + 2 and self.link.status().get("helper_version"))
+            until(lambda: len(self.connected) == previous + 2 and len(self.events) == previous + 2)
         self.assertEqual(self.states, ["Voice link rejected a frame."] * 2)
-        self.assertEqual(self.events, [])
+        self.assertEqual(self.events, [{"kind": "mute_supported"}] * 3)
         helper.close()
 
     def test_retry_backoff_is_capped(self):
@@ -672,8 +799,9 @@ class TestClient(unittest.TestCase):
 
 
 class FakePopup:
-    def __init__(self, *, on_click, on_drop, anchor=None, on_anchor_change=None):
+    def __init__(self, *, on_click, on_mute, on_drop, anchor=None, on_anchor_change=None):
         self._on_click, self.on_drop = on_click, on_drop
+        self.mute = on_mute
         self.anchor, self.on_anchor_change = anchor, on_anchor_change
         self.states = []
         self.notices = []
@@ -694,6 +822,93 @@ class FakePopup:
 
 
 class TestMain(unittest.TestCase):
+    def test_mic_mute_only_forwards_during_right_ctrl_and_survives_reconnect(self):
+        transport = Mock()
+        helper = main.Helper("127.0.0.1", 1, None, logger=Mock(), devices=FakeDevices(),
+                             make_canceller=lambda: None, make_client=Mock(return_value=transport),
+                             make_key=Mock(), make_popup=FakePopup)
+        helper._connect()
+        self.addCleanup(helper._disconnect)
+        self.assertFalse(helper._mic_muted)
+        self.assertFalse(helper._speaker_muted)
+        helper._event({"kind": "state", "state": "resting"})
+        until(lambda: transport.send_audio.call_count > 0)
+        helper._popup.mute("mic")
+        until(lambda: helper._popup.states[-1][0].mic_muted)
+        capture = helper._capture
+
+        def check_closed():
+            ref_frames = capture.received[True]
+            sent = transport.send_audio.call_count
+            until(lambda: capture.received[True] >= ref_frames + 10)
+            self.assertEqual(transport.send_audio.call_count, sent)
+            self.assertFalse(capture._pair.mic)
+            self.assertFalse(capture._frames)
+
+        check_closed()
+        with capture._changed:
+            stale_read = capture.generation - 1
+        helper._on_key(True)
+        self.assertFalse(capture.forward(stale_read, (None, None, None), Mock(), Mock()))
+        sent = transport.send_audio.call_count
+        until(lambda: transport.send_audio.call_count >= sent + 3)
+        helper._on_key(False)
+        check_closed()
+        self.assertIn(unittest.mock.call(wire.MUTE, (True, False)), transport.send.call_args_list)
+        self.assertIn(unittest.mock.call(wire.KEY, True), transport.send.call_args_list)
+        self.assertIn(unittest.mock.call(wire.KEY, False), transport.send.call_args_list)
+        self.assertEqual(transport.discard_capture.call_count, 2)
+        helper._disconnect()
+        helper._connect()
+        self.assertTrue(helper._mic_muted)
+        check_closed()
+        helper._event({"kind": "mute_supported"})
+        transport.send.assert_called_with(wire.MUTE, (True, False))
+        helper._popup.mute("mic")
+        sent = transport.send_audio.call_count
+        until(lambda: transport.send_audio.call_count > sent)
+
+    def test_sound_off_flushes_audio_and_never_sends_played_for_muted_text(self):
+        devices, transport = FakeDevices(), Mock()
+        helper = main.Helper("127.0.0.1", 1, None, logger=Mock(), devices=devices,
+                             make_canceller=lambda: None, make_client=Mock(return_value=transport),
+                             make_key=Mock(), make_popup=FakePopup)
+        helper._connect()
+        self.addCleanup(helper._disconnect)
+        samples = np.full(audio.DEVICE_STEP, 16384, dtype="<i2").tobytes()
+        devices.drain = lambda cancelled: False
+        helper._event({"kind": "say", "n": 1, "id": "in-flight", "text": "Example first sentence."})
+        helper._audio(1, wire.FIRST | wire.LAST, audio.DEVICE_RATE, samples)
+        until(lambda: any(np.any(block) for block in devices.writes))
+        helper._toggle_mute("speaker")
+        until(lambda: devices.discarded)
+        written = len(devices.writes)
+        helper._played(1)  # A callback queued before the flush cannot resurrect that sentence.
+        helper._event({"kind": "earcon", "name": "ack"})
+        helper._event({"kind": "say", "n": 2, "id": "legacy-say", "text": "Example text reply."})
+        self.assertEqual(helper._popup.states[-1][0].line, "Example text reply.")
+        self.assertTrue(helper._popup.states[-1][0].speaker_muted)
+        helper._audio(2, wire.FIRST, audio.DEVICE_RATE, samples)
+        helper._audio(3, wire.FIRST | wire.LAST, audio.DEVICE_RATE, samples)
+        until(lambda: len(devices.writes) > written + 5)
+        self.assertFalse(any(np.any(block) for block in devices.writes[written:]))
+        helper._event({"kind": "asking", "id": "card", "digest": "fixture",
+                       "sentence": "Example question?", "expires_in": 10})
+        state, expires = helper._popup.states[-1]
+        self.assertEqual((state.kind, state.sub), ("needs_click", helper._render.SOUND_OFF_HINT))
+        self.assertIsNone(expires)
+        self.assertTrue(helper._render.buttons_enabled(state))
+        written = len(devices.writes)
+        helper._event({"kind": "state", "state": "resting"})
+        helper._toggle_mute("speaker")
+        helper._audio(2, wire.LAST, audio.DEVICE_RATE, samples)
+        helper._audio(1, wire.LAST, audio.DEVICE_RATE, samples)
+        helper._event({"kind": "say", "n": 3, "id": "silent", "text": "A text reply.", "silent": True})
+        helper._audio(3, wire.FIRST | wire.LAST, audio.DEVICE_RATE, samples)
+        until(lambda: len(devices.writes) > written + 5)
+        self.assertFalse(any(np.any(block) for block in devices.writes[written:]))
+        self.assertNotIn(wire.PLAYED, [call.args[0] for call in transport.send.call_args_list])
+
     def test_click_uses_callback_fields_and_new_card_or_state_drops_old_click(self):
         transport = Mock()
         helper = main.Helper("127.0.0.1", 1, None, logger=Mock(), devices=FakeDevices(),

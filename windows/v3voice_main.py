@@ -126,11 +126,15 @@ class Helper:
         self._lock = threading.RLock()
         self._click_lock = threading.Lock()
         self._notices, self._clicks = SimpleQueue(), deque()
+        self._mute_clicks = SimpleQueue()
         self._display = render.PopupState()
         self._target = None
         self._sentences = {}
         self._interrupted = set()
         self._connected = self._key_down = False
+        self._mic_muted = self._speaker_muted = False
+        # Speech indices increase for the life of one link. Drop late tails after unmuting.
+        self._latest_sentence = self._skip_audio_through = -1
         self._pump = self._pump_stop = None
         self._rejected = False
         devices = audio.SoundcardDevices() if devices is None else devices
@@ -147,7 +151,8 @@ class Helper:
                 "anchor": _load_anchor(position_file),
                 "on_anchor_change": lambda anchor: _save_anchor(position_file, anchor, logger),
             }
-        self._popup = make_popup(on_click=self._click, on_drop=self._log_click_drop, **position_options)
+        self._popup = make_popup(on_click=self._click, on_mute=lambda action: self._mute_clicks.put(action),
+                                 on_drop=self._log_click_drop, **position_options)
         self._key = make_key(self._on_key, on_error=self._device_error)
 
     def run(self):
@@ -164,6 +169,7 @@ class Helper:
         return 1 if self._rejected else 0
 
     def _publish(self, state, *, approval=None, expires=None, click_expires=None):
+        state = replace(state, mic_muted=self._mic_muted, speaker_muted=self._speaker_muted)
         # Keep already queued clicks when the playback receipt refreshes the same card.
         if approval is not self._target:
             self._set_card(None)
@@ -187,6 +193,7 @@ class Helper:
         self._pump = threading.Thread(target=self._capture_loop, args=(self._pump_stop,), daemon=True)
         with self._lock:
             self._notices = SimpleQueue()
+            self._mute_clicks = SimpleQueue()
             self._connected = True
         self._logger.info("Voice link connected.")
         self._playback.start()
@@ -198,6 +205,8 @@ class Helper:
             if not self._connected:
                 return
             self._connected = self._key_down = False
+            self._capture.set_forwarding(not self._mic_muted)
+            self._latest_sentence = self._skip_audio_through = -1
             self._sentences.clear()
             self._interrupted.clear()
             self._publish(self._render.PopupState())
@@ -241,6 +250,12 @@ class Helper:
                     self._capture.stop()
                     capture_active = False
             self._send_clicks()
+            while True:
+                try:
+                    action = self._mute_clicks.get_nowait()
+                except Empty:
+                    break
+                self._toggle_mute(action)
             if not capture_active:
                 stop.wait(0.05)
                 continue
@@ -248,14 +263,14 @@ class Helper:
             frame = self._capture.get(0.05)
             if frame is None:
                 continue
-            if not self._capture.forward(generation, frame, self._client.send_audio,
-                                         lambda level: self._client.send(client.wire.LEVEL, level)):
-                continue
-            level = frame[2]
-            if level is not None:
-                with self._lock:
-                    if self._connected and self._display.kind == "listening":
-                        self._publish(replace(self._display, level=level / 255))
+            with self._lock:
+                if not self._connected or not self._capture.forward(
+                        generation, frame, self._client.send_audio,
+                        lambda level: self._client.send(client.wire.LEVEL, level)):
+                    continue
+                level = frame[2]
+                if level is not None and self._display.kind == "listening":
+                    self._publish(replace(self._display, level=level / 255))
 
     def _show_problem(self, reason):
         with self._lock:
@@ -322,7 +337,11 @@ class Helper:
                 self._set_card(None)
                 self._client.close()
             elif kind == "earcon":
-                self._playback.earcon(event["name"])
+                if not self._speaker_muted:
+                    self._playback.earcon(event["name"])
+            elif kind == "mute_supported":
+                if self._mic_muted or self._speaker_muted:
+                    self._send_mute()
             elif kind == "notice":
                 notice = self._render.state_from_event(self._display, event)
                 if notice is not self._display:
@@ -334,7 +353,12 @@ class Helper:
                 self._playback.flush(on_silent=lambda: self._client.send(client.wire.FLUSHED, number))
             else:
                 if kind == "say":
-                    self._sentences[event["n"]] = event["id"]
+                    index = event["n"]
+                    self._latest_sentence = index
+                    if self._speaker_muted or event.get("silent"):
+                        self._skip_audio_through = index
+                    else:
+                        self._sentences[index] = event["id"]
                 state = self._render.state_from_event(self._display, event)
                 if state is not self._display:
                     approval = None
@@ -345,13 +369,15 @@ class Helper:
                         else:
                             lifetime = event.get("expires_in") if click_expires is None else click_expires
                             approval = client.Card(state.id, state.digest, received_at + lifetime)
+                        if state.sub == self._render.SOUND_OFF_HINT:
+                            expires, click_expires = None, max(0, approval.expires_at - received_at)
                     self._publish(state, approval=approval, expires=expires, click_expires=click_expires)
                 elif kind == "asking":
                     self._set_card(None)
 
     def _audio(self, index, flags, rate, data):
         with self._lock:
-            if index in self._interrupted:
+            if self._speaker_muted or index <= self._skip_audio_through or index in self._interrupted:
                 return
             accepted = self._playback.put(index, flags, rate, data)
             if not accepted and flags & client.wire.LAST:
@@ -361,6 +387,10 @@ class Helper:
         with self._lock:
             if self._connected and self._key_down != down:
                 self._key_down = down
+                if self._mic_muted:
+                    self._capture.set_forwarding(down)
+                    if not down:
+                        self._client.discard_capture()
                 self._client.send(client.wire.KEY, down)
                 if down and (self._sentences or self._playback.playing):
                     self._interrupted.update(self._sentences)
@@ -371,6 +401,38 @@ class Helper:
         with self._lock:
             if index in self._sentences:
                 self._client.send(client.wire.PLAYED, {"id": self._sentences.pop(index)})
+
+    def _send_mute(self):
+        self._client.send(client.wire.MUTE, (self._mic_muted, self._speaker_muted))
+
+    def _toggle_mute(self, action):
+        with self._lock:
+            if not self._connected:
+                return
+            if action == "mic":
+                self._mic_muted = not self._mic_muted
+                self._capture.set_forwarding(not self._mic_muted or self._key_down, reset=self._mic_muted)
+                if self._mic_muted:
+                    self._client.discard_capture()
+            elif action == "speaker":
+                self._speaker_muted = not self._speaker_muted
+                if self._speaker_muted:
+                    self._skip_audio_through = self._latest_sentence
+                    self._sentences.clear()
+                    self._playback.flush()
+            else:
+                return
+            self._send_mute()
+            # A click may have arrived just before an approval replaced the panel.
+            if self._display.kind not in self._render.APPROVALS:
+                self._publish(self._display)
+            elif action == "speaker" and self._speaker_muted and self._target is not None:
+                click_expires = max(0, self._target.expires_at - time.monotonic())
+                self._publish(replace(self._display, kind="needs_click",
+                                      label=self._render.LABELS["needs_click"],
+                                      sub=self._render.SOUND_OFF_HINT, expires=0,
+                                      click_live=click_expires > 0),
+                              approval=self._target, click_expires=click_expires)
 
     def _click(self, decision, ident=None, digest=None):
         # The checked-in popup sends these same three fields as a dictionary.

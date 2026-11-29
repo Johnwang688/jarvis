@@ -53,6 +53,7 @@ class _Card:
     kind: str | None
     deadline: float | None = None
     warned: bool = False
+    unplayed: bool = False
 
     @property
     def voice_allowed(self):
@@ -89,8 +90,14 @@ class VoiceApproving:
 
     def prompt_finished(self, id, at):
         card = self._card
-        if card is not None and card.id == id and card.deadline is None:
+        if card is not None and card.id == id and card.deadline is None and not card.unplayed:
             card.deadline = at + ANSWER_WINDOW_S
+
+    def prompt_unplayed(self, id):
+        card = self._card
+        if card is not None and card.id == id:
+            card.unplayed = True
+            card.deadline = None
 
     def pending(self):
         card = self._card

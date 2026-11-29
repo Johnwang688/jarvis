@@ -1,5 +1,34 @@
 # Voice Face — preserved notes
 
+## v3 Windows voice pop-up mute controls (2026-11-28 owner decision)
+
+The microphone and speaker buttons sit at the right edge of the resting pill
+and the regular panels. A slash marks an off control. The rest of the panel
+remains draggable. Approval panels reserve their controls for Approve and Deny.
+The low-level hook requires a physical press and release on the same button
+of the same shown target. Mute clicks go to the helper, and approval clicks
+retain their card ID, digest, and expiry checks.
+
+Mic off stops wake listening and prevents microphone PCM and level frames
+from leaving the helper. Hold Right Ctrl to talk while muted. Capture from
+before the hold is discarded, and release drops any unsent capture. A wire
+frame whose transmission already started can finish.
+
+Sound off flushes queued and buffered playback, including earcons. Replies
+still appear as text, and the last silent reply stays visible for seven
+seconds unless another interaction replaces it. The daemon skips synthesis
+for muted replies and questions. A muted approval question explains that it
+needs a click or the phone. Muting during a question also retires that card's
+speech window, with the original click expiry intact. The helper sends
+`PLAYED` only after playback completes.
+
+Both controls start on for each `jarvis voice start`. The running helper keeps
+its mute state in memory across transient link reconnects so a connection
+failure cannot reopen a muted mic. The helper advertises support in `HELLO`
+and sends the authenticated `MUTE` frame only after the daemon confirms
+support. With an older daemon, the helper still gates capture and playback
+locally. An older helper continues with both controls on.
+
 Verbatim from `CLAUDE.md` at `5ef4e545432ff632fa47343743fd4b075828aa46`.
 Archived instruction/history snapshot, not a new deployment receipt.
 Both current obligations and dated/superseded findings appear here.
