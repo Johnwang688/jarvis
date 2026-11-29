@@ -356,6 +356,7 @@ def _computer_control(body, computer):
 
 _COMPUTER_OP_FIELDS = {
     "screenshot": (), "click": ("x", "y"), "scroll": ("x", "y", "amount"),
+    "type": ("text", "enter"), "key": ("keys",),
     "windows": (), "front": ("n",),
 }
 

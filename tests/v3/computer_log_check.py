@@ -134,6 +134,43 @@ class ComputerLogCheck(unittest.TestCase):
         self.assertEqual((start["op"], start["state"]), ("click", "start"))
         self.assertEqual(outcome, {"id": start["id"], "at": outcome["at"], "state": "refused", "detail": reason})
 
+    def test_typing_writes_only_metadata_even_if_the_title_or_bridge_echoes_text(self):
+        desktop, drive, code = self.fake_drive()
+        marker = "fake-typing-privacy-marker"
+        desktop.windows[0]["title"] = marker
+        drive.screenshot(code)
+        drive.type(code, marker)
+        desktop.fail["window_type_focus"] = f"Refused: fake bridge echo {marker}"
+        with self.assertRaises(ComputerError):
+            drive.type(code, marker, enter=True)
+        self.assertEqual([fields["text"] for op, fields in desktop.calls if op == "window_type_focus"],
+                         [marker, marker])
+        self.assertNotIn(marker, self.path.read_text(encoding="ascii"))
+        start, done, retry, refused = self.records()
+        for record, enter in ((start, False), (retry, True)):
+            self.assertEqual((record["op"], record["state"], record["length"], record["enter"]),
+                             ("type", "start", len(marker), enter))
+        self.assertEqual((done["id"], done["state"]), (start["id"], "done"))
+        self.assertEqual((refused["id"], refused["state"]), (retry["id"], "refused"))
+
+    def test_key_logs_names_and_outcome(self):
+        desktop, drive, code = self.fake_drive()
+        drive.screenshot(code)
+        self.assertEqual(drive.key(code, ["Ctrl", "a"]), {"keys": ["ctrl", "a"]})
+        start, done = self.records()
+        self.assertEqual((start["op"], start["keys"]), ("key", ["ctrl", "a"]))
+        self.assertEqual((done["id"], done["state"]), (start["id"], "done"))
+        self.assertEqual(desktop.calls[-1][0], "window_key")
+
+    def test_typing_requires_a_writable_start_record(self):
+        desktop, drive, code = self.fake_drive()
+        drive.screenshot(code)
+        desktop.calls.clear()
+        self.path.mkdir()
+        with self.assertRaisesRegex(ComputerError, "Could not write"):
+            drive.type(code, "example")
+        self.assertEqual(desktop.calls, [])
+
     def test_unwritable_log_does_not_replace_refused_probe_reason(self):
         desktop, drive, code = self.fake_drive()
         drive.screenshot(code)

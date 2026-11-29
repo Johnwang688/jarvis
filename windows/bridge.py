@@ -52,7 +52,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from desktopwire import APPS, NAV_KEYS, launch_name, private_key, prove_windows, wire
 from desktopguard import (
     Guard, HUD_MARKER_NAME, HUD_REGION_NAME, KEY_NAMES, MaskedTree, Rect as ScreenRect, Refused, black_out,
-    own_image, require_expected_control,
+    FOCUS_TEXT_ERROR, own_image, require_expected_control, valid_focus_text,
 )
 import windowpolicy as window_policy
 from voiceactions import Actions, exact_start_app
@@ -1374,11 +1374,14 @@ def op_window_probe(req):
     return {"name": info["name"], "role": info["role"], "rect": info["rect"]}
 
 
-def _window_input_control(req, grant, selector, point, *, keys=None):
+def _window_input_control(req, grant, selector, point, *, keys=None, expected_focus=None):
     live = _window_grant(req)
     _same_window(grant, live)
     node, info, bounds, surface = _window_control(req, live, selector, point)
-    require_expected_control(req.get("expect"), info)
+    if expected_focus is None:
+        require_expected_control(req.get("expect"), info)
+    elif selector != "focus" or not auto.ControlsAreSame(expected_focus, node):
+        raise Refused("The requested control lost focus.")
     if not info["enabled"]:
         raise Refused("The control is disabled.")
     if selector == "ref":
@@ -1538,6 +1541,62 @@ def op_window_type(req):
     return {"typed": True}
 
 
+_FOCUS_TYPE_BATCH = 16  # keyboard records: 8 UTF-16 units, a down and an up each
+
+
+class WindowTypeFailed(Exception):
+    """Typing may already have happened."""
+
+
+def op_window_type_focus(req):
+    text, enter = req.get("text"), req.get("enter", False)
+    if not valid_focus_text(text):
+        raise Refused(FOCUS_TEXT_ERROR)
+    if type(enter) is not bool:
+        raise Refused("Use a boolean Enter flag.")
+
+    backend = WindowsInput()
+    grant = _window_grant(req)
+    node, _, _, _ = _window_control(req, grant, "focus")
+
+    def verify_focus(keys):
+        # A field's name can change as it receives text. Check the UIA element itself.
+        _window_input_control(req, grant, "focus", None, keys=keys, expected_focus=node)
+        _WINDOW_DESKTOP.require_idle_input()
+
+    # Owner decision (2026-11-28): focused typing can enter text in password fields.
+    # Reuse the window/mask checks without the ref-based editable-role requirement.
+    started = False
+
+    def before_batch():
+        nonlocal started
+        verify_focus(["a"])
+        started = True
+
+    def after_batch():
+        # SendInput goes to whatever has focus, and Windows offers no keyboard input bound to
+        # one control. Small batches, each checked before and after, stop within a few
+        # characters if another window takes the foreground mid-typing.
+        if _WINDOW_DESKTOP.foreground() != grant.hwnd:
+            raise Refused("Another window came to the front while typing.")
+
+    try:
+        backend.text(text, before_batch=before_batch, after_batch=after_batch,
+                     batch_size=_FOCUS_TYPE_BATCH)
+    except Exception:
+        if not started:
+            raise
+        raise WindowTypeFailed("Windows could not send all the text. Look again.") from None
+    if enter:
+        try:
+            verify_focus(["enter"])
+            _send_window_keys(backend, [0x0D])
+        except Exception:
+            # UIA may fail after the text was delivered. Report a partial action for any such failure.
+            raise WindowTypeFailed("Text was typed, but Enter could not be completed. Look again.") from None
+    return {"typed": True}
+
+
 def op_window_screenshot(req):
     from PIL import ImageGrab
 
@@ -1565,6 +1624,7 @@ _WINDOW_OPS = {
     "window_front": op_window_front,
     "window_probe": op_window_probe, "window_click": op_window_click,
     "window_type": op_window_type, "window_key": op_window_key,
+    "window_type_focus": op_window_type_focus,
     "window_scroll": op_window_scroll, "window_screenshot": op_window_screenshot,
 }
 
@@ -1632,6 +1692,8 @@ def serve_once(host: str, port: int) -> bool:
                 payload = {"id": req.get("id"), "ok": True, "result": result}
             except Refused as exc:
                 payload = {"id": req.get("id"), "ok": False, "error": f"Refused: {exc}"}
+            except WindowTypeFailed as exc:
+                payload = {"id": req.get("id"), "ok": False, "error": str(exc)}
             except Exception as exc:
                 # The reply stays general. The cause goes to this console only.
                 frame = traceback.extract_tb(exc.__traceback__)[-1]

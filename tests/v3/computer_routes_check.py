@@ -23,6 +23,7 @@ PHONE_HOST = "phone.example.invalid"
 DRIVER_FIELDS = {
     "screenshot": {}, "windows": {}, "click": {"x": 10, "y": 20},
     "scroll": {"x": 10, "y": 20, "amount": -3}, "front": {"n": 1},
+    "type": {"text": "fake-typed-text", "enter": True}, "key": {"keys": ["ctrl", "a"]},
 }
 
 
@@ -47,6 +48,10 @@ class FakeBridge(FakeDesktop):
             return {"scrolled": fields["amount"]}
         if op == "window_front":
             return {"front": True}
+        if op == "window_type_focus":
+            return {"typed": True}
+        if op == "window_key":
+            return {"sent": fields["keys"]}
         raise AssertionError(f"Unexpected op {op}")
 
     def start(self):
@@ -260,10 +265,13 @@ class ComputerRoutesCheck(unittest.TestCase):
         self.assertEqual(start, click)
         self.assertEqual((outcome["id"], outcome["state"]), (click["id"], "done"))
         self.assertEqual(call("scroll"), (200, {**reply, "amount": -3}))
+        self.assertEqual(call("type"), (200, {"length": len(DRIVER_FIELDS["type"]["text"]), "enter": True}))
+        self.assertEqual(call("key"), (200, {"keys": ["ctrl", "a"]}))
         self.assertEqual(call("front"), (200, label))
         self.assertEqual([op for op, _, _ in self.bridge.calls],
                          ["windows", "windows", "window_screenshot", "window_probe", "window_click",
-                          "window_probe", "window_scroll", "window_front"])
+                          "window_probe", "window_scroll", "window_type_focus", "window_probe",
+                          "window_key", "window_front"])
         self.assertTrue(all(paired for _, paired, _ in self.bridge.calls))
 
     def test_driver_route_validates_each_shape_and_checks_the_code(self):
@@ -296,6 +304,9 @@ class ComputerRoutesCheck(unittest.TestCase):
         self.bridge.calls.clear()
         for op, fields in (("click", {"x": "10", "y": 20}),
                            ("scroll", {"x": 10, "y": 20, "amount": False}),
+                           ("type", {"text": "example", "enter": 1}),
+                           ("type", {"text": "example\n", "enter": False}),
+                           ("key", {"keys": ["fake-invalid-key"]}),
                            ("front", {"n": [1]})):
             with self.subTest(op=op):
                 self.assertEqual(self.post(DRIVER, {"op": op, "code": code, **fields})[0], 409)

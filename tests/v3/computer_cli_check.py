@@ -214,6 +214,37 @@ class ComputerCliCheck(unittest.TestCase):
                 self.assertEqual(self.run_cli(*args, "--code", "fake-code"),
                                  (1, ["Refused: Try again after refreshing."]))
 
+    def test_keyboard_commands_send_the_exact_fields_and_print_safe_results(self):
+        connection = self.reply()
+        read = connection.getresponse.return_value.read
+        for args, fields, reply, output in (
+            (("type", "éxample"), {"text": "éxample", "enter": False},
+             {"length": 7, "enter": False}, "Typed 7 character(s)."),
+            (("type", "éxample", "--enter"), {"text": "éxample", "enter": True},
+             {"length": 7, "enter": True}, "Typed 7 character(s) and pressed Enter."),
+            (("key", "ctrl", "a"), {"keys": ["ctrl", "a"]},
+             {"keys": ["ctrl", "a"]}, "Pressed ctrl+a."),
+        ):
+            with self.subTest(args=args):
+                read.return_value = json.dumps(reply).encode()
+                self.assertEqual(self.run_cli(*args, "--code", "fake-code"), (0, [output]))
+                method, route, payload, _ = connection.request.call_args.args
+                self.assertEqual((method, route), ("POST", "/v3/owner/computer/do"))
+                self.assertEqual(json.loads(payload), {"op": args[0], "code": "fake-code", **fields})
+
+    def test_type_can_read_text_from_stdin_and_refuses_both_or_neither(self):
+        connection = self.reply({"length": 13, "enter": False})
+        with patch.object(cli.sys, "stdin", StringIO("fake-password\n")):
+            self.assertEqual(self.run_cli("type", "--stdin", "--code", "fake-code"),
+                             (0, ["Typed 13 character(s)."]))
+        self.assertEqual(json.loads(connection.request.call_args.args[2])["text"], "fake-password")
+        connection.request.reset_mock()
+        for args in (("type",), ("type", "fake text", "--stdin")):
+            with self.subTest(args=args), patch.object(cli.sys, "stdin", StringIO("x")):
+                self.assertEqual(self.run_cli(*args, "--code", "fake-code"),
+                                 (1, ["Give the text as TEXT or with --stdin, not both."]))
+        connection.request.assert_not_called()
+
     def test_each_action_needs_a_code_before_contacting_daemon(self):
         with patch.object(cli, "HTTPConnection") as connect:
             for args in ACTION_ARGS:
