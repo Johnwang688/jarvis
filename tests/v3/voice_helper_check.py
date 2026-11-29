@@ -254,6 +254,49 @@ class TestAudio(unittest.TestCase):
         release.set()
         self.assertIsNone(capture.get(0.1))
 
+    def test_a_failed_reopen_at_the_gate_is_reported_as_a_retryable_device_change(self):
+        devices = FakeDevices()
+        original = devices.recorder
+        opens = 0
+
+        @contextmanager
+        def recorder(reference):
+            nonlocal opens
+            if not reference:
+                opens += 1
+                if opens == 2:
+                    raise OSError("fixture: device busy for a moment")
+            with original(reference) as stream:
+                yield stream
+
+        devices.recorder = recorder
+        errors = []
+        capture = audio.Capture(devices, on_error=errors.append)
+        self.addCleanup(capture.stop)
+        capture.set_forwarding(False)
+        capture.start()
+        until(lambda: opens == 1 and capture.opened[False])
+        capture.set_forwarding(True)  # the gate opens a fresh recorder, which fails once
+        until(lambda: errors)
+        # The helper's bounded device reopen retries a device change; a plain error would end capture.
+        self.assertEqual(errors, ["Audio device changed."])
+
+    def test_a_failed_first_open_still_ends_capture_as_a_device_error(self):
+        devices = FakeDevices()
+
+        @contextmanager
+        def recorder(reference):
+            raise OSError("fixture: no microphone")
+            yield
+
+        devices.recorder = recorder
+        errors = []
+        capture = audio.Capture(devices, on_error=errors.append)
+        self.addCleanup(capture.stop)
+        capture.start()
+        until(lambda: errors)
+        self.assertEqual(errors[0], "Audio capture stopped after a device error.")
+
     def test_opening_capture_discards_the_whole_recorder_backlog(self):
         devices = FakeDevices()
         original = devices.recorder
@@ -740,6 +783,54 @@ class TestClient(unittest.TestCase):
         self.assertFalse(outbox.items)
         self.assertEqual(outbox.audio, 0)
 
+    def test_muted_key_release_revokes_capture_while_the_pump_holds_the_helper_lock(self):
+        helper = main.Helper("127.0.0.1", self.link.port, self.path, logger=Mock(),
+                             devices=FakeDevices(), make_canceller=lambda: None,
+                             make_key=Mock(), make_popup=FakePopup)
+        helper._connected = helper._key_down = helper._mic_muted = True
+        helper._capture.set_forwarding(True)
+        transport = helper._client
+        outbox = transport._outbox = client._Outbox()
+        transport._live = time.monotonic() + 5
+        outbox.put(wire.AUDIO, wire.encode_payload(wire.AUDIO, (bytes(640), None)))
+        outbox.put(wire.LEVEL, wire.encode_payload(wire.LEVEL, 100))
+        sock, sent = Mock(), []
+        writer_waiting, release_writer = threading.Event(), threading.Event()
+
+        def ready(*_):
+            writer_waiting.set()
+            release_writer.wait(2)
+            return [], [sock], []
+
+        def send(frame):
+            sent.append(wire.FrameReader(bytes(32), wire.UP).read(io.BytesIO(frame))[0])
+            transport._stop.set()
+            return len(frame)
+
+        sock.send.side_effect = send
+        frames = wire.FrameWriter(bytes(32), wire.UP)
+        writer = threading.Thread(target=transport._write, args=(sock, frames, outbox))
+        key_up = threading.Thread(target=helper._on_key, args=(False,))
+        with patch.object(client.select, "select", side_effect=ready):
+            helper._lock.acquire()  # the capture pump, mid-forward
+            try:
+                writer.start()
+                self.assertTrue(writer_waiting.wait(2))  # the writer has popped the PCM frame
+                key_up.start()
+                until(lambda: transport_epoch_moved(outbox))
+                release_writer.set()
+                writer.join(2)
+            finally:
+                release_writer.set()
+                helper._lock.release()
+                key_up.join(2)
+                transport.close()
+                writer.join(2)
+        self.assertFalse(key_up.is_alive())
+        self.assertNotIn(wire.AUDIO, sent)
+        self.assertNotIn(wire.LEVEL, sent)
+        self.assertFalse(helper._capture._forwarding)
+
     def test_muted_key_release_revokes_capture_before_waiting_for_capture_lock(self):
         for popped in (wire.AUDIO, wire.LEVEL):
             with self.subTest(popped=popped):
@@ -982,6 +1073,10 @@ class FakePopup:
         self.closed = True
 
 
+def transport_epoch_moved(outbox):
+    return outbox.capture_epoch > 0
+
+
 class TestMain(unittest.TestCase):
     def test_mic_mute_only_forwards_during_right_ctrl_and_survives_reconnect(self):
         transport = Mock()
@@ -1018,7 +1113,8 @@ class TestMain(unittest.TestCase):
         self.assertIn(unittest.mock.call(wire.MUTE, (True, False)), transport.send.call_args_list)
         self.assertIn(unittest.mock.call(wire.KEY, True), transport.send.call_args_list)
         self.assertIn(unittest.mock.call(wire.KEY, False), transport.send.call_args_list)
-        self.assertEqual(transport.discard_capture.call_count, 2)
+        # One at the mute toggle, two at the muted key release (before and after the gate closes).
+        self.assertEqual(transport.discard_capture.call_count, 3)
         helper._disconnect()
         helper._connect()
         self.assertTrue(helper._mic_muted)

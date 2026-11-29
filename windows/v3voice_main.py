@@ -392,11 +392,17 @@ class Helper:
                 self._sentences.pop(index, None)
 
     def _on_key(self, down):
+        if not down and self._mic_muted:
+            # Close the muted hold before waiting for the helper lock, which the capture
+            # pump can hold while it forwards a frame. None of these calls takes that lock.
+            # Revoking the outbox epoch drops queued frames and one the writer has already
+            # taken; closing the gate waits out a forward in progress and refuses new ones;
+            # the second revoke drops anything that forward enqueued.
+            self._client.discard_capture()
+            self._capture.set_forwarding(False)
+            self._client.discard_capture()
         with self._lock:
             if self._connected and self._key_down != down:
-                if self._mic_muted and not down:
-                    # Revoke the outbox epoch before waiting for capture.
-                    self._client.discard_capture()
                 self._key_down = down
                 if self._mic_muted:
                     self._capture.set_forwarding(down)

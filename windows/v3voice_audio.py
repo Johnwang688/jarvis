@@ -421,8 +421,19 @@ class Capture:
                         # A new WASAPI stream starts with an empty device and
                         # SoundCard backlog. Tag the open itself in case the
                         # gate changes again while the driver starts the stream.
+                        reopening = recorder is not None
                         stack.close()
-                        recorder = stack.enter_context(self._devices.recorder(reference))
+                        try:
+                            recorder = stack.enter_context(self._devices.recorder(reference))
+                        except DeviceChanged:
+                            raise
+                        except Exception:
+                            if not reopening:
+                                raise
+                            # A failed reopen at a mute or push-to-talk boundary is often
+                            # transient. Report it as a device change so the helper's
+                            # bounded device reopen retries capture instead of ending it.
+                            raise DeviceChanged() from None
                         recorder_generation = generation
                         with self._changed:
                             self.opened[reference] = True
