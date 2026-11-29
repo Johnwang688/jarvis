@@ -180,10 +180,10 @@ class DesktopSession:
                     ping = self._next_id
                 stream.write((json.dumps({"id": ping, "op": "ping"}) + "\n").encode())
                 stream.flush()
-            reply = json.loads(stream.readline())
-        except (OSError, ValueError, RecursionError):
+            reply = voicewire.read_json(stream, 4096)
+        except (OSError, ValueError, voicewire.LinkError):
             return False
-        return isinstance(reply, dict) and reply.get("id") == ping and reply.get("ok") is True
+        return reply.get("id") == ping and reply.get("ok") is True
 
     @classmethod
     def _dismiss(cls, conn, stream) -> None:
@@ -300,19 +300,20 @@ class DesktopSession:
                 self._paired = False
 
     def quit_bridge(self) -> bool:
-        """Ask the connected paired bridge to exit. False when there was none to ask.
+        """Ask the connected paired bridge to exit. False when one is connected and could not be told.
 
         Ending the launcher on this side leaves the Windows program running, so this is how
-        the daemon stops a bridge it started.
+        the daemon stops a bridge it started. A bridge still busy with a request after
+        LIVENESS_TIMEOUT has its connection closed instead: it was not told, and will redial.
         """
         if not self._requests.acquire(timeout=LIVENESS_TIMEOUT):
-            self.drop_bridge()  # a request is stuck on it; closing is all that can be done
+            self.drop_bridge()
             return False
         try:
             with self._lock:
                 conn, stream = self._conn, self._stream
                 if conn is None or not self._paired:
-                    return False
+                    return True
                 self._conn = self._stream = self._bridge_info = None
                 self._paired = False
             self._dismiss(conn, stream)

@@ -310,6 +310,17 @@ Windows program, so no bridge the daemon launched was ever stopped.
   once. A bridge that outlives a daemon that was killed keeps the code it was
   started with.
 
+Review fixes (3.21.4): a bridge still busy with a request two seconds into a
+stop is only disconnected, so it redials and keeps running; the stop reply now
+says the bridge could not be stopped instead of reporting success. The ping
+reply is read with a size limit. Left as they are, from the same review: the
+daemon tells whichever bridge is connected to exit, which in the seconds after
+`jarvis voice start` can be one it did not launch; a bridge run as
+administrator answers the ping, so it is kept although it cannot drive, and a
+usable newcomer is turned away until that bridge is closed; and a faulty
+paired bridge that answers the ping a few bytes at a time can hold up driving
+for longer than two seconds.
+
 Tested with fakes and the real listener and handshake. Not run on Windows.
 
 ## 2026-11-28 — A click near Jarvis's own pop-up is judged by its point (3.21.3)
@@ -334,5 +345,15 @@ rectangle: 63 of 63 points passed without the pop-up, 20 of 63 with it.
   elevated; five control shapes; point clear, point on the pop-up, no point)
   5 changed, all from refused to allowed, all a clear point picking a control
   that reaches under or touches the pop-up only.
+
+Review fixes (3.21.5): a window counted as Jarvis's own only because its
+program could not be read is masked as before and keeps the whole-rectangle
+rule. Two things the review pointed out stay as they are. Any program run by
+the same Python installation counts as Jarvis's own, as it did before, so a
+control of the target that reaches under such a window can also be clicked at
+a clear point; that window itself still cannot be seen or clicked. And v2's
+HUD window tools use the same guard, so a v2 click or scroll by coordinates
+beside the driving badge follows the new rule too; v2's approval of each
+action is unchanged.
 
 Tested with fakes. Not run on Windows.

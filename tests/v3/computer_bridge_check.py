@@ -180,6 +180,8 @@ class BridgeQuitCheck(unittest.TestCase):
     def test_main_stops_redialing_after_quit(self):
         self.daemon(self.pair(), [{"id": 0, "op": "quit"}], [])
         self.scope["sys"].argv = ["bridge.py", "127.0.0.1", str(self.server.getsockname()[1])]
+        # A bridge that went on to redial would hang on a listener nobody serves; fail instead.
+        self.sleep.side_effect = AssertionError("the bridge went on to redial")
         self.scope["main"]()
         self.sleep.assert_not_called()
 
