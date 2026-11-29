@@ -317,3 +317,38 @@ paired bridge that answers the ping a few bytes at a time can hold up driving
 for longer than two seconds.
 
 Tested with fakes and the real listener and handshake. Not run on Windows.
+
+## 2026-11-28 — A click near Jarvis's own pop-up is judged by its point (3.21.3)
+
+Owner's decision of 2026-11-28. Jarvis's own helper windows that lie over the
+target (the voice pop-up) are masks: blacked out of the picture and never
+clickable. Until now a control was also refused when its whole rectangle
+touched such a mask. A page in a browser is one control from edge to edge and
+the pop-up lies on it, so most of the page was refused ("The requested control
+is protected."). Measured on a browser-engine window with the pop-up's real
+rectangle: 63 of 63 points passed without the pop-up, 20 of 63 with it.
+
+- **Changed.** A control picked by a point may reach under one of Jarvis's own
+  windows. The point itself must be outside every mask.
+- **Unchanged.** A point on the pop-up is refused, and the window found under
+  the pointer must still be the target. Approval cards in the HUD keep the
+  whole-rectangle rule, for points too. A control picked by ref or by focus
+  keeps it for every mask. An elevated or unreadable window of the same
+  program still refuses the whole capture. A rectangle that is both a card
+  and an own window counts as the card.
+- **Compared with the code before:** of 60 guard cases (pop-up, card, both,
+  elevated; five control shapes; point clear, point on the pop-up, no point)
+  5 changed, all from refused to allowed, all a clear point picking a control
+  that reaches under or touches the pop-up only.
+
+Review fixes (3.21.5): a window counted as Jarvis's own only because its
+program could not be read is masked as before and keeps the whole-rectangle
+rule. Two things the review pointed out stay as they are. Any program run by
+the same Python installation counts as Jarvis's own, as it did before, so a
+control of the target that reaches under such a window can also be clicked at
+a clear point; that window itself still cannot be seen or clicked. And v2's
+HUD window tools use the same guard, so a v2 click or scroll by coordinates
+beside the driving badge follows the new rule too; v2's approval of each
+action is unchanged.
+
+Tested with fakes. Not run on Windows.
