@@ -292,7 +292,7 @@ class VoiceTurns:
             first_audio_ms=turn.first_audio_ms, first_ack_s=turn.first_ack_s,
             first_say_s=turn.first_say_s, end_s=turn.end_s, tools=list(turn.tools),
             approval_asked=bool(turn.approvals), said=said, played=turn.played,
-            cut=cut, outcome=outcome,
+            cut=cut or turn.played < len(said), outcome=outcome,
         )
         if outcome == "error":
             record["error"] = turn.error

@@ -141,6 +141,7 @@ class VoiceLogCheck(unittest.TestCase):
 
     def test_prune_keeps_exactly_the_retention_window(self):
         self.root.mkdir(parents=True, mode=0o700)
+        log = self.make()  # Created first: its own start-up prune must not take the count.
         today = datetime.fromtimestamp(self.now).date()
         kept_edge = today - timedelta(days=RETENTION_DAYS)
         gone = today - timedelta(days=RETENTION_DAYS + 1)
@@ -148,7 +149,6 @@ class VoiceLogCheck(unittest.TestCase):
             (self.root / f"{day.isoformat()}.jsonl").write_text("{}\n")
         (self.root / "notes.txt").write_text("keep")
         (self.root / "2020-01-01.json").write_text("keep")
-        log = self.make()
         self.assertEqual(log.prune(), 1)
         names = sorted(p.name for p in self.root.iterdir())
         self.assertEqual(names, sorted([f"{today}.jsonl", f"{kept_edge}.jsonl", "notes.txt", "2020-01-01.json"]))

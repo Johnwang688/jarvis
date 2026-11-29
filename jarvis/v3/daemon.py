@@ -591,14 +591,20 @@ class Daemon:
                 except EngineUnavailable:
                     pass
         approving = VoiceApproving(self._chat.approvals, clock=time.monotonic)
-        log = VoiceLog(self._data_dir)
+        try:
+            log = VoiceLog(self._data_dir)
+        except Exception:
+            # The log is diagnostics only; voice runs without it.
+            LOG.warning("The voice log could not start.")
+            log = None
         try:
             turns = VoiceTurns(brain, on_event=discard, log=log)
             session = VoiceSession(turns, transcriber=pick_transcriber, voices=(fast, best), names=names,
                                    approving=approving, follow_up_s=self._voice_settings.follow_up_s,
                                    end_silence_ms=self._voice_settings.end_silence_ms, log=log)
         except Exception:
-            log.close()
+            if log is not None:
+                log.close()
             raise
         self._voice_log = log
         return brain, turns, session

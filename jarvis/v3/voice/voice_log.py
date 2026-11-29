@@ -104,6 +104,8 @@ class VoiceLog:
         self._warnings = set()
         self._warned = set()
         self._writer = Thread(target=self._run, name="voice-log", daemon=True)
+        # Prune at start too, so expired days go even when voice stays unused.
+        self.prune()
         self._writer.start()
 
     def write(self, kind: str, **fields) -> None:
@@ -222,7 +224,7 @@ class VoiceLog:
             os.close(fd)
 
     def _run(self):
-        last_day = None
+        last_day = datetime.fromtimestamp(self._clock()).date()
         while True:
             with self._changed:
                 self._changed.wait_for(lambda: self._queue or self._warnings or self._closed)
