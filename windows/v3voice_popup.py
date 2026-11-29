@@ -1,6 +1,7 @@
 """A nonactivating Windows voice pop-up, with an offline PNG preview mode."""
 
 import argparse
+from collections import deque
 import ctypes
 from ctypes import wintypes as w
 from dataclasses import replace
@@ -23,11 +24,15 @@ WM_LBUTTONDOWN = 0x0201
 WM_LBUTTONUP = 0x0202
 WM_MOVING = 0x0216
 WM_NCHITTEST = 0x0084
+WM_SETCURSOR = 0x0020
 WM_NCLBUTTONDOWN = 0x00A1
 WM_ENTERSIZEMOVE = 0x0231
 WM_EXITSIZEMOVE = 0x0232
 HTCLIENT = 1
 HTCAPTION = 2
+IDC_ARROW = 32512
+IDC_HAND = 32649
+ERROR_INVALID_HOOK_HANDLE = 1404
 SWP_NOSIZE = 0x0001
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
@@ -35,6 +40,10 @@ LLMHF_INJECTED = 0x01
 LLMHF_LOWER_IL_INJECTED = 0x02
 _INJECTED = LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED
 _FRAME_SECONDS = 1 / 30
+_COUNTDOWN_FRAME_SECONDS = 1 / 10
+_CLICK_DROP_LIMIT = 3
+_REHOOK_LIMIT = 3  # reinstalls per _REHOOK_SECONDS
+_REHOOK_SECONDS = 60
 _NOTICE_SECONDS = 5
 _ANIMATED = ("listening", "working", "speaking")
 _STATIC = ("resting", "finished", "problem")
@@ -127,8 +136,11 @@ class _Win32:
         self._draggable = False
         self._move_start = self._move_end = None
         self._drop_monitor = self._drop_foreground = None
+        self._hook_messages = None
+        self._rehook_due = self._rehooked = False
+        self._rehooks = deque()
 
-    def open(self, mouse_handler):
+    def open(self, mouse_handler, button_at, on_unmatched_mouse):
         u = self.user = ctypes.WinDLL("user32", use_last_error=True)
         g = self.gdi = ctypes.WinDLL("gdi32", use_last_error=True)
         k = self.kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -160,6 +172,10 @@ class _Win32:
         signature(u.SetWindowPos, w.BOOL, w.HWND, w.HWND,
                   integer, integer, integer, integer, w.UINT)
         signature(u.DefWindowProcW, result, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
+        signature(u.GetCursorPos, w.BOOL, ctypes.POINTER(w.POINT))
+        signature(u.LoadCursorW, w.HANDLE, w.HINSTANCE, ptr)
+        signature(u.SetCursor, w.HANDLE, w.HANDLE)
+        signature(u.GetMessageTime, w.LONG)
         signature(u.GetForegroundWindow, w.HWND)
         signature(u.GetWindowRect, w.BOOL, w.HWND, ctypes.POINTER(w.RECT))
         signature(u.MonitorFromWindow, w.HMONITOR, w.HWND, w.DWORD)
@@ -180,6 +196,9 @@ class _Win32:
                   w.DWORD, w.DWORD, w.DWORD)
         signature(u.PeekMessageW, w.BOOL, ctypes.POINTER(_Message), w.HWND, w.UINT, w.UINT, w.UINT)
         signature(u.DispatchMessageW, result, ctypes.POINTER(_Message))
+        arrow = self._check(u.LoadCursorW(None, IDC_ARROW))
+        hand = self._check(u.LoadCursorW(None, IDC_HAND))
+        hook_messages = self._hook_messages = deque(maxlen=32)
 
         @window_proc
         def window_event(hwnd, message, wparam, lparam):
@@ -188,6 +207,11 @@ class _Win32:
             if hwnd == self.hwnd:
                 if message == WM_NCHITTEST:
                     return HTCAPTION if self._draggable else HTCLIENT
+                if message == WM_SETCURSOR and (lparam & 0xFFFF) in (HTCLIENT, HTCAPTION):
+                    point = w.POINT()
+                    over_button = u.GetCursorPos(ctypes.byref(point)) and button_at(point.x, point.y)
+                    u.SetCursor(hand if over_button else arrow)
+                    return 1
                 if message == WM_NCLBUTTONDOWN and not self._draggable:
                     return 0  # A caption press may have queued before an approval painted.
                 if message == WM_ENTERSIZEMOVE and self._draggable:
@@ -202,8 +226,18 @@ class _Win32:
                     if rect is not None and rect[:2] != self._move_start[:2]:
                         self._move_end = rect
                     self._move_start = None
-            if message in (WM_LBUTTONDOWN, WM_LBUTTONUP):
-                return 0  # Clicks are handled exclusively by the low-level hook.
+                if message in (WM_LBUTTONDOWN, WM_LBUTTONUP):
+                    received = message, u.GetMessageTime() & 0xFFFFFFFF
+                    if received in hook_messages:
+                        hook_messages.remove(received)
+                    elif self.hook:
+                        # A window message cannot prove physical input. Use it only to
+                        # report a missing hook event, never as an approval fallback.
+                        on_unmatched_mouse()
+                        # Windows may have removed a hook that timed out while keeping
+                        # our handle valid-looking. Reinstall it after this pump pass.
+                        self._rehook_due = True
+                    return 0
             return u.DefWindowProcW(hwnd, message, wparam, lparam)
 
         @hook_proc
@@ -211,6 +245,7 @@ class _Win32:
             try:
                 if code == 0 and message in (WM_LBUTTONDOWN, WM_LBUTTONUP):
                     event = ctypes.cast(data, ctypes.POINTER(_MouseEvent)).contents
+                    hook_messages.append((message, event.time))
                     # Expand the message's 32-bit uptime to the same clock
                     # used by paint(), including across a DWORD wrap.
                     now = k.GetTickCount64()
@@ -225,7 +260,7 @@ class _Win32:
         self.signal = self._check(k.CreateEventW(None, False, False, None))  # auto-reset
         self.instance = self._check(k.GetModuleHandleW(None))
         self.name = f"JarvisVoicePopup-{id(self):x}"
-        klass = WindowClass(proc=self.window_proc, instance=self.instance, name=self.name)
+        klass = WindowClass(proc=self.window_proc, instance=self.instance, cursor=arrow, name=self.name)
         self.registered = self._check(u.RegisterClassW(ctypes.byref(klass)))
         self.hwnd = self._new_window(0, 0)
         self.dc = self._check(g.CreateCompatibleDC(None))
@@ -328,7 +363,9 @@ class _Win32:
         if enabled and not self.hook:
             self.hook = self._check(self.user.SetWindowsHookExW(14, self.mouse_proc, self.instance, 0))
         elif not enabled and self.hook:
-            self._check(self.user.UnhookWindowsHookEx(self.hook))
+            if not self.user.UnhookWindowsHookEx(self.hook):
+                if ctypes.get_last_error() != ERROR_INVALID_HOOK_HANDLE:
+                    self._check(False)
             self.hook = None
 
     def is_popup_at(self, x, y):
@@ -353,7 +390,32 @@ class _Win32:
             u.DispatchMessageW(ref)
             if self._move_end is not None:
                 break
+        if self._rehook_due:
+            self._rehook_due = False
+            self._reinstall_hook()
         return True
+
+    def _reinstall_hook(self):
+        if not self.hook:
+            return
+        now = monotonic()
+        while self._rehooks and now - self._rehooks[0] >= _REHOOK_SECONDS:
+            self._rehooks.popleft()
+        if len(self._rehooks) >= _REHOOK_LIMIT:
+            return
+        self._rehooks.append(now)
+        try:
+            self.watch_mouse(False)
+        except OSError:
+            self.hook = None  # Already gone. Install a fresh one below.
+        if self._hook_messages is not None:
+            self._hook_messages.clear()
+        self.watch_mouse(True)
+        self._rehooked = True
+
+    def take_rehooked(self):
+        rehooked, self._rehooked = self._rehooked, False
+        return rehooked
 
     def close(self):
         if self.hook:
@@ -378,30 +440,34 @@ class Popup:
     promptly. Off Windows, a window requires an explicit adapter.
     """
 
-    def __init__(self, on_click=None, *, anchor=None, on_anchor_change=None, win32=None, font_paths=()):
+    def __init__(self, on_click=None, *, on_drop=None, anchor=None, on_anchor_change=None,
+                 win32=None, font_paths=()):
         self._on_click = on_click
+        self._on_drop = on_drop
         self._anchor, self._on_anchor_change = anchor, on_anchor_change
         self._fonts = tuple(font_paths)
         self._state = drawing.PopupState()
         self._countdown = None
-        self._revision = 0
+        self._publication = self._revision = 0
         self._click_until = None
         self._notice = None
         self._closed = False
         self._lock = threading.RLock()
         self._thread = self._active = None
         self._shown = self._pressed = self._pending = None
+        self._drop_revision, self._drop_count = -1, 0
+        self._drop_reasons = []
         self.error = None
         if win32 is not None or os.name == "nt":
             api = win32 if win32 is not None else _Win32()
             self._thread = threading.Thread(target=self._run, args=(api,), name="Jarvis voice popup", daemon=True)
             self._thread.start()
 
-    def set(self, state, *, expires_in=None, click_expires_in=None):
+    def set(self, state, *, expires_in=None, click_expires_in=None, refresh=False):
         """Publish a state, optionally animating its approval from link seconds.
 
-        Each approval publication supersedes the previous click target, even if
-        the text is identical. Pass the duration once for a new approval.
+        A playback update may refresh the same shown approval. Other
+        publications supersede the previous click target.
         """
         with self._lock:
             if self._closed:
@@ -417,17 +483,27 @@ class Popup:
                                            line=drawing._clean(state.line), sub=drawing._clean(state.sub))
                 if state == self._state:
                     return
+            previous = self._state
+            same_card = (refresh and self._click_until is not None
+                         and drawing.valid_duration(click_expires_in)
+                         and drawing.buttons_enabled(previous) and drawing.buttons_enabled(state)
+                         and (state.id, state.digest, state.line) == (previous.id, previous.digest, previous.line))
+            old_click_until = self._click_until
             self._countdown = None
             self._click_until = None
             if state.kind in drawing.APPROVALS and drawing.valid_duration(click_expires_in):
                 self._click_until = monotonic() + click_expires_in
+                if same_card:
+                    self._click_until = min(self._click_until, old_click_until)
             if state.kind in drawing.APPROVALS and expires_in is not None:
                 if not drawing.valid_duration(expires_in):
                     state = replace(state, expires=0, buttons=state.buttons and self._click_until is not None)
                 elif drawing.buttons_enabled(state):
                     self._countdown = monotonic() + expires_in, expires_in
             self._state = state
-            self._revision += 1
+            self._publication += 1
+            if not same_card:
+                self._revision += 1
             self._wake()
 
     def notice(self, state):
@@ -456,22 +532,56 @@ class Popup:
         # Hook work only. Deliver the callback after returning to the message pump.
         if message not in (WM_LBUTTONDOWN, WM_LBUTTONUP) or self._shown is None:
             return
+        pressed, self._pressed = self._pressed, None
+        if not self._active.is_popup_at(x, y):
+            return
         target, state, painted_at = self._shown
         if event_time <= painted_at:
-            return  # Same-tick input cannot be placed reliably on either card.
-        pressed, self._pressed = self._pressed, None
-        if flags & _INJECTED or not self._clickable(target, state):
+            self._drop("stale paint")  # Same-tick input cannot be placed reliably on either card.
             return
-        _, position, scale = target
-        action = drawing.hit_test(state, x - position[0], y - position[1],
-                                  scale=scale, font_paths=self._fonts)
-        if action is None or not self._active.is_popup_at(x, y):
+        if flags & _INJECTED:
+            self._drop("injected")
+            return
+        if not self._clickable(target, state):
+            self._drop("not clickable")
+            return
+        action = self._hit_button(target, state, x, y)
+        if action is None:
+            self._drop("missed buttons")
             return
         hit = target, action
         if message == WM_LBUTTONDOWN:
             self._pressed = hit
         elif physical_click(flags, message) and pressed == hit:
             self._pending = hit
+        else:
+            self._drop("press/release mismatch")
+
+    def _hit_button(self, target, state, x, y):
+        _, position, scale = target
+        return drawing.hit_test(state, x - position[0], y - position[1],
+                                scale=scale, font_paths=self._fonts)
+
+    def _button_at(self, x, y):
+        if self._shown is not None:
+            target, state, _ = self._shown
+            return self._clickable(target, state) and self._hit_button(target, state, x, y)
+        return False
+
+    def _unmatched_mouse(self):
+        if self._shown is not None and self._clickable(*self._shown[:2]):
+            self._drop("hook event missing or late")
+
+    def _drop(self, reason):
+        # Hook and window callbacks queue fixed text. The log runs after the pump.
+        if self._on_drop is None or self._shown is None:
+            return
+        revision = self._shown[0][0]
+        if revision != self._drop_revision:
+            self._drop_revision, self._drop_count = revision, 0
+        if self._drop_count < _CLICK_DROP_LIMIT:
+            self._drop_count += 1
+            self._drop_reasons.append(reason)
 
     def _clickable(self, target, state):
         with self._lock:
@@ -483,11 +593,11 @@ class Popup:
 
     def _run(self, api):
         try:
-            api.open(self._mouse)
+            api.open(self._mouse, self._button_at, self._unmatched_mouse)
             with self._lock:
                 self._active = api
             start = monotonic()
-            deadline, last_revision, answered, last_notice = None, -1, -1, None
+            deadline, last_publication, answered, last_notice = None, -1, -1, None
             dx = dy = panel_width = panel_height = 0
             while True:
                 move = api.take_move()
@@ -503,6 +613,7 @@ class Popup:
                     if self._closed:
                         break
                     state, revision, countdown = self._state, self._revision, self._countdown
+                    publication = self._publication
                     click_until = self._click_until
                     now = monotonic()
                     if self._notice is not None and self._notice[1] <= now:
@@ -516,7 +627,7 @@ class Popup:
                         api.watch_mouse(False)
                         api.hide()
                 else:
-                    if (move is not None or revision != last_revision or notice is not last_notice
+                    if (move is not None or publication != last_publication or notice is not last_notice
                             or (deadline is not None and now >= deadline)):
                         expires_at = None
                         if countdown is not None:
@@ -563,7 +674,8 @@ class Popup:
                         api.set_draggable(not enabled)
                         if enabled:
                             api.watch_mouse(self._clickable(target, state))
-                        deadline = now + _FRAME_SECONDS if animated else None
+                        interval = _COUNTDOWN_FRAME_SECONDS if timed else _FRAME_SECONDS
+                        deadline = now + interval if animated else None
                         if timed:
                             deadline = min(deadline, expires_at)
                         if click_until is not None and now < click_until:
@@ -572,7 +684,7 @@ class Popup:
                             deadline = notice[1] if deadline is None else min(deadline, notice[1])
                     if deadline is not None:
                         timeout = max(0, deadline - monotonic())
-                last_revision = revision
+                last_publication = publication
                 last_notice = notice
                 pending, self._pending = self._pending, None
                 if pending is not None and self._shown is not None:
@@ -585,8 +697,17 @@ class Popup:
                                 answered = revision
                                 self._on_click({"id": shown_state.id, "digest": shown_state.digest,
                                                 "decision": action})
+                            else:
+                                self._drop("not clickable")
+                    else:
+                        self._drop("press/release mismatch" if target != self._shown[0] else "already answered")
+                for reason in self._drop_reasons:
+                    self._on_drop(reason)
+                self._drop_reasons.clear()
                 if not api.wait(timeout):
                     break
+                if getattr(api, "take_rehooked", lambda: False)():
+                    self._pressed = None  # A press seen before the reinstall cannot pair with a release after it.
         except (OSError, ctypes.ArgumentError) as error:
             self.error = error
         finally:

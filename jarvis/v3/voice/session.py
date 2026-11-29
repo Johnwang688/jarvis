@@ -770,7 +770,15 @@ class VoiceSession:
                 self._error("answer_hook_failed")
                 return
         elif captured_answer:
-            self._approving.ignore()
+            if capture.context.asking != self._asking or not self._turns.is_asking(self._asking):
+                reason = "card gone"
+            elif self._answer_until is None:
+                reason = "no confirmed playback"
+            elif fields["uncancelled_echo"]:
+                reason = "uncancelled echo"
+            else:
+                reason = "outside window"
+            self._approving.ignore(reason)
         if captured_answer and (not stop or mode.answer_until is not None):
             return  # A late or repeated answer belongs to this capture's card.
         stop_interrupt = stop and (active or capture.context.echo or fields["uncancelled_echo"])
@@ -1005,11 +1013,15 @@ class VoiceSession:
                 if failed:
                     self._flushed[id] = item.deadline
                 self._update_echo(at, timed_out=timed_out)
+        approval_prompt = item.approval_id == self._asking == id and self._approving is not None
         if failed:
-            self._error("speech_failed")
+            if approval_prompt:
+                self._count("errors")  # Keep the visible card in place for the click-only update.
+            else:
+                self._error("speech_failed")
         else:
             self._count("playback_timeouts" if timed_out else "played")
-        if item.approval_id == self._asking == id and self._approving is not None:
+        if approval_prompt:
             confirmed = not (failed or timed_out)
             if confirmed:
                 self._approving.prompt_finished(id, at)
@@ -1018,6 +1030,7 @@ class VoiceSession:
                 remaining = max(0, at + ANSWER_WINDOW_S - self._clock()) if confirmed else 0
                 self._event("asking", **dict(self._approval_fields, voice_waiting=False,
                             voice_allowed=self._approval_fields["voice_allowed"] and remaining > 0,
+                            voice_playback_failed=not confirmed and self._approval_fields["voice_allowed"],
                             expires_in=remaining,
                             click_expires_in=pending["expires_in"]))
         if item.notice is not None:
