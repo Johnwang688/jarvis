@@ -275,3 +275,34 @@ send gate while cancelling, which is not done.
 
 Built and tested with fakes. Live behavior is unverified. Typing and key
 presses remain out of scope.
+
+## 2026-11-28 — One bridge at a time (3.21.2)
+
+Found after the first voice try of the screen tools: clicks were refused while
+looking worked. Two copies of the Windows bridge were running, both paired.
+The listener gave the connection to whichever dialed last, the other redialed
+two seconds later and took it back, and so on. A bridge that has just
+connected knows none of the windows the other one listed, so a click aimed
+with a look from a few seconds earlier was answered "Unknown window. List
+windows first." A look alone worked, because its two requests go out back to
+back. Reproduced with two stand-in bridges against the real listener.
+
+The copies came from two things. `jarvis voice start` launches a bridge when
+none is connected, and a bridge left from before a daemon restart may not have
+redialed yet. And stopping the launcher on the WSL side does not end the
+Windows program, so no bridge the daemon launched was ever stopped.
+
+- **The bridge in use stays.** When a second paired bridge connects, the
+  listener pings the one in use (2 seconds). If it answers, the newcomer is
+  told to exit and closed. If it does not, the newcomer takes its place as
+  before. Unpaired bridges keep the earlier rule (the newer one is used).
+- **`quit`.** The paired daemon can send `quit`; the bridge then exits without
+  redialing. An unpaired bridge does not take it. The daemon sends it to a
+  newcomer it does not need, and to the bridge it launched when voice stops or
+  the daemon shuts down.
+- **Not done.** A bridge started before this change does not know `quit`: it
+  keeps redialing and is turned away each time, until it is closed on Windows
+  once. A bridge that outlives a daemon that was killed keeps the code it was
+  started with.
+
+Tested with fakes and the real listener and handshake. Not run on Windows.

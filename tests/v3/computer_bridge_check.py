@@ -1,10 +1,17 @@
-"""Exercise the scoped window-front operation with fake Win32 calls."""
+"""Exercise the scoped window-front operation and the serve loop with fake Win32 calls."""
 
 import ast
+import json
 from pathlib import Path
+import socket
+import tempfile
+import threading
+import traceback
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
+
+from windows import desktopwire
 
 from tests.v2.desktop_guard_check import FakeDesktop
 from windows.desktopguard import Guard, Refused
@@ -104,6 +111,85 @@ class ComputerBridgeCheck(unittest.TestCase):
             self.front(paired=False)
         self.force.assert_not_called()
         self.desktop.user.ShowWindow.assert_not_called()
+
+
+class BridgeQuitCheck(unittest.TestCase):
+    """The paired daemon can tell a bridge to exit; nothing else can."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="bridge-quit-")
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.server = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(self.server.close)
+        tree = ast.parse(BRIDGE.read_text(encoding="utf-8"))
+        nodes = [node for node in tree.body if getattr(node, "name", None) in ("serve_once", "main")]
+        self.ops = Mock(return_value={"fake": True})
+        self.sleep = Mock()
+        self.scope = dict(
+            socket=socket, json=json, Path=Path, traceback=traceback, print=Mock(),
+            sys=SimpleNamespace(prefix=str(self.folder / "venv"), argv=["bridge.py"]),
+            prove_windows=desktopwire.prove_windows, private_key=desktopwire.private_key,
+            wire=desktopwire.wire, STATE={}, _reset_window_ops=Mock(), _WINDOW_OPS={},
+            OPS={"ping": self.ops}, BRIDGE_VERSION="fake",
+            ctypes=SimpleNamespace(windll=SimpleNamespace(shell32=SimpleNamespace(IsUserAnAdmin=lambda: 0))),
+            comtypes=SimpleNamespace(CoInitialize=Mock()), time=SimpleNamespace(sleep=self.sleep))
+        exec(compile(ast.Module(nodes, []), str(BRIDGE), "exec"), self.scope)
+
+    def pair(self):
+        path = self.folder / "voice-link.key"
+        path.write_bytes(b"ab" * 32)
+        path.chmod(0o600)
+        return desktopwire.private_key(path)
+
+    def daemon(self, key, lines, replies):
+        """Accept one bridge, send `lines`, collect its answers until it closes."""
+        def run():
+            conn, _ = self.server.accept()
+            with conn, conn.makefile("rwb") as stream:
+                conn.settimeout(3)
+                hello = desktopwire.wire.read_json(stream)
+                if key is not None:
+                    desktopwire.prove_daemon(stream, hello, key)
+                for line in lines:
+                    desktopwire.wire.send_json(stream, line)
+                while answer := stream.readline():
+                    replies.append(json.loads(answer))
+                    if len(replies) == len(lines):
+                        break
+
+        worker = threading.Thread(target=run)
+        worker.start()
+        self.addCleanup(worker.join, 3)
+        return worker
+
+    def serve(self):
+        return self.scope["serve_once"]("127.0.0.1", self.server.getsockname()[1])
+
+    def test_a_paired_bridge_exits_when_the_daemon_says_quit(self):
+        replies = []
+        worker = self.daemon(self.pair(), [{"id": 1, "op": "ping"}, {"id": 0, "op": "quit"},
+                                           {"id": 2, "op": "ping"}], replies)
+        self.assertIs(self.serve(), True)
+        self.server.close()
+        worker.join(3)
+        # The request before quit was served; nothing after it was.
+        self.assertEqual(replies, [{"id": 1, "ok": True, "result": {"fake": True}}])
+        self.ops.assert_called_once()
+
+    def test_main_stops_redialing_after_quit(self):
+        self.daemon(self.pair(), [{"id": 0, "op": "quit"}], [])
+        self.scope["sys"].argv = ["bridge.py", "127.0.0.1", str(self.server.getsockname()[1])]
+        self.scope["main"]()
+        self.sleep.assert_not_called()
+
+    def test_an_unpaired_bridge_does_not_take_quit(self):
+        replies = []
+        self.daemon(None, [{"id": 0, "op": "quit"}], replies)
+        self.assertIs(self.serve(), False)
+        self.assertEqual(len(replies), 1)
+        self.assertFalse(replies[0]["ok"])
+        self.assertIn("unknown op 'quit'", replies[0]["error"])
 
 
 if __name__ == "__main__":

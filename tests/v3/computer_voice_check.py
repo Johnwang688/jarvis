@@ -167,7 +167,7 @@ class BridgeLaunchCheck(unittest.TestCase):
 class VoiceDriveCheck(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.desktop = SimpleNamespace(connected=False, stop=Mock(), bound_port=19204)
+        self.desktop = SimpleNamespace(connected=False, stop=Mock(), bound_port=19204, quit_bridge=Mock())
         with (patch.object(daemon, "DesktopSession", return_value=self.desktop),
               patch.object(daemon.Daemon, "_new_voice", return_value=(None, None, None))):
             self.d = daemon.Daemon(port=0, phone_host=None, data_dir=root, jobs=[], browser=Mock())
@@ -210,6 +210,7 @@ class VoiceDriveCheck(unittest.TestCase):
         self.assertTrue(self.desktop.connected)
         self.launch.assert_not_called()
         self.process.terminate.assert_not_called()
+        self.desktop.quit_bridge.assert_not_called()
 
     def test_launch_or_grant_failure_preserves_voice_success(self):
         self.launch.side_effect = desk_bridge.BridgeUnavailable("Bridge fixture unavailable.")
@@ -271,6 +272,17 @@ class VoiceDriveCheck(unittest.TestCase):
                          [call.terminate(), call.wait(timeout=1), call.kill(), call.wait(timeout=1)])
         self.assertEqual(self.d._voice_helper("stop"), (200, {"message": "No Windows voice helper is connected."}))
         self.process.terminate.assert_called_once()
+
+    def test_voice_stop_asks_the_bridge_it_started_to_exit(self):
+        # Ending the launcher on this side leaves the Windows program running (seen live: two
+        # bridges from earlier starts were still dialing hours later).
+        self.d._voice_helper("start")
+        self.desktop.quit_bridge.assert_not_called()
+        self.d._voice_helper("stop")
+        self.desktop.quit_bridge.assert_called_once_with()
+        self.process.terminate.assert_called_once()
+        self.d._voice_helper("stop")
+        self.desktop.quit_bridge.assert_called_once_with()
 
     def test_voice_stop_keeps_the_independently_started_bridge(self):
         self.assertEqual(self.d._bridge_start()[0], 200)

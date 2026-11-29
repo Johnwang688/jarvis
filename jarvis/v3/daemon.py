@@ -753,6 +753,8 @@ class Daemon:
             return True
         try:
             if process.poll() is None:
+                # Ending the launcher leaves the Windows program running, so it is asked to exit too.
+                self.desktop.quit_bridge()
                 process.terminate()
                 try:
                     process.wait(timeout=1)

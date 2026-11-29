@@ -34,6 +34,8 @@ from windows import desktopwire, voicewire
 # How long to let a running bridge redial before declaring it absent. The
 # bridge's own retry interval is 2s, so this covers one full cycle plus slack.
 CONNECT_GRACE = 6.0
+# How long the bridge in use has to answer before a newly connected one takes its place.
+LIVENESS_TIMEOUT = 2.0
 
 
 class DesktopError(RuntimeError):
@@ -137,22 +139,63 @@ class DesktopSession:
                 continue
             # Wait for a request in flight: replacing its connection would fail a
             # call whose action may already have happened. stop() still ends both.
-            with self._requests, self._lock:
-                if self._handshake is conn:
-                    self._handshake = None
-                if self._server is not server or (self._conn is not None and self._paired and not paired):
-                    stream.close()
-                    conn.close()
+            with self._requests:
+                with self._lock:
+                    in_use = (self._conn, self._stream) if paired and self._paired else None
+                # Two paired bridges would otherwise take the connection from each other every
+                # couple of seconds, and a bridge that has just connected knows none of the
+                # windows the other one listed. The one in use stays while it still answers.
+                if in_use is not None and in_use[0] is not None and self._answers(*in_use):
+                    with self._lock:
+                        if self._handshake is conn:
+                            self._handshake = None
+                    self._dismiss(conn, stream)
                     continue
-                if self._conn is not None:
-                    try:
-                        self._shutdown(self._conn)
-                        self._stream.close()
-                    except OSError:
-                        pass
-                self._conn, self._stream = conn, stream
-                self._bridge_info = hello
-                self._paired = paired
+                with self._lock:
+                    if self._handshake is conn:
+                        self._handshake = None
+                    if self._server is not server or (self._conn is not None and self._paired and not paired):
+                        stream.close()
+                        conn.close()
+                        continue
+                    if self._conn is not None:
+                        try:
+                            self._shutdown(self._conn)
+                            self._stream.close()
+                        except OSError:
+                            pass
+                    self._conn, self._stream = conn, stream
+                    self._bridge_info = hello
+                    self._paired = paired
+
+    def _answers(self, conn, stream) -> bool:
+        """Whether the bridge in use replies to a ping. Called with the request lock held."""
+        try:
+            conn.settimeout(LIVENESS_TIMEOUT)
+            with self.send_gate:
+                with self._lock:
+                    if self._conn is not conn:
+                        return False
+                    self._next_id += 1
+                    ping = self._next_id
+                stream.write((json.dumps({"id": ping, "op": "ping"}) + "\n").encode())
+                stream.flush()
+            reply = json.loads(stream.readline())
+        except (OSError, ValueError, RecursionError):
+            return False
+        return isinstance(reply, dict) and reply.get("id") == ping and reply.get("ok") is True
+
+    @classmethod
+    def _dismiss(cls, conn, stream) -> None:
+        """Close a paired bridge that is not needed, asking it to exit instead of redialing."""
+        try:
+            conn.settimeout(1.0)
+            stream.write(b'{"id": 0, "op": "quit"}\n')
+            stream.flush()
+        except (OSError, ValueError):
+            pass
+        cls._shutdown(conn)
+        cls._close_stream(stream)
 
     def stop(self) -> None:
         with self._lock:
@@ -255,6 +298,27 @@ class DesktopSession:
                 self._close_stream(stream)
                 self._conn = self._stream = self._bridge_info = None
                 self._paired = False
+
+    def quit_bridge(self) -> bool:
+        """Ask the connected paired bridge to exit. False when there was none to ask.
+
+        Ending the launcher on this side leaves the Windows program running, so this is how
+        the daemon stops a bridge it started.
+        """
+        if not self._requests.acquire(timeout=LIVENESS_TIMEOUT):
+            self.drop_bridge()  # a request is stuck on it; closing is all that can be done
+            return False
+        try:
+            with self._lock:
+                conn, stream = self._conn, self._stream
+                if conn is None or not self._paired:
+                    return False
+                self._conn = self._stream = self._bridge_info = None
+                self._paired = False
+            self._dismiss(conn, stream)
+            return True
+        finally:
+            self._requests.release()
 
     def drop_bridge(self) -> None:
         """Close the bridge connection, so a request whose bytes are stuck never arrives.
