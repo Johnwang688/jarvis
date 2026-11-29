@@ -224,7 +224,7 @@ class VoiceLog:
             os.close(fd)
 
     def _run(self):
-        last_day = datetime.fromtimestamp(self._clock()).date()
+        last_day = None
         while True:
             with self._changed:
                 self._changed.wait_for(lambda: self._queue or self._warnings or self._closed)
