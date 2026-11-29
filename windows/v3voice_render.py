@@ -29,6 +29,7 @@ SPEAKING_HINT = 'Say “stop” or press the key to interrupt'
 ASKING_HINT = 'Say “yes” or “no”, or click a button.'
 WAITING_HINT = 'Click a button, or wait for the prompt.'
 CLICK_HINT = 'Voice can’t approve this one. Click here or use your phone.'
+PLAYBACK_FAILED_HINT = 'Couldn’t play the question. Click here or use your phone.'
 FINISHED_HINT = 'Ask “what happened?” for more'
 LABELS = {
     "listening": "Listening", "working": "Working", "speaking": "Jarvis",
@@ -143,8 +144,10 @@ def state_from_event(previous, event, *, device_error=False):
         click_remaining = event.get("click_expires_in", remaining)
         voice_allowed = event.get("voice_allowed")
         waiting = event.get("voice_waiting", False)
+        playback_failed = event.get("voice_playback_failed", False)
         if (type(remaining) not in (int, float)
                 or type(click_remaining) not in (int, float) or type(waiting) is not bool
+                or type(playback_failed) is not bool
                 or ("voice_allowed" in event and type(voice_allowed) is not bool)):
             return previous
         click_only = voice_allowed is False or (voice_allowed is not True and previous.kind == "needs_click")
@@ -156,6 +159,8 @@ def state_from_event(previous, event, *, device_error=False):
             state = replace(state, click_live=state.buttons, expires=float(valid_duration(remaining)))
         if waiting and not click_only:
             state = replace(state, sub=WAITING_HINT)
+        elif click_only and playback_failed:
+            state = replace(state, sub=PLAYBACK_FAILED_HINT)
         return state
     elif kind == "error":
         return problem()

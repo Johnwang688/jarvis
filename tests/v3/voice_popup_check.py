@@ -3,6 +3,7 @@
 import ast
 from colorsys import rgb_to_hsv
 from contextlib import closing
+import ctypes
 from dataclasses import replace
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ from tempfile import TemporaryDirectory
 import threading
 from time import monotonic_ns
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PIL import Image, ImageChops
 
@@ -299,9 +300,10 @@ class FakeWin32:
         self.draggable = False
         self.rect = self.move = None
 
-    def open(self, handler):
+    def open(self, handler, button_at, on_unmatched_mouse):
         self.owner = threading.get_ident()
         self._handler = handler
+        self.button_at, self.on_unmatched_mouse = button_at, on_unmatched_mouse
 
     def handler(self, *event):
         self._handler(*event, monotonic_ns())
@@ -389,6 +391,87 @@ class FakeWin32:
 
 
 class Window(unittest.TestCase):
+    def test_native_cursor_and_missing_hook_messages(self):
+        api = popup._Win32()
+        user, gdi, kernel = Mock(), Mock(), Mock()
+        user.LoadCursorW.side_effect = (12, 13)
+        user.GetCursorPos.side_effect = lambda point: True
+        user.SetThreadDpiAwarenessContext.return_value = 1
+        user.CreateWindowExW.return_value = 2
+        user.DefWindowProcW.return_value = 77
+        user.GetMessageTime.return_value = 500
+        user.CallNextHookEx.return_value = 0
+        gdi.CreateCompatibleDC.return_value = 3
+        kernel.CreateEventW.return_value = 4
+        kernel.GetModuleHandleW.return_value = 5
+        kernel.GetTickCount64.return_value = 500
+        user.RegisterClassW.side_effect = lambda klass: self.assertEqual(klass._obj.cursor, 12) or 6
+        hit, mouse, unmatched = Mock(return_value=True), Mock(), Mock()
+        with patch.object(ctypes, "WinDLL", create=True, side_effect=(user, gdi, kernel)), patch.object(
+                ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE, create=True):
+            api.open(mouse, hit, unmatched)
+        self.addCleanup(api.close)
+        self.assertEqual([call.args for call in user.LoadCursorW.call_args_list],
+                         [(None, popup.IDC_ARROW), (None, popup.IDC_HAND)])
+        self.assertEqual(api.window_proc(api.hwnd, popup.WM_SETCURSOR, 0, popup.HTCLIENT), 1)
+        user.SetCursor.assert_called_once_with(13)
+        hit.return_value = False
+        self.assertEqual(api.window_proc(api.hwnd, popup.WM_SETCURSOR, 0, popup.HTCAPTION), 1)
+        user.SetCursor.assert_called_with(12)
+        self.assertEqual(api.window_proc(api.hwnd, popup.WM_SETCURSOR, 0, 10), 77)
+
+        user.SetWindowsHookExW.return_value = 7
+        api.watch_mouse(True)
+        event = popup._MouseEvent(time=500)
+        api.mouse_proc(0, popup.WM_LBUTTONDOWN, ctypes.addressof(event))
+        api.window_proc(api.hwnd, popup.WM_LBUTTONDOWN, 0, 0)
+        unmatched.assert_not_called()
+        api.window_proc(api.hwnd, popup.WM_LBUTTONUP, 0, 0)
+        unmatched.assert_called_once_with()
+        mouse.assert_called_once_with(0, popup.WM_LBUTTONDOWN, 0, 0, 500)
+
+        user.UnhookWindowsHookEx.return_value = False
+        with patch.object(ctypes, "get_last_error", return_value=1404, create=True), patch.object(
+                ctypes, "WinError", return_value=OSError("fixture invalid hook handle"), create=True):
+            try:
+                api.watch_mouse(False)
+            except OSError:
+                self.fail("a hook Windows already removed must not stop the pop-up")
+        self.assertIsNone(api.hook)
+
+    def test_hover_and_drop_reasons_use_shown_buttons_and_are_bounded(self):
+        fake, received, drops = FakeWin32(), [], []
+        state = replace(SAMPLES["asking"], id="fixture-id", digest="fixture-digest")
+        with patch.object(popup, "monotonic", return_value=100.0) as now:
+            with closing(popup.Popup(received.append, on_drop=drops.append, win32=fake)) as window:
+                window.set(state, click_expires_in=20)
+                position, _, _ = fake.until("paint")
+                fake.sync()
+                left, top, _, _ = dict(drawing._layout(state, 1.5, 470, ()).buttons)["approve"]
+                x, y = position[0] + left + 5, position[1] + top + 5
+                down, up = (0, popup.WM_LBUTTONDOWN, x, y), (0, popup.WM_LBUTTONUP, x, y)
+                self.assertTrue(fake.button_at(x, y))
+                self.assertFalse(fake.button_at(position[0] + 10, y))
+                fake.events.put(lambda: fake._handler(*down, fake.painted_at))
+                fake.mouse((popup.LLMHF_INJECTED, *up[1:]), up)
+                fake.events.put(fake.on_unmatched_mouse)
+                fake.sync()
+                self.assertEqual(drops, ["stale paint", "injected", "press/release mismatch"])
+                self.assertEqual(received, [])
+
+                window.set(state, click_expires_in=20)
+                fake.until("paint")
+                fake.events.put(fake.on_unmatched_mouse)
+                fake.mouse((0, popup.WM_LBUTTONDOWN, position[0] + 10, y))
+                fake.sync()
+                self.assertEqual(drops[3:], ["hook event missing or late", "missed buttons"])
+                now.return_value = 120.0
+                self.assertFalse(fake.button_at(x, y))
+                fake.mouse(down, up)
+                fake.sync()
+                self.assertEqual(drops[-1], "not clickable")
+                self.assertEqual(received, [])
+
     def test_click_flags_and_bgra_conversion(self):
         for flags in (popup.LLMHF_INJECTED, popup.LLMHF_LOWER_IL_INJECTED, 3):
             self.assertFalse(popup.physical_click(flags, popup.WM_LBUTTONUP))
@@ -482,6 +565,7 @@ class Window(unittest.TestCase):
             with closing(popup.Popup(received.append, win32=fake)) as window:
                 window.set(state, expires_in=3)
                 position, _, _ = fake.until("paint")
+                self.assertAlmostEqual(fake.until("wait"), 0.1)
                 left, top, right, bottom = dict(drawing._layout(state, 1.5, 470, ()).buttons)["deny"]
                 x, y = position[0] + (left + right) // 2, position[1] + (top + bottom) // 2
                 down, up = (0, popup.WM_LBUTTONDOWN, x, y), (0, popup.WM_LBUTTONUP, x, y)
@@ -502,6 +586,50 @@ class Window(unittest.TestCase):
                 fake.mouse(up)
                 fake.sync()
                 self.assertEqual(received, [decision])
+                self.assertFalse(fake.watch)
+
+    def test_refresh_keeps_deadline_and_requires_the_same_shown_target(self):
+        state = SAMPLES["asking"]
+        changes = {
+            "different card": replace(state, id="other-id"),
+            "different digest": replace(state, digest="other-digest"),
+            "different question": replace(state, line="A replaced question."),
+            "same question moved": state,
+        }
+        for case, changed in changes.items():
+            with self.subTest(case=case):
+                fake, received = FakeWin32(), []
+                with closing(popup.Popup(received.append, win32=fake)) as window:
+                    window.set(state, click_expires_in=10)
+                    position, _, _ = fake.until("paint")
+                    left, top, _, _ = dict(drawing._layout(state, 1.5, 470, ()).buttons)["approve"]
+                    x, y = position[0] + left + 5, position[1] + top + 5
+                    fake.mouse((0, popup.WM_LBUTTONDOWN, x, y))
+                    fake.sync()
+                    if case == "same question moved":
+                        fake.work_scale = (-1610, -50, -10, 850), 1.5
+                    window.set(changed, expires_in=5, click_expires_in=12, refresh=True)
+                    fake.until("paint")
+                    if case == "same question moved":
+                        # Returning to the original geometry cannot revive the old press.
+                        fake.work_scale = (-1600, -50, 0, 850), 1.5
+                        window.set(state, expires_in=5, click_expires_in=12, refresh=True)
+                        fake.until("paint")
+                    fake.mouse((0, popup.WM_LBUTTONUP, x, y))
+                    fake.sync()
+                    self.assertEqual(received, [])
+        fake, received = FakeWin32(), []
+        with patch.object(popup, "monotonic", return_value=100.0) as now:
+            with closing(popup.Popup(received.append, win32=fake)) as window:
+                window.set(state, click_expires_in=10)
+                fake.until("paint")
+                now.return_value = 105
+                window.set(state, expires_in=7, click_expires_in=12, refresh=True)
+                fake.until("paint")
+                now.return_value = 110
+                fake.wake()
+                fake.until("paint")
+                fake.sync()
                 self.assertFalse(fake.watch)
 
     def test_notice_leaves_the_approval_target_and_deadline_in_place(self):

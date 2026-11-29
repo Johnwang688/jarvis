@@ -227,7 +227,7 @@ def _event(value):
     if kind == "asking":
         if "click_expires_in" in value:
             _require(_approval_duration(value["click_expires_in"]))
-        for field in ("voice_allowed", "voice_waiting"):
+        for field in ("voice_allowed", "voice_waiting", "voice_playback_failed"):
             if field in value:
                 _require(type(value[field]) is bool)
     if kind == "flush":

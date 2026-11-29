@@ -147,7 +147,7 @@ class Helper:
                 "anchor": _load_anchor(position_file),
                 "on_anchor_change": lambda anchor: _save_anchor(position_file, anchor, logger),
             }
-        self._popup = make_popup(on_click=self._click, **position_options)
+        self._popup = make_popup(on_click=self._click, on_drop=self._log_click_drop, **position_options)
         self._key = make_key(self._on_key, on_error=self._device_error)
 
     def run(self):
@@ -170,7 +170,8 @@ class Helper:
         if click_expires is None:
             self._popup.set(state, expires_in=expires)
         else:
-            self._popup.set(state, expires_in=expires, click_expires_in=click_expires)
+            self._popup.set(state, expires_in=expires, click_expires_in=click_expires,
+                            refresh=approval is not None and approval is self._target)
         self._display = state
         self._set_card(approval)
 
@@ -379,6 +380,9 @@ class Helper:
             if (self._connected and decision in ("approve", "deny")
                     and self._target is not None and self._target.accepts(ident, digest)):
                 self._clicks.append({"id": ident, "digest": digest, "decision": decision})
+
+    def _log_click_drop(self, reason):
+        self._logger.info("Voice pop-up click dropped (%s).", reason)
 
     def _send_clicks(self):
         with self._click_lock:
