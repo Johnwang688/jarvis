@@ -84,10 +84,10 @@ class Render(unittest.TestCase):
         ring_box = x, y, x + diameter, y + diameter
         self.assertNotEqual(still.crop(ring_box).tobytes(), moved.crop(ring_box).tobytes())
         quiet = drawing.render(replace(state, level=0))
-        wave_box = 403, 12, 456, 58
+        wave_box = 319, 12, 372, 58
         self.assertNotEqual(still.crop(wave_box).tobytes(), quiet.crop(wave_box).tobytes())
         pill = SAMPLES["resting"]
-        self.assertEqual(drawing.size(pill), (250, 38))
+        self.assertEqual(drawing.size(pill), (328, 38))
         self.assertEqual(drawing._layout(pill, 1, 470, ()).orb[2], 22)
         self.assertEqual(drawing._layout(SAMPLES["hidden"], 1, 470, ()).orb[2], 0)
 
@@ -187,6 +187,33 @@ class Render(unittest.TestCase):
                     else:
                         self.assertAlmostEqual(bright[-1] + 1, image.width * fraction, delta=2)
 
+    def test_mute_buttons_match_their_painted_bounds_at_each_dpi(self):
+        for scale in (1, 1.5, 2):
+            for kind, state in SAMPLES.items():
+                with self.subTest(scale=scale, kind=kind):
+                    layout = drawing._layout(state, scale, 470, ())
+                    if kind in ("hidden", *drawing.APPROVALS):
+                        self.assertEqual(layout.mute_buttons, ())
+                        continue
+                    self.assertFalse(layout.buttons)
+                    self.assertEqual(tuple(name for name, _ in layout.mute_buttons), ("mic", "speaker"))
+                    unmuted = drawing.render(state, scale=scale)
+                    bare = drawing.render(state, scale=scale, controls=False)
+                    muted = drawing.render(replace(state, mic_muted=True, speaker_muted=True), scale=scale)
+                    for action, (left, top, right, bottom) in layout.mute_buttons:
+                        x, y = (left + right) // 2, (top + bottom) // 2
+                        for px, py in ((x, y), (left, y), (right - 1, y), (x, top), (x, bottom - 1)):
+                            self.assertEqual(drawing.hit_test(state, px, py, scale=scale), action)
+                        self.assertIsNone(drawing.hit_test(state, right, y, scale=scale))
+                        bounds = left, top, right, bottom
+                        self.assertNotEqual(unmuted.crop(bounds).tobytes(), bare.crop(bounds).tobytes())
+                        self.assertNotEqual(unmuted.crop(bounds).tobytes(), muted.crop(bounds).tobytes())
+
+    def test_muted_resting_hint_fits(self):
+        for scale in (1, 1.5, 2):
+            state = replace(SAMPLES["resting"], mic_muted=True)
+            self.assertEqual(drawing._layout(state, scale, 470, ()).lines, (drawing.MIC_OFF_TEXT,))
+
     def test_import_boundary_and_png_cli(self):
         tree = ast.parse((ROOT / "windows/v3voice_render.py").read_bytes())
         for node in ast.walk(tree):
@@ -207,7 +234,8 @@ class Render(unittest.TestCase):
             subprocess.run([sys.executable, str(ROOT / "windows/v3voice_popup.py"), "--render-dir", folder],
                            env={**os.environ, "HOME": home}, capture_output=True, check=True, timeout=10)
             previews = {file.stem: file for file in Path(folder).glob("*.png")}
-            self.assertEqual(previews.keys(), SAMPLES.keys() | {"listening-1", "listening-2", "listening-3"})
+            self.assertEqual(previews.keys(), SAMPLES.keys() | {
+                "listening-1", "listening-2", "listening-3", "resting-muted", "speaking-muted"})
             for name, path in previews.items():
                 with Image.open(path) as image:
                     self.assertEqual(image.mode, "RGBA")
@@ -321,16 +349,16 @@ class FakeWin32:
     def set_draggable(self, enabled):
         self.draggable = enabled
 
-    def hit_test(self):
-        return popup.HTCAPTION if self.draggable else popup.HTCLIENT
+    def hit_test(self, point=None):
+        return popup.HTCAPTION if self.draggable and (point is None or not self.button_at(*point)) else popup.HTCLIENT
 
     def take_move(self):
         move, self.move = self.move, None
         return move
 
-    def drag(self, rect, *, work_scale=None, during_move=None):
+    def drag(self, rect, *, work_scale=None, during_move=None, point=None):
         def delivered():
-            if self.hit_test() != popup.HTCAPTION or self.rect[:2] == rect[:2]:
+            if self.hit_test(point) != popup.HTCAPTION or self.rect[:2] == rect[:2]:
                 return
             if during_move is not None:
                 during_move()
@@ -419,6 +447,13 @@ class Window(unittest.TestCase):
         self.assertEqual(api.window_proc(api.hwnd, popup.WM_SETCURSOR, 0, popup.HTCAPTION), 1)
         user.SetCursor.assert_called_with(12)
         self.assertEqual(api.window_proc(api.hwnd, popup.WM_SETCURSOR, 0, 10), 77)
+        api.set_draggable(True)
+        position = (0xFFFF & -113) | ((0xFFFF & -24) << 16)
+        self.assertEqual(api.window_proc(api.hwnd, popup.WM_NCHITTEST, 0, position), popup.HTCAPTION)
+        hit.assert_called_with(-113, -24)
+        hit.return_value = True
+        self.assertEqual(api.window_proc(api.hwnd, popup.WM_NCHITTEST, 0, position), popup.HTCLIENT)
+        api.set_draggable(False)
 
         user.SetWindowsHookExW.return_value = 7
         api.watch_mouse(True)
@@ -524,9 +559,9 @@ class Window(unittest.TestCase):
         fake.work_scale = (1920, 40, 4480, 1440), 2
         state = SAMPLES["resting"]
         window.set(state)
-        dimensions = (500, 76)
+        dimensions = (656, 76)
         position, _, _ = fake.until("paint", lambda entry: entry[1] == dimensions)
-        self.assertEqual(position, (2950, 1204))
+        self.assertEqual(position, (2872, 1204))
         fake.sync()
         with patch.object(drawing, "render", wraps=drawing.render) as render:
             window.set(replace(state))
@@ -579,6 +614,42 @@ class Window(unittest.TestCase):
         fake.until("hide")
         self.assertFalse(fake.watch)
 
+    def test_mute_requires_a_current_physical_pair_and_has_its_own_callback(self):
+        fake = FakeWin32()
+        approvals, mutes = [], []
+        with closing(popup.Popup(approvals.append, on_mute=mutes.append, win32=fake)) as window:
+            state = SAMPLES["resting"]
+            window.set(state)
+            position, _, _ = fake.until("paint")
+            fake.sync()
+            self.assertTrue(fake.watch)
+            buttons = dict(drawing._layout(state, 1.5, 470, ()).mute_buttons)
+
+            def events(action):
+                left, top, right, bottom = buttons[action]
+                x, y = position[0] + (left + right) // 2, position[1] + (top + bottom) // 2
+                return (0, popup.WM_LBUTTONDOWN, x, y), (0, popup.WM_LBUTTONUP, x, y)
+
+            down, up = events("mic")
+            sound_down, sound_up = events("speaker")
+            fake.mouse((popup.LLMHF_INJECTED, *down[1:]), up)
+            fake.mouse(down, (popup.LLMHF_LOWER_IL_INJECTED, *up[1:]))
+            fake.mouse(down, sound_up)
+            fake.sync()
+            self.assertEqual(mutes, [])
+            fake.mouse(down)
+            fake.sync()
+            window.set(replace(state, speaker_muted=True))
+            fake.until("paint")
+            fake.mouse(up)
+            fake.sync()
+            self.assertEqual(mutes, [])
+            fake.mouse(down, up)
+            fake.mouse(sound_down, sound_up)
+            fake.sync()
+            self.assertEqual(mutes, ["mic", "speaker"])
+            self.assertEqual(approvals, [])
+
     def test_approval_countdown_keeps_the_target_until_expiry(self):
         fake = FakeWin32()
         received = []
@@ -609,7 +680,8 @@ class Window(unittest.TestCase):
                 fake.mouse(up)
                 fake.sync()
                 self.assertEqual(received, [decision])
-                self.assertFalse(fake.watch)
+                self.assertTrue(fake.watch)
+                self.assertFalse(fake.button_at(x, y))
 
     def test_refresh_keeps_deadline_and_requires_the_same_shown_target(self):
         state = SAMPLES["asking"]
@@ -653,7 +725,7 @@ class Window(unittest.TestCase):
                 fake.wake()
                 fake.until("paint")
                 fake.sync()
-                self.assertFalse(fake.watch)
+                self.assertTrue(fake.watch)
 
     def test_notice_leaves_the_approval_target_and_deadline_in_place(self):
         fake = FakeWin32()
@@ -694,7 +766,7 @@ class Window(unittest.TestCase):
                            expires=None, buttons=True, t=10**400), expires_in=30)
         fake.until("paint")
         self.assertIsNone(fake.until("wait"))
-        self.assertFalse(fake.watch)
+        self.assertTrue(fake.watch)
         self.assertIsNone(window.error)
 
 

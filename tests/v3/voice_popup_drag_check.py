@@ -85,6 +85,24 @@ class Drag(unittest.TestCase):
                 self.assertEqual(self.changes, [anchor])
                 self.window.close()
 
+    def test_mute_buttons_are_client_hits_and_the_pill_still_drags(self):
+        self.open()
+        state = SAMPLES["resting"]
+        (x, y), (width, height), _ = self.paint(state)
+        self.fake.sync()
+        _, scale = self.fake.work_scale
+        rect = x + 40, y - 40, x + 40 + width, y - 40 + height
+        for _, (left, top, right, bottom) in drawing._layout(state, scale, 470, ()).mute_buttons:
+            point = x + (left + right) // 2, y + (top + bottom) // 2
+            self.assertEqual(self.fake.hit_test(point), popup.HTCLIENT)
+            self.fake.drag(rect, point=point)
+        self.fake.sync()
+        self.assertEqual(self.changes, [])
+        self.assertEqual(self.fake.hit_test((x + 20, y + height // 2)), popup.HTCAPTION)
+        self.fake.drag(rect, point=(x + 20, y + height // 2))
+        self.fake.sync()
+        self.assertEqual(len(self.changes), 1)
+
     def test_enabled_buttons_reject_movement_and_still_accept_a_physical_pair(self):
         self.open()
         state = SAMPLES["asking"]

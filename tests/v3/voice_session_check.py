@@ -10,8 +10,8 @@ import numpy as np
 
 from jarvis.v3.voice.brain import VoiceSessionError
 from jarvis.v3.voice.engines import EngineChoice
-from jarvis.v3.voice.hearing import FRAME_SAMPLES
-from jarvis.v3.voice.session import ANSWER_WORDS, VoiceSession
+from jarvis.v3.voice.hearing import Capture, FRAME_SAMPLES
+from jarvis.v3.voice.session import ANSWER_WORDS, SILENT_REPLY_S, VoiceSession
 from jarvis.v3.voice.turns import VoiceTurns
 
 
@@ -591,6 +591,115 @@ class VoiceSessionCheck(unittest.TestCase):
         self.utterance("Ordinary fixture discussion", raw=tone(0.8), cancelled=SOFT)
         self.wait_kind("ignored")
         self.assertAlmostEqual(self.asr.calls.rows[-1][0], 0.04)
+
+    def test_mic_mute_rejects_unkeyed_audio_and_inflight_wake_results(self):
+        self.open()
+        capture = Capture(self.now, self.session._capture_mode(self.now, False), 0, keyed=False)
+        self.session.set_mute(True, False)
+        self.worker_fence()
+        self.session._post("hearing", "partial", capture, {"text": "Jarvis stale fixture"})
+        self.worker_fence()
+        self.assertEqual(self.of_kind("partial"), [])
+        hearing = self.session._hearing
+        with patch.object(hearing, "feed", wraps=hearing.feed) as feed:
+            self.frames(5)
+            feed.assert_not_called()
+            self.session.key(True)
+            self.asr.lines.append("check the fixture while muted")
+            self.frames(4)
+            self.session.key(False)
+            self.frames(5)
+            self.input("check the fixture while muted")
+            self.assertEqual(feed.call_count, 4)
+
+    def test_bare_name_in_muted_hold_does_not_arm_wake_after_unmuting(self):
+        self.open()
+        self.session.set_mute(True, False)
+        self.worker_fence()
+        release = self.asr.hold = Event()
+        self.addCleanup(release.set)
+        ended = Event()
+        handle = self.session._handle
+
+        def observe(action, *args):
+            handle(action, *args)
+            if action == "hearing" and args[0] == "speech_end":
+                ended.set()
+
+        with patch.object(self.session, "_handle", side_effect=observe):
+            self.session.key(True)
+            self.asr.lines.append("Jarvis")
+            self.frames(8)
+            self.session.key(False)
+            self.asr.calls.wait(bool)
+            self.session.set_mute(False, False)
+            self.worker_fence()
+            release.set()
+            self.assertTrue(ended.wait(WAIT))
+        self.assertEqual(self.session._wake_until, 0)
+        self.utterance("unkeyed fixture words")
+        self.wait_kind("ignored")
+        self.assertEqual(self.brain.inputs.rows, [])
+
+    def test_reopening_mic_clears_any_pending_wake_window(self):
+        self.open()
+        self.session.set_mute(True, False)
+        self.worker_fence()
+        self.session._wake_from, self.session._wake_until = self.now, self.now + 5
+        self.session.set_mute(False, False)
+        self.worker_fence()
+        self.assertEqual((self.session._wake_from, self.session._wake_until), (0, 0))
+
+    def test_muted_capture_partial_keeps_text_without_marking_a_wake(self):
+        self.open()
+        self.session.set_mute(True, False)
+        self.worker_fence()
+        capture = Capture(self.now, self.session._capture_mode(self.now, False), 0, keyed=True)
+        self.session._post("hearing", "partial", capture, {"text": "Jarvis check the fixture"})
+        self.assertEqual(self.wait_kind("partial")["text"], "check the fixture")
+        self.assertNotIn(capture, self.session._woken)
+
+    def test_sound_off_replies_are_text_only_and_then_return_to_resting(self):
+        self.open(follow=0)
+        self.session.set_mute(False, True)
+        self.utterance("Jarvis, check the fixture.")
+        self.input("check the fixture.")
+        self.brain.emit("reply", text="A silent reply.")
+        event = self.wait_kind("say")
+        self.assertEqual((event["text"], event.get("silent")), ("A silent reply.", True))
+        self.worker_fence()
+        self.assertEqual(self.cpu.calls.rows, [])
+        self.assertEqual(self.audio.rows, [])
+        self.assertFalse(self.turns.has_audio(event["id"]))
+        self.session.played(event["id"])
+        self.assertEqual(self.session.status()["counters"]["played"], 0)
+        self.assertEqual(self.session.status()["state"], "speaking")
+        self.advance(SILENT_REPLY_S / 2)
+        self.worker_fence()
+        self.assertEqual(self.session.status()["state"], "speaking")
+        self.advance(SILENT_REPLY_S / 2 + 0.01)
+        self.wait_state("resting", 2)
+        self.session.set_mute(False, False)
+        self.utterance("Jarvis, check a different fixture.")
+        self.input("check a different fixture.")
+        self.reply()
+        self.assertEqual(self.cpu.calls.rows, ["The fixture answer is ready."])
+
+    def test_muting_mid_reply_flushes_playback_and_keeps_the_text_visible(self):
+        self.open(follow=0)
+        ident = self.begin_reply()
+        self.last_chunks.wait(lambda ids: ident in ids)
+        self.session.set_mute(False, True)
+        flush = self.wait_kind("flush")
+        self.session.playback_stopped(flush["n"])
+        self.session.played(ident)
+        self.worker_fence()
+        self.worker_fence()  # Retirement enqueues the turn's idle event.
+        self.assertEqual(len(self.of_kind("say")), 1)
+        self.assertEqual(self.session.status()["state"], "speaking")
+        self.assertEqual(self.session.status()["counters"]["played"], 0)
+        self.advance(SILENT_REPLY_S + 0.01)
+        self.wait_state("resting", 2)
 
     def test_key_ends_without_silence_and_flushes_immediately(self):
         self.open()

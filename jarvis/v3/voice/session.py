@@ -30,6 +30,7 @@ FOLLOW_UP_S = config.V3_FOLLOW_UP_S
 FOLLOW_LEVEL_DB = config.V3_FOLLOW_LEVEL_DB
 ECHO_TAIL_S = 0.3
 PLAYED_GRACE_S = 2
+SILENT_REPLY_S = 7
 APPROVAL_POLL_S = 0.1
 BRAIN_WARM_RETRY_S = (3, 10, 30)
 MAX_PENDING_NOTICES = 3
@@ -136,6 +137,8 @@ class _CaptureMode:
     asking: str | None
     answer_until: float | None
     echo: bool
+    epoch: int
+    mic_muted: bool
 
 
 class VoiceSession:
@@ -192,6 +195,8 @@ class VoiceSession:
         self._pending_flush = None
         self._echo_until = self._echo_frames = 0
         self._asking = self._answer_after = self._answer_until = None
+        self._capture_epoch = 0
+        self._mic_muted = self._input_key_down = self._sound_off = False
         self._unsubscribe = turns.subscribe(self._turn_event)
 
         # These fields are owned by the worker.
@@ -208,6 +213,8 @@ class VoiceSession:
         self._approval_fields = None
         self._approval_poll_at = 0
         self._notice_follow = None
+        self._speaker_muted = self._approval_silent = False
+        self._silent_until = 0
 
     def attach(self, on_event, on_audio):
         """Set the sinks for the next helper before starting capture."""
@@ -363,7 +370,7 @@ class VoiceSession:
     def feed(self, raw, cancelled=None):
         """Accept one pair of 320-sample mono frames at 16 kHz."""
         with self._changed:
-            if not self._active:
+            if not self._active or (self._mic_muted and not self._input_key_down):
                 return
             now = self._clock()
             echo = self._echo_at(now)
@@ -382,20 +389,40 @@ class VoiceSession:
         asking = self._asking if self._running_generation == self._generation else None
         ready = (asking is not None and not echo and self._answer_after is not None
                  and self._answer_after <= now < self._answer_until)
-        return _CaptureMode(self._generation, asking, self._answer_until if ready else None, echo)
+        return _CaptureMode(self._generation, asking, self._answer_until if ready else None,
+                            echo, self._capture_epoch, self._mic_muted)
 
     def key(self, down: bool):
         """Capture one utterance from press through release."""
         with self._changed:
             if self._active:
+                self._input_key_down = down
                 now = self._clock()
                 self._queue(self._generation, "key", down)
                 self._hearing.key(down, context=self._capture_mode(now, self._echo_at(now)))
 
+    def set_mute(self, mic, speaker):
+        with self._changed:
+            if not self._active or (mic, speaker) == (self._mic_muted, self._sound_off):
+                return
+            mic_changed = mic != self._mic_muted
+            mic_closed = mic and mic_changed
+            self._mic_muted, self._sound_off = mic, speaker
+            if speaker:
+                self._answer_after = self._answer_until = None
+            if mic_closed:
+                # A decode already queued for the old input must not reopen wake listening.
+                self._capture_epoch += 1
+                self._hearing.reset()
+            self._queue(self._generation, "mute", mic if mic_changed else None, speaker)
+            if mic_closed and self._input_key_down:
+                now = self._clock()
+                self._hearing.key(True, context=self._capture_mode(now, self._echo_at(now)))
+
     def played(self, id):
         """Acknowledge that the link finished playing a sentence."""
         with self._changed:
-            if (not self._active or self._running_generation != self._generation
+            if (not self._active or self._sound_off or self._running_generation != self._generation
                     or not isinstance(id, str) or not self._handed_audio.get(id)):
                 return
             at = self._clock()
@@ -449,6 +476,7 @@ class VoiceSession:
 
     def _discard_input(self):
         self._active = False
+        self._mic_muted = self._input_key_down = self._sound_off = False
         self._hearing.reset()
         self._counters["announcements_dropped"] += sum(action == "notice" for _, action, _ in self._mailbox)
         self._pending_notices = 0
@@ -595,6 +623,8 @@ class VoiceSession:
                 else:
                     self._end_conversation()
             self._publish_state()
+        elif action == "mute":
+            self._handle_mute(*args)
         elif action == "hearing":
             self._handle_hearing(*args)
         elif action == "notice":
@@ -631,6 +661,7 @@ class VoiceSession:
         if self._exchange:
             self._turns.interrupt()
         self._exchange = self._key_down = False
+        self._speaker_muted = False
         self._capture = None
         self._woken.clear()
         self._end_conversation()
@@ -646,7 +677,7 @@ class VoiceSession:
         self._publish_state()
 
     def _next_timeout(self, now):
-        deadlines = [value for value in (self._wake_until, self._follow_until) if value > now]
+        deadlines = [value for value in (self._wake_until, self._follow_until, self._silent_until) if value > now]
         deadlines.extend(item.deadline for item in self._playback.values() if item.delivered)
         deadlines.extend(self._flushed.values())
         if self._approval_fields is not None:
@@ -654,6 +685,9 @@ class VoiceSession:
         return max(0, min(deadlines) - now) if deadlines else None
 
     def _expire(self, now):
+        if self._silent_until and now >= self._silent_until:
+            self._silent_until = 0
+            self._publish_state()
         if self._approval_fields is not None and now >= self._approval_poll_at:
             self._approval_poll_at = now + APPROVAL_POLL_S
             if not self._turns.is_asking(self._asking) or self._approving.pending() is None:
@@ -693,6 +727,8 @@ class VoiceSession:
                 state = "listening"
             elif self._turn_state == "thinking":
                 state = "working"
+            elif now < self._silent_until:
+                state = "speaking"
             elif self._follow_from < self._follow_until and now < self._follow_until:
                 state = "listening"
             else:
@@ -712,6 +748,9 @@ class VoiceSession:
                     and capture.power >= self._exchange_power * self._follow_ratio))
 
     def _handle_hearing(self, kind, capture, fields):
+        with self._changed:
+            if capture.context.epoch != self._capture_epoch:
+                return
         if kind == "speech_start":
             self._capture = capture
             self._publish_state()
@@ -726,8 +765,9 @@ class VoiceSession:
             text = fields["text"]
             request = _wake_request(text)
             if request is not None:
-                self._woken.add(capture)
-                self._publish_state()
+                if not capture.context.mic_muted:
+                    self._woken.add(capture)
+                    self._publish_state()
                 if request:
                     self._event("partial", text=request)
             elif self._ordinary_admission(capture, fields):
@@ -747,12 +787,15 @@ class VoiceSession:
                 self._ignored()
             return
         request = _wake_request(text)
+        bare_wake = request is not None and not _WORD.search(request)
+        if capture.context.mic_muted and bare_wake:
+            return  # Only a complete keyed request can use the name while muted.
         stop = is_stop_word(text if request is None else request)
         active = bool(self._playback) or self._turns.can_interrupt()
         captured_answer = (self._approving is not None and capture.context.asking is not None
                            and answer_decision(text) is not None)
         started_at, mode = fields["speech_onset"] or (None, capture.context)
-        if ((self._approving is not None or not stop) and started_at is not None
+        if (not self._approval_silent and (self._approving is not None or not stop) and started_at is not None
                 and mode.answer_until is not None and self._clock() <= mode.answer_until + ANSWER_DECODE_GRACE_S
                 and mode.asking == capture.context.asking == self._asking and not fields["uncancelled_echo"]
                 and self._turns.is_asking(self._asking)):
@@ -792,7 +835,7 @@ class VoiceSession:
         starts_exchange = request is not None or fields["keyed"] or from_wake
         if request is not None:
             self._exchange_power = capture.power or None
-            if not _WORD.search(request):
+            if bare_wake:
                 self._follow_from = self._follow_until = 0
                 # The window runs from the end of the name, not from when its decode finished: the
                 # owner says "Jarvis", pauses, and goes on before the decode is back. A decode that
@@ -893,8 +936,11 @@ class VoiceSession:
             with self._changed:
                 self._asking = fields["id"]
             self._publish_state()
-            self._event("asking", **fields)
-            self._queue_sentence(fields["id"], fields["sentence"], approval_id=fields["id"])
+            if self._speaker_muted:
+                self._mark_prompt_unplayed(fields)
+            else:
+                self._event("asking", **fields)
+                self._queue_sentence(fields["id"], fields["sentence"], approval_id=fields["id"])
         elif kind == "approval_end":
             self._end_approval()
         elif kind == "error":
@@ -906,6 +952,7 @@ class VoiceSession:
             self._publish_state()
 
     def _clear_approval(self):
+        self._approval_silent = False
         if self._approving is not None:
             self._approving.clear()
         with self._changed:
@@ -916,6 +963,37 @@ class VoiceSession:
         self._clear_approval()
         if any(item.approval_id is not None for item in self._playback.values()):
             self._flush()
+        self._publish_state()
+
+    def _mark_prompt_unplayed(self, fields):
+        self._approval_silent = True
+        if self._approving is not None:
+            self._approving.prompt_unplayed(fields["id"])
+            pending = self._approving.pending()
+            if pending is None:
+                return
+            fields = dict(fields, click_expires_in=pending["expires_in"])
+        else:
+            fields = dict(fields, click_expires_in=fields["expires_in"])
+        self._event("asking", **dict(fields, sound_off=True, voice_allowed=False, voice_waiting=False,
+                                    expires_in=0))
+
+    def _handle_mute(self, mic, speaker):
+        if mic is True:
+            self._capture = None
+            self._woken.clear()
+            self._end_conversation()
+        elif mic is False:
+            self._wake_from = self._wake_until = 0
+        if speaker and not self._speaker_muted:
+            self._speaker_muted = True
+            if self._approval_fields is not None:
+                self._mark_prompt_unplayed(self._approval_fields)
+            if any(item.approval_id is None and item.notice is None for item in self._playback.values()):
+                self._silent_until = self._clock() + SILENT_REPLY_S
+            for id in self._flush():
+                self._turns.spoken(id)
+        self._speaker_muted = speaker
         self._publish_state()
 
     def _announce(self, notice, overflow):
@@ -960,6 +1038,12 @@ class VoiceSession:
 
     def _queue_sentence(self, id, text, *, approval_id=None, notice=None):
         if id in self._playback:
+            return
+        if self._speaker_muted:
+            if approval_id is None and notice is None:
+                self._silent_until = self._clock() + SILENT_REPLY_S
+                self._event("say", id=id, text=text, silent=True)
+                self._turns.spoken(id)
             return
         self._playback[id] = _Playback(approval_id, notice=notice)
         self._publish_state()
@@ -1083,6 +1167,7 @@ class VoiceSession:
         self._wake_from = self._wake_until = self._follow_from = self._follow_until = 0
         self._answer_finished = None
         self._may_follow = False
+        self._silent_until = 0
 
     def _barge(self):
         self._end_conversation()

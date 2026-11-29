@@ -9,8 +9,9 @@ import struct
 
 
 UP, DOWN = b"U", b"D"
-HELLO, AUDIO, KEY, PLAYED, FLUSHED, CLICK, PING, LEVEL = range(1, 9)
+HELLO, AUDIO, KEY, PLAYED, FLUSHED, CLICK, PING, LEVEL, MUTE = range(1, 10)
 EVENT, AUDIO_OUT, PONG = range(0x81, 0x84)
+MUTE_SUPPORT = {"kind": "notice", "title": "", "text": "", "helper_action": "mute_supported"}
 FIRST, LAST = 1, 2
 MAX_LINE = MAX_CONTROL = 4096
 MAX_AUDIO = 16384
@@ -31,7 +32,7 @@ _FLUSH_NUMBER = struct.Struct(">I")
 MAC_BYTES = 8
 UINT32_MAX = 2**32 - 1
 _HEX64 = re.compile(r"[0-9a-fA-F]{64}")
-_TYPES = {UP: frozenset(range(HELLO, LEVEL + 1)), DOWN: {EVENT, AUDIO_OUT, PONG}}
+_TYPES = {UP: frozenset(range(HELLO, MUTE + 1)), DOWN: {EVENT, AUDIO_OUT, PONG}}
 _STATES = {"resting", "listening", "working", "speaking", "asking", "unavailable"}
 _EVENT_TEXT = {
     "state": ("state",), "partial": ("text",), "heard": ("text",), "say": ("text",),
@@ -222,12 +223,13 @@ def _event(value):
         _require(_id(value.get("id")))
     if kind == "say":
         _require(type(value.get("n")) is int and 0 <= value["n"] <= UINT32_MAX)
+        _require(type(value.get("silent", False)) is bool)
     if kind == "asking" and "expires_in" in value:
         _require(_approval_duration(value["expires_in"]))
     if kind == "asking":
         if "click_expires_in" in value:
             _require(_approval_duration(value["click_expires_in"]))
-        for field in ("voice_allowed", "voice_waiting", "voice_playback_failed"):
+        for field in ("voice_allowed", "voice_waiting", "voice_playback_failed", "sound_off"):
             if field in value:
                 _require(type(value[field]) is bool)
     if kind == "flush":
@@ -302,6 +304,10 @@ def encode_payload(kind, value):
     elif kind == FLUSHED:
         _require(_flush_number(value))
         payload = _FLUSH_NUMBER.pack(value)
+    elif kind == MUTE:
+        mic, speaker = value
+        _require(type(mic) is bool and type(speaker) is bool)
+        payload = bytes((mic | (speaker << 1),))
     else:
         payload = value
         _require(kind in (PING, PONG) and isinstance(payload, bytes) and len(payload) == 8)
@@ -328,6 +334,9 @@ def decode_payload(kind, payload):
     if kind == LEVEL:
         _require(len(payload) == 1)
         return payload[0]
+    if kind == MUTE:
+        _require(len(payload) == 1 and payload[0] < 4)
+        return bool(payload[0] & 1), bool(payload[0] & 2)
     if kind == FLUSHED:
         _require(len(payload) == _FLUSH_NUMBER.size)
         (number,) = _FLUSH_NUMBER.unpack(payload)
