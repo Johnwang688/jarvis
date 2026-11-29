@@ -399,23 +399,30 @@ class WindowsInput:
                     result = None
         return result
 
-    def _send(self, records):
-        for start in range(0, len(records), 128):
-            batch = records[start:start + 128]
+    def _send(self, records, *, before_batch=None, after_batch=None, batch_size=128):
+        for start in range(0, len(records), batch_size):
+            batch = records[start:start + batch_size]
             events = (self.INPUT * len(batch))()
             for event, (vk, scan, flags) in zip(events, batch):
                 event.type = 1  # INPUT_KEYBOARD
                 event.ki = self.KEYBDINPUT(vk, scan, flags, 0, 0)
+            if before_batch is not None:
+                before_batch()
             if self.user32.SendInput(len(events), events, self.ctypes.sizeof(self.INPUT)) != len(events):
                 raise OSError("Windows could not type into this window.")
+            if after_batch is not None:
+                after_batch()
 
-    def text(self, text):
+    def text(self, text, *, before_batch=None, after_batch=None, batch_size=128):
         raw = text.encode("utf-16-le", errors="surrogatepass")
         records = []
         for i in range(0, len(raw), 2):
             unit = int.from_bytes(raw[i:i + 2], "little")
             records.extend(((0, unit, 0x0004), (0, unit, 0x0004 | 0x0002)))
-        self._send(records)
+        if before_batch is None and after_batch is None and batch_size == 128:
+            self._send(records)
+        else:
+            self._send(records, before_batch=before_batch, after_batch=after_batch, batch_size=batch_size)
 
     def key(self, key):
         modifiers, vk = {"enter": ([], 0x0D), "shift+enter": ([0x10], 0x0D),

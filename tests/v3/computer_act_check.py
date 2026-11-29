@@ -42,6 +42,10 @@ class FakeDesktop:
             return {"scrolled": fields["amount"]}
         if op == "window_front":
             return {"front": True}
+        if op == "window_type_focus":
+            return {"typed": True}
+        if op == "window_key":
+            return {"sent": fields["keys"]}
         raise AssertionError(f"unexpected bridge op {op}")
 
 
@@ -232,6 +236,18 @@ class ComputerActCheck(unittest.TestCase):
         self.desktop.calls.clear()
         self.refused(lambda: self.drive.click(self.code, 5, 5))
         self.assertEqual(self.desktop.calls, [])
+
+    def test_a_failed_type_or_key_needs_a_new_look_before_retrying(self):
+        for op, call in (("window_type_focus", lambda: self.drive.type(self.code, "fake text")),
+                         ("window_key", lambda: self.drive.key(self.code, ["enter"]))):
+            with self.subTest(op=op):
+                self.looked()
+                self.desktop.fail[op] = "Windows could not send all the text. Look again."
+                self.refused(call)
+                del self.desktop.fail[op]
+                self.desktop.calls.clear()
+                self.refused(call)  # the old picture no longer aims anything
+                self.assertEqual(self.desktop.calls, [])
 
     # -- scroll --------------------------------------------------------------
 

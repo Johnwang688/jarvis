@@ -64,10 +64,12 @@ _SCREEN_SUMMARIES = {
     "screen_look": "Looked at the screen.",
     "screen_click": "Clicked on the screen.",
     "screen_scroll": "Scrolled the screen.",
+    "screen_type": "Typed on the screen.",
+    "screen_key": "Pressed keys on the screen.",
     "screen_windows": "Listed the windows.",
     "screen_front": "Switched windows.",
 }
-_SCREEN_ACTIONS = {"screen_click", "screen_scroll", "screen_front"}
+_SCREEN_ACTIONS = {"screen_click", "screen_scroll", "screen_type", "screen_key", "screen_front"}
 DELEGATE_REMINDER = "If you cannot finish this yourself, hand it off with delegate and tell the owner you did."
 # Chat has no file reader. An existing non-directory makes v1's context
 # policy truncate old results without creating shared spill files.
@@ -858,6 +860,37 @@ def screen_scroll(
     return _screen_call("scroll", partial(_screen_mouse, op="scroll", x=x, y=y, amount=amount), amount=amount)
 
 
+def _screen_keyboard(turn, code, wanted, *, op, **fields):
+    picture = turn.latest_picture()
+    if picture is None or turn.picture_is_new():
+        reason = ("Look at the screen first." if picture is None else
+                  "The picture changed in this step. Check it before sending keyboard input.")
+        turn.computer.record_failure(op, reason, stage="voice", code=code)
+        raise ComputerError(reason)
+    if op == "type":
+        turn.computer.type(code, shot=picture.shot, wanted=wanted, **fields)
+        action = "Typed text and pressed Enter." if fields["enter"] else "Typed text."
+    else:
+        turn.computer.key(code, shot=picture.shot, wanted=wanted, **fields)
+        action = "Pressed the key combination."
+    return _screen_picture(turn, code, wanted, action=action)
+
+
+def screen_type(
+    text: Annotated[str, "Plain text to insert at the caret, up to 2000 characters."],
+    enter: Annotated[bool, "Press Enter after typing. Leave false unless the owner asked for it."] = False,
+) -> tools.ToolResult:
+    """Click the intended field first, then type into it. Returns a new picture."""
+    return _screen_call("type", partial(_screen_keyboard, op="type", text=text, enter=enter))
+
+
+def screen_key(
+    keys: Annotated[list[str], "One key and any modifiers to press together, such as ['ctrl', 'a']."],
+) -> tools.ToolResult:
+    """Press one key combination in the focused control. Returns a new picture."""
+    return _screen_call("key", partial(_screen_keyboard, op="key", keys=keys))
+
+
 def screen_windows() -> str:
     """List the open windows on the desk PC, numbered."""
     def run(turn, code, wanted):
@@ -1264,7 +1297,7 @@ _WRAPPERS = {fn.__name__: fn for fn in (
 )}
 _WORK_WRAPPERS = {fn.__name__: fn for fn in (work_projects, work_threads, work_show, message_list, message_read)}
 _SCREEN_WRAPPERS = {fn.__name__: fn for fn in (
-    screen_look, screen_click, screen_scroll, screen_windows, screen_front,
+    screen_look, screen_click, screen_scroll, screen_type, screen_key, screen_windows, screen_front,
 )}
 _GATED_WRAPPERS = {fn.__name__: fn for fn in (
     vault_add, vault_patch, vault_archive, calendar_create, calendar_update, calendar_delete,

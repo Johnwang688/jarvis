@@ -15,6 +15,7 @@ import threading
 
 from jarvis import config, untrusted
 from jarvis.desktop import DesktopError
+from windows.desktopguard import FOCUS_TEXT_ERROR, KEY_NAMES, valid_focus_text
 from ._paths import open_directory
 
 
@@ -323,6 +324,54 @@ class ComputerDrive:
     def scroll(self, code, x, y, amount, *, shot=None, wanted=None) -> dict:
         return self._mouse(code, "scroll", x, y, amount, shot=shot, wanted=wanted)
 
+    def type(self, code, text, *, enter=False, wanted=None, shot=None) -> dict:
+        return self._keyboard(code, "type", {"text": text, "enter": enter}, shot=shot, wanted=wanted)
+
+    def key(self, code, keys, *, wanted=None, shot=None) -> dict:
+        return self._keyboard(code, "key", {"keys": keys}, shot=shot, wanted=wanted)
+
+    def _keyboard(self, code, op, fields, *, shot, wanted) -> dict:
+        with self._record_failure(op) as audit:
+            slot = "screenshot" if shot is None else "private"
+            with self._lock:
+                grant = self._grant_for_code(code)
+                latest = getattr(grant, slot)
+            audit["code"] = grant.code
+            if shot is not None and (latest is None or shot != latest.id):
+                raise ComputerError(_REPLACED)
+            if latest is None:
+                raise ComputerError("Take a screenshot before sending keyboard input.")
+            window = latest.window
+            audit["shot"] = latest.id
+            self._require_log()
+
+            def still():
+                return self._latest(grant, slot, latest)
+
+            if op == "type":
+                text = fields["text"]
+                if not valid_focus_text(text):
+                    raise ComputerError(f"Refused: {FOCUS_TEXT_ERROR}")
+                if type(fields["enter"]) is not bool:
+                    raise ComputerError("Refused: Use a boolean Enter flag.")
+                record = {"length": len(text), "enter": fields["enter"]}
+            else:
+                keys = fields["keys"]
+                if (not isinstance(keys, list) or not 1 <= len(keys) <= 12
+                        or any(not isinstance(key, str) or not key.isascii()
+                               or key.strip().lower() not in KEY_NAMES for key in keys)):
+                    raise ComputerError("Refused: Supply one supported key name and any modifiers as a list.")
+                record = {"keys": [key.strip().lower() for key in keys]}
+                audit.update(window=window, stage="probe")
+                probe = self._request(grant, "window_probe", window=window.id, focus=True,
+                                      still=still, wanted=wanted)
+                name, role = (probe.get("name"), probe.get("role")) if isinstance(probe, dict) else (None, None)
+                if not isinstance(name, str) or not isinstance(role, str) or not role:
+                    raise ComputerError("The desktop bridge returned an invalid control.")
+                fields = {**record, "expect": {"name": name, "role": role}}
+        self._act(grant, op, window, record, fields, still=still, wanted=wanted, audit=audit)
+        return record
+
     def _mouse(self, code, op: str, x, y, amount=None, *, shot, wanted) -> dict:
         with self._record_failure(op, x=x, y=y, amount=amount) as audit:
             slot = "screenshot" if shot is None else "private"
@@ -397,15 +446,18 @@ class ComputerDrive:
             before_start["stage"] = "log"
             if "control" in record:
                 record["control"] = {key: _log_text(value, *private) for key, value in record["control"].items()}
+            # Window titles and diagnostics can contain text from a previous typing call.
+            label = ({} if op == "type" else
+                     {"app": _log_text(window.app, *private), "title": _log_text(window.title, *private)})
             try:
                 self._log({"id": id_, "state": "start", "at": datetime.now(timezone.utc).isoformat(),
-                           "op": op, "app": _log_text(window.app, *private),
-                           "title": _log_text(window.title, *private), **record})
+                           "op": op, **label, **record})
             except OSError:
                 raise ComputerError("Could not write the desktop action log.") from None
         state, detail = "failed", ""
         try:
-            self._request(grant, f"window_{op}", input_op=True, still=still, wanted=wanted,
+            bridge_op = "window_type_focus" if op == "type" else f"window_{op}"
+            self._request(grant, bridge_op, input_op=True, still=still, wanted=wanted,
                           window=window.id, **fields)
             if op == "front":
                 with self._lock:
@@ -414,6 +466,13 @@ class ComputerDrive:
         except ComputerError as exc:
             detail = str(exc)
             state = _log_state(detail)
+            if op == "type":
+                detail = "The desktop typing operation did not complete."
+            if op in ("type", "key"):
+                # Some input may have landed. Retrying from the old picture could type it twice.
+                with self._lock:
+                    if self._grant is grant:
+                        grant.screenshot = grant.private = None
             raise
         else:
             state = "done"

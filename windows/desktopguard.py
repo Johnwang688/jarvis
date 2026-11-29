@@ -5,6 +5,7 @@ from __future__ import annotations
 import ntpath
 import re
 import secrets
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Iterable, Protocol
@@ -32,6 +33,14 @@ KEY_NAMES = _MODIFIERS | frozenset({
     "insert", "delete", "del",
     *"abcdefghijklmnopqrstuvwxyz0123456789", *(f"f{i}" for i in range(1, 25)),
 })
+
+
+FOCUS_TEXT_ERROR = "Use 1 to 2000 characters of plain text without control characters or line breaks."
+
+
+def valid_focus_text(text) -> bool:
+    return (isinstance(text, str) and 0 < len(text) <= 2000
+            and all(unicodedata.category(char) not in {"Cc", "Cf", "Cs", "Zl", "Zp"} for char in text))
 
 
 class Desktop(Protocol):

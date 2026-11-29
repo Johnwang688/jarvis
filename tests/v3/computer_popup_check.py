@@ -204,12 +204,12 @@ class PopupGuardCheck(unittest.TestCase):
             self.assertEqual(str(refused.exception), "Windows could not be inspected safely.")
 
 
-def load_window_ops(**scope):
+def load_window_ops(*, extra=(), **scope):
     wanted = {
         "WindowsDesktop", "_window_grant", "_window_context", "_same_window", "_window_selector",
         "_window_point", "_owned_window_control", "_window_control", "_window_input_control",
         "_window_mouse", "op_window_probe", "op_window_click", "op_window_scroll",
-    }
+    } | set(extra)
     tree = ast.parse(BRIDGE.read_text(encoding="utf-8"))
     nodes = [node for node in tree.body if getattr(node, "name", None) in wanted]
     exec(compile(ast.Module(nodes, []), str(BRIDGE), "exec"), scope)
