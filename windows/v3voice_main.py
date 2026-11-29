@@ -27,6 +27,15 @@ BIND_ADDRESS = "127.0.0.1"
 _POSITION_FILE = "popup-position.json"
 _POSITION_VERSION = 1
 _MAX_ANCHOR_DISTANCE = 32768
+_HOOK_STOPPED = "Talk key stopped after a hook error."
+_DEVICE_CHANGED = "Audio device changed."
+# Windows can switch the default device several times while a Bluetooth device
+# connects, and a new endpoint may refuse to open for a moment. Reopen after a
+# pause, retry device errors shortly after a change, and give up after a burst.
+_DEVICE_SETTLE_S = 1.0
+_DEVICE_GRACE_S = 10.0
+_DEVICE_REOPENS = 5
+_DEVICE_REOPEN_WINDOW_S = 60.0
 
 
 @contextmanager
@@ -202,17 +211,32 @@ class Helper:
 
     def _capture_loop(self, stop):
         capture_active = True
+        reopens = deque()
         while not stop.is_set():
+            reasons = []
             while True:
                 try:
-                    reason = self._notices.get_nowait()
+                    reasons.append(self._notices.get_nowait())
                 except Empty:
                     break
-                with self._lock:
-                    if self._connected:
-                        event = {"kind": "error", "reason": reason}
-                        self._publish(self._render.state_from_event(self._display, event, device_error=True))
-                if reason != "Talk key stopped after a hook error." and capture_active:
+            device = [reason for reason in reasons if reason != _HOOK_STOPPED]
+            for reason in reasons:
+                if reason == _HOOK_STOPPED:
+                    self._show_problem(reason)
+            # A device change also recovers capture that an earlier plain error stopped:
+            # unplugging a device can fail its stream before the change is seen.
+            if device and (capture_active or _DEVICE_CHANGED in device):
+                now = time.monotonic()
+                while reopens and now - reopens[0] > _DEVICE_REOPEN_WINDOW_S:
+                    reopens.popleft()
+                retry = (_DEVICE_CHANGED in device
+                         or (reopens and now - reopens[-1] <= _DEVICE_GRACE_S))
+                if retry and len(reopens) < _DEVICE_REOPENS:
+                    self._reopen_devices(stop)
+                    reopens.append(time.monotonic())
+                    capture_active = True
+                elif capture_active:
+                    self._show_problem(_DEVICE_CHANGED if _DEVICE_CHANGED in device else device[0])
                     self._capture.stop()
                     capture_active = False
             self._send_clicks()
@@ -231,6 +255,41 @@ class Helper:
                 with self._lock:
                     if self._connected and self._display.kind == "listening":
                         self._publish(replace(self._display, level=level / 255))
+
+    def _show_problem(self, reason):
+        with self._lock:
+            if self._connected:
+                event = {"kind": "error", "reason": reason}
+                self._publish(self._render.state_from_event(self._display, event, device_error=True))
+
+    def _reopen_devices(self, stop):
+        """Close both streams and open them again on the current default devices."""
+        # Closing joins the audio threads, whose callbacks take self._lock.
+        self._capture.stop()
+        self._playback.close()
+        if stop.wait(_DEVICE_SETTLE_S):
+            return
+        # Notices from the closed streams describe the old devices.
+        stale = []
+        while True:
+            try:
+                stale.append(self._notices.get_nowait())
+            except Empty:
+                break
+        with self._lock:
+            if not self._connected:
+                return
+            for reason in stale:
+                if reason == _HOOK_STOPPED:
+                    self._notices.put(reason)
+            # Sentence IDs and interruptions stay: speech that arrives after the reopen
+            # still reports as played, and interrupted speech stays silent until the
+            # daemon's flush. Dropped speech times out in the daemon.
+            if self._display.kind == "problem":
+                self._publish(self._render.PopupState())
+            self._playback.start()
+            self._capture.start()
+        self._logger.info("Voice audio reopened on the current default devices.")
 
     def _device_error(self, reason):
         # All producers supply fixed local messages. The log uses a fixed

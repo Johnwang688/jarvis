@@ -1,0 +1,186 @@
+"""The Windows voice helper follows a changed default audio device (fake devices only)."""
+
+from contextlib import contextmanager
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+from jarvis.v3.voice import wire
+from voice_helper_check import DEVICE_WORDS, FakeDevices, FakePopup, until
+from windows import v3voice_audio as audio, v3voice_main as main
+
+SPEECH = np.full(audio.DEVICE_STEP, 16384, dtype="<i2").tobytes()
+
+
+class OneShotDevices(FakeDevices):
+    """Each fault set by the test raises once from the microphone, as a device switch does."""
+
+    def __init__(self):
+        super().__init__()
+        self.lock = threading.Lock()
+        self.pending = None
+
+    @contextmanager
+    def recorder(self, reference):
+        with super().recorder(reference) as stream:
+            read = stream.read
+
+            def read_once():
+                with self.lock:
+                    fault, self.pending = (self.pending, None) if not reference else (None, self.pending)
+                if fault is not None:
+                    raise fault
+                return read()
+
+            yield SimpleNamespace(read=read_once)
+
+
+class FollowDevice(unittest.TestCase):
+    def setUp(self):
+        patcher = patch.object(main, "_DEVICE_SETTLE_S", 0.05)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.devices = OneShotDevices()
+        self.transport = Mock()
+        self.helper = main.Helper("127.0.0.1", 1, None, logger=Mock(), devices=self.devices,
+                                  make_canceller=lambda: None,
+                                  make_client=Mock(return_value=self.transport),
+                                  make_key=Mock(), make_popup=FakePopup)
+        self.helper._connect()
+        self.addCleanup(self.helper._disconnect)
+        until(lambda: self.devices.opened == [1, 1] and self.transport.send_audio.called)
+
+    def problems(self):
+        return [state for state, _ in self.helper._popup.states if state.kind == "problem"]
+
+    def change(self, fault=None):
+        opened = self.devices.opened[0]
+        with self.devices.lock:
+            self.devices.pending = audio.DeviceChanged() if fault is None else fault
+        return opened
+
+    def test_device_change_reopens_both_streams_without_a_problem(self):
+        player = self.helper._playback._thread
+        opened = self.change()
+        until(lambda: self.devices.opened == [opened + 1, opened + 1])
+        self.transport.send_audio.reset_mock()
+        until(lambda: self.transport.send_audio.called)
+        self.assertIsNone(self.helper._capture.reason)
+        self.assertIsNot(self.helper._playback._thread, player)
+        until(lambda: self.helper._playback.opened)
+        self.assertEqual(self.problems(), [])
+
+    def test_a_burst_of_changes_gives_up_with_the_device_problem(self):
+        for _ in range(main._DEVICE_REOPENS):
+            opened = self.change()
+            until(lambda: self.devices.opened[0] == opened + 1 and self.helper._capture.reason is None)
+            self.transport.send_audio.reset_mock()
+            until(lambda: self.transport.send_audio.called)
+        opened = self.change()
+        until(lambda: len(self.problems()) == 1)
+        self.assertEqual(self.problems()[0].line, "Audio device changed.")
+        time.sleep(main._DEVICE_SETTLE_S * 4)
+        self.assertEqual(self.devices.opened[0], opened)
+
+    def test_a_device_error_soon_after_a_change_is_retried(self):
+        opened = self.change()
+        until(lambda: self.devices.opened[0] == opened + 1 and self.helper._capture.reason is None)
+        opened = self.change(OSError(DEVICE_WORDS))
+        until(lambda: self.devices.opened[0] == opened + 1 and self.helper._capture.reason is None)
+        self.assertEqual(self.problems(), [])
+
+    def test_a_device_error_without_a_change_still_stops_capture(self):
+        opened = self.change(OSError(DEVICE_WORDS))
+        until(lambda: len(self.problems()) == 1)
+        self.assertEqual(self.problems()[0].line, "Audio capture stopped after a device error.")
+        self.assertNotIn(DEVICE_WORDS, repr(self.helper._popup.states))
+        time.sleep(main._DEVICE_SETTLE_S * 4)
+        self.assertEqual(self.devices.opened[0], opened)
+
+    def test_disconnect_during_the_pause_opens_nothing(self):
+        with patch.object(main, "_DEVICE_SETTLE_S", 5):
+            opened = self.change()
+            until(lambda: self.helper._capture.reason is not None)
+            started = time.monotonic()
+            self.helper._disconnect()
+            self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(self.devices.opened[0], opened)
+        self.assertEqual(self.devices.closed, self.devices.opened)
+
+    def test_a_change_after_a_plain_error_still_recovers(self):
+        opened = self.change(OSError(DEVICE_WORDS))
+        until(lambda: len(self.problems()) == 1)
+        # Playback notices the new default after capture already failed.
+        self.helper._device_error("Audio device changed.")
+        until(lambda: self.devices.opened[0] == opened + 1 and self.helper._capture.reason is None)
+        self.transport.send_audio.reset_mock()
+        until(lambda: self.transport.send_audio.called)
+        self.assertEqual(self.helper._popup.states[-1][0].kind, "hidden")
+
+    def test_speech_announced_during_the_pause_still_reports_played(self):
+        self.helper._interrupted.add(6)
+        with patch.object(main, "_DEVICE_SETTLE_S", 0.3):
+            opened = self.change()
+            until(lambda: self.helper._capture.reason is not None)
+            self.helper._event({"kind": "say", "n": 5, "id": "spoken", "text": "Example sentence."})
+            until(lambda: self.devices.opened[0] == opened + 1 and self.helper._playback.opened)
+        self.assertIn(6, self.helper._interrupted)
+        self.helper._audio(6, wire.FIRST | wire.LAST, audio.DEVICE_RATE, SPEECH)
+        self.helper._audio(5, wire.FIRST | wire.LAST, audio.DEVICE_RATE, SPEECH)
+        until(lambda: any(call.args == (wire.PLAYED, {"id": "spoken"})
+                          for call in self.transport.send.call_args_list))
+        self.assertEqual(sum(bool(np.any(chunk)) for chunk in self.devices.writes), 1)
+
+
+class FlushWhileClosing(unittest.TestCase):
+    def blocked_playback(self):
+        devices, release, writing = FakeDevices(), threading.Event(), threading.Event()
+
+        def block(samples):
+            if np.any(samples):
+                writing.set()
+                release.wait(3)
+
+        devices.before_write = block
+        playback = audio.Playback(devices, played=lambda _: None)
+        playback.start()
+        self.addCleanup(playback.close)
+        self.addCleanup(release.set)
+        playback.put(0, wire.FIRST | wire.LAST, audio.DEVICE_RATE, SPEECH)
+        self.assertTrue(writing.wait(2))
+        return playback, release
+
+    def test_a_flush_queued_before_close_is_acknowledged_once_the_stream_closes(self):
+        playback, release = self.blocked_playback()
+        acknowledged = []
+        playback.flush(on_silent=lambda: acknowledged.append("flush"))
+        closing = threading.Thread(target=playback.close)
+        closing.start()
+        time.sleep(0.05)
+        self.assertEqual(acknowledged, [])
+        release.set()
+        closing.join(3)
+        self.assertEqual(acknowledged, ["flush"])
+
+    def test_a_flush_during_close_waits_for_the_stream_to_close(self):
+        playback, release = self.blocked_playback()
+        acknowledged = []
+        closing = threading.Thread(target=playback.close)
+        closing.start()
+        until(lambda: playback._closed)
+        playback.flush(on_silent=lambda: acknowledged.append("flush"))
+        time.sleep(0.05)
+        self.assertEqual(acknowledged, [])
+        release.set()
+        closing.join(3)
+        self.assertEqual(acknowledged, ["flush"])
+        playback.flush(on_silent=lambda: acknowledged.append("after"))
+        self.assertEqual(acknowledged, ["flush", "after"])
+
+
+if __name__ == "__main__":
+    unittest.main()
