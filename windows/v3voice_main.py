@@ -223,7 +223,9 @@ class Helper:
             for reason in reasons:
                 if reason == _HOOK_STOPPED:
                     self._show_problem(reason)
-            if device and capture_active:
+            # A device change also recovers capture that an earlier plain error stopped:
+            # unplugging a device can fail its stream before the change is seen.
+            if device and (capture_active or _DEVICE_CHANGED in device):
                 now = time.monotonic()
                 while reopens and now - reopens[0] > _DEVICE_REOPEN_WINDOW_S:
                     reopens.popleft()
@@ -232,7 +234,8 @@ class Helper:
                 if retry and len(reopens) < _DEVICE_REOPENS:
                     self._reopen_devices(stop)
                     reopens.append(time.monotonic())
-                else:
+                    capture_active = True
+                elif capture_active:
                     self._show_problem(_DEVICE_CHANGED if _DEVICE_CHANGED in device else device[0])
                     self._capture.stop()
                     capture_active = False
@@ -279,9 +282,11 @@ class Helper:
             for reason in stale:
                 if reason == _HOOK_STOPPED:
                     self._notices.put(reason)
-            # Speech dropped with the old stream will never report as played.
-            self._sentences.clear()
-            self._interrupted.clear()
+            # Sentence IDs and interruptions stay: speech that arrives after the reopen
+            # still reports as played, and interrupted speech stays silent until the
+            # daemon's flush. Dropped speech times out in the daemon.
+            if self._display.kind == "problem":
+                self._publish(self._render.PopupState())
             self._playback.start()
             self._capture.start()
         self._logger.info("Voice audio reopened on the current default devices.")

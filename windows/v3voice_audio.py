@@ -474,6 +474,7 @@ class Playback:
         self._flush = False
         self._flush_callbacks = []
         self._active = self._closed = False
+        self._running = False
         self._earcon = None
         self._thread = None
         self.opened = False
@@ -483,6 +484,7 @@ class Playback:
             if self._thread is not None:
                 return
             self.opened = self._closed = False
+            self._running = True
             self._thread = threading.Thread(target=self._run, daemon=True)
             self._thread.start()
 
@@ -520,8 +522,10 @@ class Playback:
         with self._lock:
             self._generation += 1
             self._clear()
-            if not self._closed and self._thread is not None:
-                self._flush = True
+            if self._running:
+                # A closing writer acknowledges once its stream has closed.
+                if not self._closed:
+                    self._flush = True
                 if callback is not None:
                     self._flush_callbacks.append(callback)
                 return
@@ -540,7 +544,6 @@ class Playback:
             self._closed = True
             self._clear()
             self._flush = False
-            self._flush_callbacks.clear()
             thread = self._thread
         if thread is not None:
             thread.join()
@@ -569,12 +572,18 @@ class Playback:
                 self._closed = True
                 self._clear()
                 self._flush = False
-                self._flush_callbacks.clear()
                 self._active = False
             if self._on_error is not None:
                 reason = ("Audio device changed." if isinstance(error, DeviceChanged)
                           else "Audio playback stopped after a device error.")
                 self._on_error(reason)
+        finally:
+            # The stream is closed, so pending flushes are silent now.
+            with self._lock:
+                self._running = False
+                callbacks, self._flush_callbacks = self._flush_callbacks, []
+            for callback in callbacks:
+                callback()
 
     def _write(self, player):
         import numpy as np
