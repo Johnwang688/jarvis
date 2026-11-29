@@ -141,11 +141,13 @@ class DesktopLifecycleCheck(unittest.TestCase):
         # had never listed it.
         session, address = self.session(managed=True)
         done = Event()
+        paired = {"one": Event(), "two": Event()}
 
         def redialing_bridge(name):
             while not done.is_set():
                 try:
                     with bridge(address, self.key) as (peer, stream):
+                        paired[name].set()
                         peer.settimeout(None)
                         listed = set()  # a bridge that has just connected knows no windows
                         while line := stream.readline():
@@ -166,6 +168,9 @@ class DesktopLifecycleCheck(unittest.TestCase):
             workers = [pool.submit(redialing_bridge, name) for name in ("one", "two")]
             try:
                 self.assertTrue(session.wait_for_bridge(2))
+                # Both bridges have dialed and paired before anything is asked.
+                for name, event in paired.items():
+                    self.assertTrue(event.wait(3), name)
                 for _ in range(3):
                     window = session.request("windows", timeout=2, require_pair=True)["window"]
                     done.wait(0.3)  # several redials of the other bridge
@@ -179,7 +184,7 @@ class DesktopLifecycleCheck(unittest.TestCase):
 
     def test_quit_bridge_tells_the_connected_bridge_to_exit(self):
         session, address = self.session(managed=True)
-        self.assertFalse(session.quit_bridge())
+        self.assertTrue(session.quit_bridge())  # none connected: nothing was left untold
         with bridge(address, self.key) as (_, stream):
             self.assertTrue(session.wait_for_bridge(2))
             self.assertTrue(session.quit_bridge())
