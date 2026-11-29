@@ -78,7 +78,7 @@ class ApprovalAnswers(BrokerFixture):
                     card, waiter = self.ask()
                     self.assertTrue(self.arm(card))
                     prefix = ("", "Jarvis, ", "HEY — Jarvis: ")[index % 3]
-                    text = prefix + " / ".join(phrase.upper().split()).replace("'", "’") + "?!"
+                    text = prefix + " / ".join(phrase.upper().split()).replace("'", "’") + ("!." if state == "approved" else "?!")
                     self.assertTrue(self.approving.heard(text))
                     self.assertEqual(waiter.result(3), state == "approved")
                     row = self.rows()[-1]
@@ -97,9 +97,23 @@ class ApprovalAnswers(BrokerFixture):
         for text in ("yes but change the title", "yesterday", "no problem with that plan", "",
                      "Jarvis", "okay yes", "approve that", "yes no", "not okay", "don't go for it",
                      "sure, wait", "okay but", "sounds good, stop", "yes, cancel", "yes, hold on",
-                     "okay, I guess", "yes Jarvis but no"):
+                     "okay, I guess", "yes Jarvis but no", "Sure?", "Okay?", "Sounds good?",
+                     "yes?", "yeah, yeah?", "go ahead\uff1f"):
             self.assertFalse(self.approving.heard(text), text)
         self.assertEqual([row["state"] for row in self.rows()], ["pending"])
+
+    def test_ignored_reason_logs_once_per_card_but_counts_every_time(self):
+        card, _ = self.ask()
+        self.approving.ask(card)
+        with self.assertLogs(approving.LOG, level="INFO") as log:
+            for _ in range(5):
+                self.assertFalse(self.approving.heard("yes"))
+            second, _ = self.ask(turn="second")
+            self.approving.ask(second)
+            self.assertFalse(self.approving.heard("yes"))
+        self.assertEqual([row.getMessage() for row in log.records],
+                         ["Voice answer ignored (no confirmed playback)."] * 2)
+        self.assertEqual(self.approving.status()["ignored_answers"], 6)
 
     def test_ignored_reasons_have_no_card_or_transcript_text(self):
         with self.assertLogs(approving.LOG, level="INFO") as log:

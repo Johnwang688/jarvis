@@ -38,7 +38,8 @@ def answer_decision(text):
     phrase = " ".join(words)
     # Whole phrases only. Extra words (including any negation or hedge) cannot approve.
     if phrase in YES:
-        return "approve"
+        # "Sure?" or "Okay?" is a question back, not a yes. A questioning "no?" still denies.
+        return None if "?" in text or "\uff1f" in text else "approve"
     if phrase in _DENY:
         return "deny"
     return None
@@ -67,6 +68,7 @@ class VoiceApproving:
         self._clock = clock
         self._card = None
         self._needs_click = False
+        self._logged = set()
         self._counters = Counter(voice_approvals=0, voice_denials=0, popup_answers=0, ignored_answers=0)
 
     def status(self):
@@ -77,6 +79,7 @@ class VoiceApproving:
 
         tool = item["tool"]
         self._card = _Card(item["id"], item["digest"], tool, _POLICY_KINDS.get(tool))
+        self._logged = set()
         self._needs_click = False
         return self._card.voice_allowed
 
@@ -98,7 +101,9 @@ class VoiceApproving:
 
     def ignore(self, reason=None):
         self._counters["ignored_answers"] += 1
-        if reason is not None:
+        # One line per reason per card. Every rejection is still counted.
+        if reason is not None and reason not in self._logged:
+            self._logged.add(reason)
             LOG.warning("Voice answer ignored (%s).", reason)
 
     def take_needs_click(self):

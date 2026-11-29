@@ -42,6 +42,8 @@ _INJECTED = LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED
 _FRAME_SECONDS = 1 / 30
 _COUNTDOWN_FRAME_SECONDS = 1 / 10
 _CLICK_DROP_LIMIT = 3
+_REHOOK_LIMIT = 3  # reinstalls per _REHOOK_SECONDS
+_REHOOK_SECONDS = 60
 _NOTICE_SECONDS = 5
 _ANIMATED = ("listening", "working", "speaking")
 _STATIC = ("resting", "finished", "problem")
@@ -134,6 +136,9 @@ class _Win32:
         self._draggable = False
         self._move_start = self._move_end = None
         self._drop_monitor = self._drop_foreground = None
+        self._hook_messages = None
+        self._rehook_due = self._rehooked = False
+        self._rehooks = deque()
 
     def open(self, mouse_handler, button_at, on_unmatched_mouse):
         u = self.user = ctypes.WinDLL("user32", use_last_error=True)
@@ -193,7 +198,7 @@ class _Win32:
         signature(u.DispatchMessageW, result, ctypes.POINTER(_Message))
         arrow = self._check(u.LoadCursorW(None, IDC_ARROW))
         hand = self._check(u.LoadCursorW(None, IDC_HAND))
-        hook_messages = deque(maxlen=32)
+        hook_messages = self._hook_messages = deque(maxlen=32)
 
         @window_proc
         def window_event(hwnd, message, wparam, lparam):
@@ -229,6 +234,9 @@ class _Win32:
                         # A window message cannot prove physical input. Use it only to
                         # report a missing hook event, never as an approval fallback.
                         on_unmatched_mouse()
+                        # Windows may have removed a hook that timed out while keeping
+                        # our handle valid-looking. Reinstall it after this pump pass.
+                        self._rehook_due = True
                     return 0
             return u.DefWindowProcW(hwnd, message, wparam, lparam)
 
@@ -382,7 +390,32 @@ class _Win32:
             u.DispatchMessageW(ref)
             if self._move_end is not None:
                 break
+        if self._rehook_due:
+            self._rehook_due = False
+            self._reinstall_hook()
         return True
+
+    def _reinstall_hook(self):
+        if not self.hook:
+            return
+        now = monotonic()
+        while self._rehooks and now - self._rehooks[0] >= _REHOOK_SECONDS:
+            self._rehooks.popleft()
+        if len(self._rehooks) >= _REHOOK_LIMIT:
+            return
+        self._rehooks.append(now)
+        try:
+            self.watch_mouse(False)
+        except OSError:
+            self.hook = None  # Already gone. Install a fresh one below.
+        if self._hook_messages is not None:
+            self._hook_messages.clear()
+        self.watch_mouse(True)
+        self._rehooked = True
+
+    def take_rehooked(self):
+        rehooked, self._rehooked = self._rehooked, False
+        return rehooked
 
     def close(self):
         if self.hook:
@@ -673,6 +706,8 @@ class Popup:
                 self._drop_reasons.clear()
                 if not api.wait(timeout):
                     break
+                if getattr(api, "take_rehooked", lambda: False)():
+                    self._pressed = None  # A press seen before the reinstall cannot pair with a release after it.
         except (OSError, ctypes.ArgumentError) as error:
             self.error = error
         finally:

@@ -430,6 +430,29 @@ class Window(unittest.TestCase):
         unmatched.assert_called_once_with()
         mouse.assert_called_once_with(0, popup.WM_LBUTTONDOWN, 0, 0, 500)
 
+        # An unmatched button message means the hook may be gone: the next pump pass
+        # reinstalls it, a bounded number of times, and window messages never click.
+        user.PeekMessageW.return_value = False
+        user.MsgWaitForMultipleObjectsEx.return_value = 0
+        user.SetWindowsHookExW.reset_mock()
+        user.UnhookWindowsHookEx.return_value = True
+        user.SetWindowsHookExW.return_value = 8
+        self.assertTrue(api.wait(0))
+        user.UnhookWindowsHookEx.assert_called_with(7)
+        self.assertEqual(api.hook, 8)
+        self.assertTrue(api.take_rehooked())
+        self.assertFalse(api.take_rehooked())
+        mouse.assert_called_once()
+        for _ in range(popup._REHOOK_LIMIT + 2):
+            api.window_proc(api.hwnd, popup.WM_LBUTTONUP, 0, 0)
+            api.wait(0)
+        self.assertEqual(user.SetWindowsHookExW.call_count, popup._REHOOK_LIMIT)
+        mouse.assert_called_once()
+        self.assertTrue(api.wait(0))
+        self.assertEqual(user.SetWindowsHookExW.call_count, popup._REHOOK_LIMIT)
+        user.SetWindowsHookExW.return_value = 7
+        api.hook = 7
+
         user.UnhookWindowsHookEx.return_value = False
         with patch.object(ctypes, "get_last_error", return_value=1404, create=True), patch.object(
                 ctypes, "WinError", return_value=OSError("fixture invalid hook handle"), create=True):
