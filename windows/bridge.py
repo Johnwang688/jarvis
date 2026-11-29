@@ -1597,7 +1597,8 @@ OPS = {
 # Connection loop
 # ---------------------------------------------------------------------------
 
-def serve_once(host: str, port: int) -> None:
+def serve_once(host: str, port: int) -> bool:
+    """Serve one connection. True when the daemon asked this bridge to exit."""
     conn = socket.create_connection((host, port), timeout=10)
     print(f"[bridge] connected to {host}:{port}", flush=True)
     stream = conn.makefile("rwb")
@@ -1615,12 +1616,16 @@ def serve_once(host: str, port: int) -> None:
         line = stream.readline()
         if not line:
             print("[bridge] server closed the connection", flush=True)
-            return
+            return False
         try:
             req = json.loads(line)
         except json.JSONDecodeError:
             continue
         op = req.get("op")
+        if op == "quit" and paired:
+            # Only the paired daemon can say this: it has stopped driving, or it already has a bridge.
+            print("[bridge] the daemon asked this bridge to exit", flush=True)
+            return True
         if isinstance(op, str) and op in _WINDOW_OPS:
             try:
                 result = _scoped_window_op(op, req, paired)
@@ -1663,7 +1668,8 @@ def main() -> None:
           f"dialing {host}:{port} (Ctrl-C to stop)", flush=True)
     while True:
         try:
-            serve_once(host, port)
+            if serve_once(host, port):
+                return
         except (OSError, wire.LinkError, wire.KeyFileError) as exc:
             print(f"[bridge] waiting for Jarvis ({type(exc).__name__})", flush=True)
         except KeyboardInterrupt:

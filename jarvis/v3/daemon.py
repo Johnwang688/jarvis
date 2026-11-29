@@ -751,8 +751,11 @@ class Daemon:
         process = self._bridge_process
         if process is None:
             return True
+        told = True
         try:
             if process.poll() is None:
+                # Ending the launcher leaves the Windows program running, so it is asked to exit too.
+                told = self.desktop.quit_bridge()
                 process.terminate()
                 try:
                     process.wait(timeout=1)
@@ -764,7 +767,10 @@ class Daemon:
             return False
         self._bridge_process = None
         self._bridge_started_with_voice = False
-        return True
+        if not told:
+            # It was busy and only disconnected: the Windows program is still running.
+            LOG.warning("The Windows desktop bridge was busy and could not be told to exit.")
+        return told
 
     def start(self) -> None:
         with self._lock:

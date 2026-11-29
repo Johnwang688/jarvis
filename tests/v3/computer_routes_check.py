@@ -27,6 +27,12 @@ DRIVER_FIELDS = {
 
 
 class FakeBridge(FakeDesktop):
+    quits = 0
+
+    def quit_bridge(self):
+        self.quits += 1
+        return True
+
     def request(self, op, timeout=90.0, *, require_pair=False, current=None, **fields):
         if op in ("windows", "window_screenshot"):
             return super().request(op, timeout, require_pair=require_pair, current=current, **fields)
@@ -150,7 +156,10 @@ class ComputerRoutesCheck(unittest.TestCase):
                              (200, {"enabled": True, "driving": False, "bridge": True}))
             launch.assert_called_once_with(19204)
             voice.assert_not_called()
+        self.assertEqual(self.bridge.quits, 0)
         self.daemon.stop()
+        # The Windows program is asked to exit; ending the launcher alone leaves it running.
+        self.assertEqual(self.bridge.quits, 1)
         process.terminate.assert_called_once()
 
     def test_bridge_start_refuses_invalid_requests_and_a_disabled_daemon(self):
