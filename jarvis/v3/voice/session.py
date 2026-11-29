@@ -124,6 +124,13 @@ class _Playback:
     deadline: float | None = None
     delivered: bool = False
     notice: Notice | None = None
+    turn_id: str | None = None
+
+    @property
+    def kind(self):
+        if self.approval_id is not None:
+            return "approval"
+        return "notice" if self.notice is not None else "reply"
 
 
 @dataclass(frozen=True)
@@ -150,8 +157,9 @@ class VoiceSession:
 
     def __init__(self, turns, *, transcriber, voices, names, on_event=None, on_audio=None,
                  clock=time.monotonic, on_answer=None, approving=None, detector=None,
-                 follow_up_s=None, follow_level_db=None, quiet=None, end_silence_ms=None):
+                 follow_up_s=None, follow_level_db=None, quiet=None, end_silence_ms=None, log=None):
         self._turns = turns
+        self._log = log
         self._transcriber = _LocalTranscriber(transcriber)
         self._fast, self._best = voices
         self._names = names
@@ -619,7 +627,7 @@ class VoiceSession:
             self._key_down = args[0]
             if self._key_down:
                 if self._playback or (self._asking is None and self._turns.can_interrupt()):
-                    self._barge()
+                    self._barge("key")
                 else:
                     self._end_conversation()
             self._publish_state()
@@ -657,7 +665,7 @@ class VoiceSession:
         if not self._link:
             return
         self._link = False
-        self._flush()
+        self._flush("disconnect")
         if self._exchange:
             self._turns.interrupt()
         self._exchange = self._key_down = False
@@ -787,6 +795,7 @@ class VoiceSession:
                 self._ignored()
             return
         request = _wake_request(text)
+        cutoff = {"words": text, "echo": capture.context.echo, "uncancelled_echo": fields["uncancelled_echo"]}
         bare_wake = request is not None and not _WORD.search(request)
         if capture.context.mic_muted and bare_wake:
             return  # Only a complete keyed request can use the name while muted.
@@ -807,7 +816,7 @@ class VoiceSession:
                             self._queue_sentence(uuid4().hex, "That one needs a click.",
                                                  approval_id=self._asking)
                         elif self._approving.pending() is None:
-                            self._end_approval()
+                            self._end_approval(**cutoff)
                     return
             except Exception:
                 self._error("answer_hook_failed")
@@ -830,7 +839,7 @@ class VoiceSession:
             self._ignored()
             return
         if active and (request is not None or stop):
-            self._barge()
+            self._barge("stop_word" if stop else "wake_request", **cutoff)
         from_wake = self._wake_from <= capture.started_at < self._wake_until
         starts_exchange = request is not None or fields["keyed"] or from_wake
         if request is not None:
@@ -875,7 +884,7 @@ class VoiceSession:
         try:
             self._turns.heard(text, speech_ended_at=fields["speech_ended_at"],
                               silence_ms=fields["silence_ms"], decode_ms=fields["decode_ms"],
-                              prefix=notice_prefix)
+                              prefix=notice_prefix, end_reason=fields["end_reason"], audio_ms=fields["audio_ms"])
         except Exception:
             self._turn_state = "idle"
             self._turn_error()
@@ -908,16 +917,16 @@ class VoiceSession:
             self._publish_state()
         elif kind == "say":
             if self._turns.has_audio(fields["id"]):
-                self._queue_sentence(fields["id"], fields["text"])
+                self._queue_sentence(fields["id"], fields["text"], turn_id=fields.get("turn"))
         elif kind == "ack":
             self._event("earcon", name="ack")
         elif kind == "speech_stop":
-            self._flush()
+            self._flush(fields.get("cause", "other"))
         elif kind == "asking":
             if not self._turns.is_asking(fields["id"]):
                 return
-            for id in self._flush():
-                self._turns.spoken(id)
+            for id in self._flush("approval"):
+                self._turns.spoken(id, played=False)
             self._clear_approval()
             if self._approving is not None:
                 fields["voice_allowed"] = self._approving.ask(fields)
@@ -959,10 +968,10 @@ class VoiceSession:
             self._approval_fields = None
             self._asking = self._answer_after = self._answer_until = None
 
-    def _end_approval(self):
+    def _end_approval(self, **cutoff):
         self._clear_approval()
         if any(item.approval_id is not None for item in self._playback.values()):
-            self._flush()
+            self._flush("approval_end", **cutoff)
         self._publish_state()
 
     def _mark_prompt_unplayed(self, fields):
@@ -991,8 +1000,8 @@ class VoiceSession:
                 self._mark_prompt_unplayed(self._approval_fields)
             if any(item.approval_id is None and item.notice is None for item in self._playback.values()):
                 self._silent_until = self._clock() + SILENT_REPLY_S
-            for id in self._flush():
-                self._turns.spoken(id)
+            for id in self._flush("speaker_mute"):
+                self._turns.spoken(id, played=False)
         self._speaker_muted = speaker
         self._publish_state()
 
@@ -1036,16 +1045,16 @@ class VoiceSession:
         return (f'[Jarvis just told the owner: task "{notice.title}" {phrase}. '
                 f'Thread id: {notice.thread_id}.]')
 
-    def _queue_sentence(self, id, text, *, approval_id=None, notice=None):
+    def _queue_sentence(self, id, text, *, approval_id=None, notice=None, turn_id=None):
         if id in self._playback:
             return
         if self._speaker_muted:
             if approval_id is None and notice is None:
                 self._silent_until = self._clock() + SILENT_REPLY_S
                 self._event("say", id=id, text=text, silent=True)
-                self._turns.spoken(id)
+                self._turns.spoken(id, played=False)
             return
-        self._playback[id] = _Playback(approval_id, notice=notice)
+        self._playback[id] = _Playback(approval_id, notice=notice, turn_id=turn_id)
         self._publish_state()
         self._event("say", id=id, text=text)
         self._speaking.say(id, text)
@@ -1097,6 +1106,8 @@ class VoiceSession:
                 if failed:
                     self._flushed[id] = item.deadline
                 self._update_echo(at, timed_out=timed_out)
+        if failed or timed_out:
+            self._record_cutoff("speech_failed" if failed else "playback_timeout", (item,))
         approval_prompt = item.approval_id == self._asking == id and self._approving is not None
         if failed:
             if approval_prompt:
@@ -1123,7 +1134,10 @@ class VoiceSession:
         elif item.approval_id is None:
             if not self._playback:
                 self._answer_finished = None if failed else (id, at)
-            self._turns.spoken(id)
+            if failed or timed_out:
+                self._turns.spoken(id, played=False)
+            else:
+                self._turns.spoken(id)
             self._open_follow_up()
         self._publish_state()
 
@@ -1147,9 +1161,22 @@ class VoiceSession:
             # Keep that much input cancelled when microphone frames resume.
             self._echo_frames = round(ECHO_TAIL_S * 1000 / FRAME_MS)
 
-    def _flush(self, *, force=False):
+    def _record_cutoff(self, cause, items, **fields):
+        if self._log is None or not items:
+            return
+        turn_ids = {item.turn_id for item in items if item.turn_id is not None}
+        if len(turn_ids) == 1:
+            fields["turn_id"], = turn_ids
+        try:
+            self._log.write("cutoff", cause=cause, sentences=len(items),
+                            what=[item.kind for item in items], **fields)
+        except Exception:
+            pass  # Diagnostics must not interfere with playback.
+
+    def _flush(self, cause, *, force=False, **cutoff):
         ids = tuple(self._playback)
         if ids or force:
+            items = tuple(self._playback.values())
             # Audio already handed to the link may still play until it confirms the flush.
             with self._changed:
                 self._flushed.update((id, self._playback[id].deadline) for id in self._handed_audio)
@@ -1161,6 +1188,7 @@ class VoiceSession:
             self._answer_finished = None
             self._publish_state()
             self._event("flush", n=self._flush_number)
+            self._record_cutoff(cause, items, **cutoff)
         return ids
 
     def _end_conversation(self):
@@ -1169,10 +1197,10 @@ class VoiceSession:
         self._may_follow = False
         self._silent_until = 0
 
-    def _barge(self):
+    def _barge(self, cause, **cutoff):
         self._end_conversation()
         self._clear_approval()
-        self._flush(force=True)
+        self._flush(cause, force=True, **cutoff)
         self._turns.interrupt()
 
     def _ignored(self):

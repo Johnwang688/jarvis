@@ -177,6 +177,7 @@ class _Utterance:
     echo_start: int | None = None
     speech_ended_at: float = 0
     silence_waited_ms: int = 0
+    end_reason: str | None = None
     key_power: list = field(default_factory=list)
     names: tuple | None = None
     previous_speech: bool = True
@@ -330,10 +331,10 @@ class Hearing:
                 utterance.speech_ended_at = pair.at
                 utterance.head_result = None
             utterance.previous_speech = speech
-            if (utterance.silence_ms >= utterance.end_silence_ms
-                    or len(utterance.frames) * FRAME_MS >= MAX_UTTERANCE_MS):
+            silence_reached = utterance.silence_ms >= utterance.end_silence_ms
+            if silence_reached or len(utterance.frames) * FRAME_MS >= MAX_UTTERANCE_MS:
                 self._before.extend(utterance.frames[utterance.voice_end:])
-                self._end(utterance)
+                self._end(utterance, "silence" if silence_reached else "max_length")
                 return
 
             self._schedule()
@@ -362,7 +363,7 @@ class Hearing:
                 utterance = self._active
                 utterance.speech_ended_at = self._clock()
                 if utterance.frames:
-                    self._end(utterance)
+                    self._end(utterance, "key")
                 else:
                     self._active = None
                     self._emit("speech_end", **self._details(utterance))
@@ -378,9 +379,10 @@ class Hearing:
         self._active = _Utterance([], 0, 0, self._end_silence_ms, capture)
         self._emit("speech_start", **self._details(self._active))
 
-    def _end(self, utterance):
+    def _end(self, utterance, reason):
         utterance.ended_at = self._clock()
         utterance.silence_waited_ms = utterance.silence_ms
+        utterance.end_reason = reason
         self._active = None
         del utterance.frames[utterance.decode_end:]
         if len(self._ended) == MAX_PENDING_FINALS:
@@ -507,7 +509,9 @@ class Hearing:
         utterance = self._ended.popleft()
         audio_ms = len(utterance.frames) * FRAME_MS
         utterance.head_result = None
-        fields = {"dropped": True} if dropped else {}
+        fields = {"end_reason": utterance.end_reason}
+        if dropped:
+            fields["dropped"] = True
         details = self._details(utterance)
         if details:
             fields.update(details, silence_ms=utterance.silence_waited_ms,
