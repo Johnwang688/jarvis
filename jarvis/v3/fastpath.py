@@ -743,24 +743,37 @@ def _screen_reason(exc, code):
     return reason.replace(code, "[redacted]") if code else reason
 
 
-def _screen_call(run):
+def _screen_call(op, run, *, amount=None, n=None):
     turn = _TURN.get()
     if turn is None:
         return tools.ToolResult("Error: No chat turn is bound.")
+
+    def refuse(text):
+        if turn.computer is not None:
+            turn.computer.record_failure(op, text.removeprefix("Error: "), stage="voice", amount=amount, n=n)
+        return tools.ToolResult(text)
+
     code = None
     try:
         if turn.phone_input():
-            return tools.ToolResult(f"Refused: {pc.PHONE_REFUSAL}")
+            return refuse(f"Refused: {pc.PHONE_REFUSAL}")
         if not _screen_ready(turn):
-            return tools.ToolResult(_SCREEN_OFF)
+            return refuse(_SCREEN_OFF)
         if turn.stop():
-            return tools.ToolResult(f"Error: {_SCREEN_STOP}")
-        code = turn.computer.thread_code()
+            return refuse(f"Error: {_SCREEN_STOP}")
+        try:
+            code = turn.computer.thread_code()
+        except ComputerError as exc:
+            turn.computer.record_failure(op, str(exc), stage="voice", amount=amount, n=n)
+            raise
         return run(turn, code, lambda: not turn.stop())
     except ComputerError as exc:
         reason = _screen_reason(exc, code)
         return tools.ToolResult(reason if reason.startswith("Refused:") else f"Error: {reason}")
-    except Exception:
+    except Exception as exc:
+        # The model is told nothing about the cause; the log keeps the kind of error, not its text.
+        turn.computer.record_failure(op, f"{_TOOL_FAILED} ({type(exc).__name__})", stage="voice",
+                                     amount=amount, n=n)
         return tools.ToolResult(f"Error: {_TOOL_FAILED}")
 
 
@@ -778,8 +791,14 @@ def _screen_picture(turn, code, wanted, *, action=None):
         if action is not None:
             turn.screen_sleep(0.4)
             if turn.stop():
+                turn.computer.record_failure("screenshot", _SCREEN_STOP, stage="voice")
                 raise ComputerError(_SCREEN_STOP)
-        picture = screen.picture(turn.computer.screenshot(code, wanted=wanted, private=True))
+        shot = turn.computer.screenshot(code, wanted=wanted, private=True)
+        try:
+            picture = screen.picture(shot)
+        except ComputerError as exc:
+            turn.computer.record_failure("screenshot", str(exc), stage="voice", code=code)
+            raise
     except Exception as exc:
         if action is None:
             raise
@@ -795,16 +814,20 @@ def _screen_picture(turn, code, wanted, *, action=None):
 
 def screen_look() -> tools.ToolResult:
     """Look at the window in front on the desk PC. Returns a picture of it."""
-    return _screen_call(_screen_picture)
+    return _screen_call("screenshot", _screen_picture)
 
 
 def _screen_mouse(turn, code, wanted, *, op, x, y, amount=None):
-    picture = turn.latest_picture()
-    if picture is None:
-        raise ComputerError("Look at the screen first.")
-    if turn.picture_is_new():
-        raise ComputerError("The picture changed in this step. Choose the point from the new picture.")
-    wx, wy = screen.window_point(picture, x, y)
+    try:
+        picture = turn.latest_picture()
+        if picture is None:
+            raise ComputerError("Look at the screen first.")
+        if turn.picture_is_new():
+            raise ComputerError("The picture changed in this step. Choose the point from the new picture.")
+        wx, wy = screen.window_point(picture, x, y)
+    except ComputerError as exc:
+        turn.computer.record_failure(op, str(exc), stage="voice", code=code, amount=amount)
+        raise
     if op == "click":
         result = turn.computer.click(code, wx, wy, shot=picture.shot, wanted=wanted)
         action = "Clicked"
@@ -823,7 +846,7 @@ def screen_click(
     y: Annotated[int, "Pixels from the top edge of the latest picture."],
 ) -> tools.ToolResult:
     """Left-click a point in the latest picture. Returns a new picture."""
-    return _screen_call(partial(_screen_mouse, op="click", x=x, y=y))
+    return _screen_call("click", partial(_screen_mouse, op="click", x=x, y=y))
 
 
 def screen_scroll(
@@ -832,7 +855,7 @@ def screen_scroll(
     amount: Annotated[int, "Wheel notches, 1 to 100. Negative scrolls down, positive up."],
 ) -> tools.ToolResult:
     """Turn the mouse wheel at a point in the latest picture. Returns a new picture."""
-    return _screen_call(partial(_screen_mouse, op="scroll", x=x, y=y, amount=amount))
+    return _screen_call("scroll", partial(_screen_mouse, op="scroll", x=x, y=y, amount=amount), amount=amount)
 
 
 def screen_windows() -> str:
@@ -848,7 +871,7 @@ def screen_windows() -> str:
             lines.append(label)
         return tools.ToolResult("\n".join(lines))
 
-    return _screen_call(run).text
+    return _screen_call("windows", run).text
 
 
 def screen_front(
@@ -860,7 +883,7 @@ def screen_front(
         window = _screen_window(result["app"], result["title"], code)
         return _screen_picture(turn, code, wanted, action=f"Brought {window} to the front.")
 
-    return _screen_call(run)
+    return _screen_call("front", run, n=n)
 
 
 @_work_tool

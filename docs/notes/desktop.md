@@ -148,6 +148,11 @@ Clicking, scrolling and switching windows (same day, the next change):
   `refused` (the bridge said no, nothing happened) or `failed` (it may or may
   not have happened). If the start line cannot be written, nothing is sent. The
   driving code, pictures and window ids are never written.
+  If a click, scroll or window switch fails before its start line, one line
+  records where it stopped and why. Failed looks and window listings use the
+  same format. Voice checks can write this line before calling the drive.
+  Successful looks and listings are quiet. A failed log write leaves the
+  original refusal or error intact.
 - **Stop.** After `jarvis computer stop` returns, no further input is written to
   the bridge: the bridge session holds a send gate from a request's last
   permission check until its bytes are written, and stop takes that gate. If a
