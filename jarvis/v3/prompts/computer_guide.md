@@ -10,6 +10,9 @@ Commands
                                      pixels from its top-left corner.
   jarvis computer scroll X Y AMOUNT  Turn the wheel at X Y. A negative AMOUNT scrolls down,
                                      a positive one up, 1 to 100 notches.
+  jarvis computer type TEXT          Insert up to 2000 plain-text characters at the caret.
+                                     Add --enter to press Enter after typing.
+  jarvis computer key KEY [KEY ...]  Press one key combination, for example ctrl a.
   jarvis computer windows            List the open windows, numbered.
   jarvis computer front N            Bring window N of the latest list to the front.
   jarvis computer status             Say whether driving is on and the bridge is connected.
@@ -17,6 +20,10 @@ Commands
 How to work
 - Look, then act, then look again. Take a screenshot, decide, do one step, and take a new
   screenshot to see what happened. X and Y always refer to the latest screenshot.
+- Click the intended field and check the new screenshot before typing. Type only in the
+  window the owner's task is about. Take another screenshot after typing or pressing a key.
+- In chat or mail, press Enter or Send only if the owner asked you to send exactly that
+  content. This applies to both --enter and key combinations.
 - The commands act on the window in front. To work in another window, list the windows,
   bring the one you need to the front, and take a new screenshot.
 - A menu, drop-down or right-click menu that the window opens is part of it, as far as
@@ -41,5 +48,6 @@ Limits you will meet
 - Some windows cannot be captured or clicked: password managers, Windows security prompts,
   administrator windows and Jarvis's own window. Do not look for another way into them.
 - Terminal windows can be seen but not clicked. Run commands with your own shell tool.
+- Windows-key combinations, Alt+Tab, Ctrl+Esc and Shift+Delete are refused.
 - The owner can stop driving at any moment. When a command says the grant ended, stop and
   tell the owner.

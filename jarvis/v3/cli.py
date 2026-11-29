@@ -441,6 +441,8 @@ _COMPUTER_COMMANDS = {
     "screenshot": ("capture the front window", ()),
     "click": ("left-click at a point in the latest screenshot", ("x", "y")),
     "scroll": ("scroll at a point in the latest screenshot", ("x", "y", "amount")),
+    "type": ("insert text at the caret", ("text", "enter")),
+    "key": ("press one key combination", ("keys",)),
     "windows": ("list open windows by number", ()),
     "front": ("bring a listed window to the front", ("n",)),
 }
@@ -538,6 +540,17 @@ def _computer_window_label(data) -> str | None:
 
 
 def _computer_result_lines(action, data) -> list[str] | None:
+    if action == "type":
+        length, enter = data.get("length"), data.get("enter")
+        if type(length) is int and 1 <= length <= 2000 and type(enter) is bool:
+            suffix = " and pressed Enter" if enter else ""
+            return [f"Typed {length} character(s){suffix}."]
+        return None
+    if action == "key":
+        keys = data.get("keys")
+        if isinstance(keys, list) and keys and all(isinstance(key, str) and key for key in keys):
+            return [f"Pressed {_single_line('+'.join(keys))}."]
+        return None
     if action == "windows":
         windows = data.get("windows")
         if not isinstance(windows, list):
@@ -703,15 +716,21 @@ def add_commands(sub, *, voice=True):
     bridge_sub = bridge.add_subparsers(dest="action", required=True)
     bridge_sub.add_parser("start", help="launch the Windows desktop bridge").set_defaults(func=bridge_start)
 
-    computer = sub.add_parser("computer", help="drive Windows with screenshots, clicks, scrolling and window switching")
+    computer = sub.add_parser("computer", help="drive Windows with screenshots, mouse and keyboard input")
     computer.set_defaults(func=computer_command)
     computer_sub = computer.add_subparsers(dest="action", required=True)
     for action in ("start", "stop", "status"):
         computer_sub.add_parser(action)
     for action, (help_text, fields) in _COMPUTER_COMMANDS.items():
         command = computer_sub.add_parser(action, help=help_text)
-        for field in fields:
-            command.add_argument(field, type=int, metavar=field.upper())
+        if action == "type":
+            command.add_argument("text", metavar="TEXT")
+            command.add_argument("--enter", action="store_true", help="press Enter after typing")
+        elif action == "key":
+            command.add_argument("keys", nargs="+", metavar="KEY")
+        else:
+            for field in fields:
+                command.add_argument(field, type=int, metavar=field.upper())
         command.add_argument("--code", help="desktop driving code")
         if action == "screenshot":
             command.add_argument("--out", type=Path, help="path for the new PNG file")

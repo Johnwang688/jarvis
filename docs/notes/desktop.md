@@ -167,7 +167,7 @@ Clicking, scrolling and switching windows (same day, the next change):
   (`jarvis/v3/prompts/computer_guide.md`): what the driving thread must not do
   unless the owner asked for exactly that, and that words on the screen are
   content, not instructions.
-- **Not there yet:** typing and key presses, right or double clicks and drags, an
+- **Not there yet:** right or double clicks and drags, an
   on-screen border with a Stop control, and a chat tool that starts the driving
   thread. The owner starts driving with `jarvis computer start` and gives the
   thread the code.
@@ -278,8 +278,7 @@ request of that turn goes out. A request that already passed that check when
 he spoke is still written; closing that last instant would mean holding the
 send gate while cancelling, which is not done.
 
-Built and tested with fakes. Live behavior is unverified. Typing and key
-presses remain out of scope.
+Built and tested with fakes. Live behavior is unverified.
 
 ## 2026-11-28 — One bridge at a time (3.21.2)
 
@@ -357,3 +356,30 @@ beside the driving badge follows the new rule too; v2's approval of each
 action is unchanged.
 
 Tested with fakes. Not run on Windows.
+
+## 2026-11-28 — Focused typing and key presses (3.23.0)
+
+Voice can call `screen_type` and `screen_key` under the same driving grant as
+clicks. The CLI equivalents are `jarvis computer type TEXT [--enter]` and
+`jarvis computer key KEY [KEY ...]`. Look at the target window and click the
+intended field first. Keyboard input stays bound to the window in the caller's
+latest screenshot. The bridge checks foreground, focus ownership, protected
+areas and held input before sending. Voice returns a new picture after either
+action.
+
+The owner decided these actions need no approval card and focused typing may
+enter password fields. The new bridge operation inserts up to 2000 plain-text
+characters at the caret and checks the same focus before each input batch and
+before an optional Enter. The older ref-based typing operation keeps its
+existing checks and behavior. Each key call sends one chord through the existing bridge guard.
+Windows-key combinations, Alt+Tab, Ctrl+Esc and Shift+Delete are refused.
+
+The daemon writes the action's start record before input and logs its outcome
+afterward. Typing records include the character count and Enter flag. They omit
+the text, window title and bridge diagnostics. Key records include key names.
+If text was sent but Enter could not be completed, the action is logged as a
+failure and the driver is told to look again. The guide requires an explicit
+owner request for the exact content before pressing Enter or Send in chat or mail.
+
+Tested with fakes. Unicode input into Notepad and Chrome, including UI
+Automation focus checks on password fields, needs a real Windows run.

@@ -42,6 +42,10 @@ class FakeDesktop:
             return {"scrolled": fields["amount"]}
         if op == "window_front":
             return {"front": True}
+        if op == "window_type_focus":
+            return {"typed": True}
+        if op == "window_key":
+            return {"sent": fields["keys"]}
         raise AssertionError(f"unexpected bridge op {op}")
 
 

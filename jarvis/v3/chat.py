@@ -33,7 +33,9 @@ CALENDAR_WRITES = frozenset({"calendar_create", "calendar_update", "calendar_del
 GATED_TOOLS = frozenset({"vault_add", "vault_patch", "vault_archive"}) | CALENDAR_WRITES
 WORK_TOOLS = frozenset({"work_projects", "work_threads", "work_show", "message_list", "message_read"})
 HANDOFF_TOOLS = frozenset({"delegate", "screen_task"})
-SCREEN_TOOLS = frozenset({"screen_look", "screen_click", "screen_scroll", "screen_windows", "screen_front"})
+SCREEN_TOOLS = frozenset({
+    "screen_look", "screen_click", "screen_scroll", "screen_type", "screen_key", "screen_windows", "screen_front",
+})
 WORK_GATED = frozenset({"work_start", "work_send"}) | HANDOFF_TOOLS
 PC_GATED = frozenset({"app_open", "folder_open", "link_open"})
 BROWSER_ACTIONS = frozenset({"browser_press", "browser_fill"})

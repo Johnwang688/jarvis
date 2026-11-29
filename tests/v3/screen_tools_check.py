@@ -25,6 +25,8 @@ ARGS = {
     "screen_look": {},
     "screen_click": {"x": 640, "y": 160},
     "screen_scroll": {"x": 1279, "y": 319, "amount": -2},
+    "screen_type": {"text": "fake-voice-typing-marker"},
+    "screen_key": {"keys": ["left"]},
     "screen_windows": {},
     "screen_front": {"n": 1},
 }
@@ -217,6 +219,59 @@ class ScreenToolCheck(unittest.TestCase):
             self.assert_failure(name.removeprefix("screen_"), "voice", reason)
         self.assertEqual(self.transport.sent, before)
         self.assertEqual(self.records, [])
+
+    def test_keyboard_needs_a_picture_from_an_earlier_step(self):
+        for name in ("screen_type", "screen_key"):
+            self.assertEqual(self.call(name).text, "Error: Look at the screen first.")
+            self.assert_failure(name.removeprefix("screen_"), "voice", "Look at the screen first.")
+        self.call("screen_look")
+        self.binding.picture_is_new = lambda: True
+        before = self.transport.sent.copy()
+        for name in ("screen_type", "screen_key"):
+            reason = "The picture changed in this step. Check it before sending keyboard input."
+            self.assertEqual(self.call(name).text, f"Error: {reason}")
+            self.assert_failure(name.removeprefix("screen_"), "voice", reason)
+        self.assertEqual(self.transport.sent, before)
+
+    def test_keyboard_stays_bound_to_the_voices_picture(self):
+        self.call("screen_look")
+        self.transport.windows[0]["front"], self.transport.windows[1]["front"] = False, True
+        self.computer.screenshot(self.code)
+        result = self.call("screen_type")
+        self.assertEqual(result.text, "Typed text. Picture 1280x320.")
+        self.assertIsNotNone(result.image_b64)
+        typed, = (request for request in self.transport.sent if request["op"] == "window_type_focus")
+        self.assertEqual((typed["window"], typed["text"], typed["enter"]),
+                         ("fake-a", ARGS["screen_type"]["text"], False))
+
+    def test_keyboard_refuses_replaced_pictures_and_stopped_grants(self):
+        self.call("screen_look")
+        self.computer.screenshot(self.code, private=True)
+        before = self.transport.sent.copy()
+        self.assertEqual(self.call("screen_type").text, f"Error: {REPLACED}")
+        with self.assertRaisesRegex(ComputerError, "Take a screenshot"):
+            self.computer.type(self.code, "example")
+        self.assertEqual(self.transport.sent, before)
+        self.computer.screenshot(self.code)
+        before = self.transport.sent.copy()
+        self.computer.stop()
+        with self.assertRaisesRegex(ComputerError, "invalid or expired"):
+            self.computer.type(self.code, "example")
+        self.assertEqual(self.transport.sent, before)
+
+    def test_send_gate_refuses_typing_if_the_screenshot_was_replaced(self):
+        self.computer.screenshot(self.code)
+        self.transport.timeline.clear()
+
+        def replace_picture_at_last_check():
+            # A screenshot attempt clears this slot before it waits for the bridge.
+            with self.computer._lock:
+                self.computer._grant.screenshot = None
+
+        self.transport.before_write = replace_picture_at_last_check
+        with self.assertRaisesRegex(ComputerError, "replaced"):
+            self.computer.type(self.code, "example")
+        self.assertEqual(self.transport.timeline, [])
 
     def test_phone_refused_first_for_all_tools(self):
         self.phone = True
@@ -421,6 +476,16 @@ class ScreenToolCheck(unittest.TestCase):
                 self.assertEqual([row["state"] for row in self.records],
                                  ["start", "failed" if bound else "done"])
 
+    def test_send_gate_rechecks_wanted_before_writing_type(self):
+        self.computer.screenshot(self.code)
+        self.transport.timeline.clear()
+        self.transport.before_write = self.stopping.set
+        with self.assertRaisesRegex(ComputerError, STOP):
+            self.computer.type(self.code, "example", wanted=lambda: not self.stopping.is_set())
+        self.assertTrue(self.stopping.is_set())
+        self.assertEqual(self.transport.timeline, [])
+        self.assertEqual([row["state"] for row in self.records], ["start", "failed"])
+
     def test_stop_after_window_list_prevents_capture(self):
         for bound in (True, False):
             with self.subTest(wanted=bound):
@@ -523,6 +588,8 @@ class VoiceScreenCheck(unittest.TestCase):
             ("screen_look", "Looked at the screen.", False),
             ("screen_click", "Clicked on the screen.", True),
             ("screen_scroll", "Scrolled the screen.", True),
+            ("screen_type", "Typed on the screen.", True),
+            ("screen_key", "Pressed keys on the screen.", True),
             ("screen_windows", "Listed the windows.", False),
             ("screen_front", "Switched windows.", True),
         ])
@@ -534,7 +601,7 @@ class VoiceScreenCheck(unittest.TestCase):
         self.assertIn(self.data / "computer_actions.jsonl", files)
         text_blocks = json.dumps([part for response in results.values() for part in response["content"]
                                   if part["type"] == "text"])
-        for data in (self.code, *pictures, self.transport.shot["image_b64"]):
+        for data in (self.code, *pictures, self.transport.shot["image_b64"], ARGS["screen_type"]["text"]):
             self.assertTrue(data not in event_text, "Screen data reached a voice event.")
             self.assertTrue(data not in text_blocks, "Screen data reached model-visible text.")
             for path in files:

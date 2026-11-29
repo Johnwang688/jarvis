@@ -214,6 +214,24 @@ class ComputerCliCheck(unittest.TestCase):
                 self.assertEqual(self.run_cli(*args, "--code", "fake-code"),
                                  (1, ["Refused: Try again after refreshing."]))
 
+    def test_keyboard_commands_send_the_exact_fields_and_print_safe_results(self):
+        connection = self.reply()
+        read = connection.getresponse.return_value.read
+        for args, fields, reply, output in (
+            (("type", "éxample"), {"text": "éxample", "enter": False},
+             {"length": 7, "enter": False}, "Typed 7 character(s)."),
+            (("type", "éxample", "--enter"), {"text": "éxample", "enter": True},
+             {"length": 7, "enter": True}, "Typed 7 character(s) and pressed Enter."),
+            (("key", "ctrl", "a"), {"keys": ["ctrl", "a"]},
+             {"keys": ["ctrl", "a"]}, "Pressed ctrl+a."),
+        ):
+            with self.subTest(args=args):
+                read.return_value = json.dumps(reply).encode()
+                self.assertEqual(self.run_cli(*args, "--code", "fake-code"), (0, [output]))
+                method, route, payload, _ = connection.request.call_args.args
+                self.assertEqual((method, route), ("POST", "/v3/owner/computer/do"))
+                self.assertEqual(json.loads(payload), {"op": args[0], "code": "fake-code", **fields})
+
     def test_each_action_needs_a_code_before_contacting_daemon(self):
         with patch.object(cli, "HTTPConnection") as connect:
             for args in ACTION_ARGS:
