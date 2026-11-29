@@ -1541,6 +1541,9 @@ def op_window_type(req):
     return {"typed": True}
 
 
+_FOCUS_TYPE_BATCH = 16  # keyboard records: 8 UTF-16 units, a down and an up each
+
+
 class WindowTypeFailed(Exception):
     """Typing may already have happened."""
 
@@ -1570,8 +1573,16 @@ def op_window_type_focus(req):
         verify_focus(["a"])
         started = True
 
+    def after_batch():
+        # SendInput goes to whatever has focus, and Windows offers no keyboard input bound to
+        # one control. Small batches, each checked before and after, stop within a few
+        # characters if another window takes the foreground mid-typing.
+        if _WINDOW_DESKTOP.foreground() != grant.hwnd:
+            raise Refused("Another window came to the front while typing.")
+
     try:
-        backend.text(text, before_batch=before_batch)
+        backend.text(text, before_batch=before_batch, after_batch=after_batch,
+                     batch_size=_FOCUS_TYPE_BATCH)
     except Exception:
         if not started:
             raise

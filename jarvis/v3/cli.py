@@ -601,6 +601,12 @@ def computer_command(args) -> int:
             print(_COMPUTER_CODE_HELP)
             return 1
         path += "/do"
+        if action == "type":
+            if args.stdin == (args.text is not None):
+                print("Give the text as TEXT or with --stdin, not both.")
+                return 1
+            if args.stdin:
+                args.text = sys.stdin.read().removesuffix("\n").removesuffix("\r")
         fields = _COMPUTER_COMMANDS[action][1]
         body = {"op": action, "code": code, **{field: getattr(args, field) for field in fields}}
 
@@ -724,7 +730,9 @@ def add_commands(sub, *, voice=True):
     for action, (help_text, fields) in _COMPUTER_COMMANDS.items():
         command = computer_sub.add_parser(action, help=help_text)
         if action == "type":
-            command.add_argument("text", metavar="TEXT")
+            command.add_argument("text", metavar="TEXT", nargs="?")
+            command.add_argument("--stdin", action="store_true",
+                                 help="read the text from standard input (keeps it out of the command line)")
             command.add_argument("--enter", action="store_true", help="press Enter after typing")
         elif action == "key":
             command.add_argument("keys", nargs="+", metavar="KEY")

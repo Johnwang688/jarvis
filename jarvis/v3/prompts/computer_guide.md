@@ -12,6 +12,8 @@ Commands
                                      a positive one up, 1 to 100 notches.
   jarvis computer type TEXT          Insert up to 2000 plain-text characters at the caret.
                                      Add --enter to press Enter after typing.
+                                     Use --stdin instead of TEXT to read it from standard
+                                     input, for example for a password.
   jarvis computer key KEY [KEY ...]  Press one key combination, for example ctrl a.
   jarvis computer windows            List the open windows, numbered.
   jarvis computer front N            Bring window N of the latest list to the front.

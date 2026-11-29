@@ -52,7 +52,7 @@ class KeyboardBridgeCheck(unittest.TestCase):
         # Reuse the production vocabulary and virtual-key table in the isolated bridge namespace.
         tree = ast.parse(BRIDGE.read_text(encoding="utf-8"))
         tables = [node for node in tree.body if isinstance(node, ast.Assign)
-                  and getattr(node.targets[0], "id", None) in {"_WINDOW_MODIFIER_CODES", "_WINDOW_KEY_CODES"}]
+                  and getattr(node.targets[0], "id", None) in {"_WINDOW_MODIFIER_CODES", "_WINDOW_KEY_CODES", "_FOCUS_TYPE_BATCH"}]
         exec(compile(ast.Module(tables, []), str(BRIDGE), "exec"), self.ops)
         self.assertEqual(set(self.ops["_WINDOW_KEY_CODES"]), KEY_NAMES)
         self.desktop.user = SimpleNamespace(GetAsyncKeyState=Mock(return_value=0))
@@ -92,7 +92,7 @@ class KeyboardBridgeCheck(unittest.TestCase):
     def test_accepts_focused_password_field(self):
         self.focus.return_value = self.control(password=True)
         self.assertEqual(self.type("fake-password"), {"typed": True})
-        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(sum(len(batch) for batch in self.sent), 2 * len("fake-password"))
 
     def test_refuses_focus_in_a_different_window(self):
         self.focus.return_value = self.control(owner=20)
@@ -160,6 +160,28 @@ class KeyboardBridgeCheck(unittest.TestCase):
                 with self.assertRaisesRegex(failed, reason):
                     self.type(text, enter=True)
                 self.assertEqual(len(self.sent), 1)
+
+    def test_stops_within_one_small_batch_when_another_window_takes_the_front(self):
+        failed = self.ops["WindowTypeFailed"]
+        self.assertLessEqual(self.ops["_FOCUS_TYPE_BATCH"], 16)
+
+        def steal_after_first(count, events, size):
+            result = self.record_send(count, events, size)
+            self.desktop.front = 20
+            return result
+
+        self.send.side_effect = steal_after_first
+        with self.assertRaisesRegex(failed, "could not send all"):
+            self.type("fake-secret-" * 10, enter=True)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(len(self.sent[0]), self.ops["_FOCUS_TYPE_BATCH"])
+
+        # The last batch is checked afterwards too: the caller hears it may not have landed.
+        self.sent.clear()
+        self.desktop.front = 10
+        with self.assertRaisesRegex(failed, "could not send all"):
+            self.type("fake")
+        self.assertEqual(len(self.sent), 1)
 
     def test_keyboard_guard_refuses_system_and_permanent_delete_chords(self):
         for keys in (("shift", "delete"), ("alt", "tab"), ("ctrl", "esc"), ("win", "r")):

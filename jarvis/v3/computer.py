@@ -468,6 +468,11 @@ class ComputerDrive:
             state = _log_state(detail)
             if op == "type":
                 detail = "The desktop typing operation did not complete."
+            if op in ("type", "key"):
+                # Some input may have landed. Retrying from the old picture could type it twice.
+                with self._lock:
+                    if self._grant is grant:
+                        grant.screenshot = grant.private = None
             raise
         else:
             state = "done"

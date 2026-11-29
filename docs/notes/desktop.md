@@ -383,3 +383,14 @@ owner request for the exact content before pressing Enter or Send in chat or mai
 
 Tested with fakes. Unicode input into Notepad and Chrome, including UI
 Automation focus checks on password fields, needs a real Windows run.
+
+Review fixes (3.23.1). Windows has no keyboard input bound to one control:
+`SendInput` goes to whatever has focus. Text is therefore sent in batches of
+8 characters, with the focus checked before each batch and the foreground
+window checked after it, so typing stops within a few characters if another
+window comes to the front. That narrows the gap but cannot close it; a window
+that takes the front between the last check and a batch can receive that
+batch. After a failed type or key press the screenshot that aimed it is
+dropped, so a retry needs a fresh look instead of possibly typing twice.
+`jarvis computer type --stdin` reads the text from standard input, keeping a
+password out of the command line and shell history.

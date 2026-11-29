@@ -232,6 +232,19 @@ class ComputerCliCheck(unittest.TestCase):
                 self.assertEqual((method, route), ("POST", "/v3/owner/computer/do"))
                 self.assertEqual(json.loads(payload), {"op": args[0], "code": "fake-code", **fields})
 
+    def test_type_can_read_text_from_stdin_and_refuses_both_or_neither(self):
+        connection = self.reply({"length": 13, "enter": False})
+        with patch.object(cli.sys, "stdin", StringIO("fake-password\n")):
+            self.assertEqual(self.run_cli("type", "--stdin", "--code", "fake-code"),
+                             (0, ["Typed 13 character(s)."]))
+        self.assertEqual(json.loads(connection.request.call_args.args[2])["text"], "fake-password")
+        connection.request.reset_mock()
+        for args in (("type",), ("type", "fake text", "--stdin")):
+            with self.subTest(args=args), patch.object(cli.sys, "stdin", StringIO("x")):
+                self.assertEqual(self.run_cli(*args, "--code", "fake-code"),
+                                 (1, ["Give the text as TEXT or with --stdin, not both."]))
+        connection.request.assert_not_called()
+
     def test_each_action_needs_a_code_before_contacting_daemon(self):
         with patch.object(cli, "HTTPConnection") as connect:
             for args in ACTION_ARGS:
