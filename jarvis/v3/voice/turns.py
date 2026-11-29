@@ -110,16 +110,25 @@ class _VoiceTurn:
     speech_ended_at: float | None = None
     silence_ms: int | None = None
     decode_ms: float | None = None
+    end_reason: str | None = None
+    audio_ms: int | None = None
     first_audio_ms: float | None = None
     asking: str | None = None
     voice_origin: bool = False
+    said: list[str] = field(default_factory=list)
+    played: int = 0
+    outcome: str | None = None
+    error: str | None = None
+    logged: bool = False
 
 
 class VoiceTurns:
-    def __init__(self, brain: VoiceBrain, *, clock=time.monotonic, on_event):
+    def __init__(self, brain: VoiceBrain, *, clock=time.monotonic, on_event, log=None):
         self._brain = brain
         self._clock = clock
         self._on_event = on_event
+        self._log = log
+        self._records = []
         self._listeners = []
         self._lock = Lock()
         self._incoming = {}
@@ -154,9 +163,26 @@ class VoiceTurns:
         return connected() if connected is not None else None
 
     @contextmanager
-    def _update(self):
+    def _changes(self):
+        records = ()
         try:
             with self._lock:
+                try:
+                    yield
+                finally:
+                    if self._records:
+                        records, self._records = self._records, []
+        finally:
+            for record in records:
+                try:
+                    self._log.write("turn", **record)
+                except Exception:
+                    pass  # Diagnostics must not interfere with voice events.
+
+    @contextmanager
+    def _update(self):
+        try:
+            with self._changes():
                 yield
         finally:
             self._notify()
@@ -178,13 +204,14 @@ class VoiceTurns:
             if kind in ("asking", "say"):
                 turn_id = fields.pop("turn") if kind == "asking" else fields["turn"]
                 pending = self._brain.pending_approvals(turn_id)
-            with self._lock:
+            with self._changes():
                 if kind == "say":
                     turn = self._turn
                     if turn is None or fields["id"] not in turn.pending_audio:
                         continue
                     if pending:
                         turn.pending_audio.remove(fields["id"])
+                        self._record_if_finished(turn)
                         self._state_to("thinking" if turn.end_s is None else "idle")
                         continue
                     if turn.first_say_s is None:
@@ -193,6 +220,8 @@ class VoiceTurns:
                     turn.last_sentence_id = fields["id"]
                     turn.sentence_count += 1
                     turn.sentence_chars += len(fields["text"])
+                    if self._log is not None:
+                        turn.said.append(fields["text"])
                     if fields.pop("code_built"):
                         turn.code_built_sentences.append(fields["text"])
                 elif kind == "asking":
@@ -214,7 +243,7 @@ class VoiceTurns:
                 except Exception:
                     LOG.warning("A voice event callback failed.")
                     if kind == "say":
-                        self.spoken(fields["id"])
+                        self.spoken(fields["id"], played=False)
 
     def _state_to(self, state):
         if self._state != state:
@@ -252,16 +281,39 @@ class VoiceTurns:
         turn.end_s = self._clock() - turn.heard_at
         self._reset_sentences(turn)
 
+    def _record_turn(self, turn, outcome, *, cut=False):
+        if self._log is None or turn.logged:
+            return
+        turn.logged = True
+        said, turn.said = turn.said, []
+        record = dict(
+            turn_id=turn.turn, heard=turn.text, end_reason=turn.end_reason,
+            silence_ms=turn.silence_ms, decode_ms=turn.decode_ms, audio_ms=turn.audio_ms,
+            first_audio_ms=turn.first_audio_ms, first_ack_s=turn.first_ack_s,
+            first_say_s=turn.first_say_s, end_s=turn.end_s, tools=list(turn.tools),
+            approval_asked=bool(turn.approvals), said=said, played=turn.played,
+            cut=cut, outcome=outcome,
+        )
+        if outcome == "error":
+            record["error"] = turn.error
+        self._records.append(record)
+
+    def _record_if_finished(self, turn):
+        if turn.end_s is not None and not turn.pending_audio:
+            self._record_turn(turn, turn.outcome)
+
     def _activate(self, turn, event):
         previous = self._turn
         if previous is not None:
-            if previous.pending_audio:
+            cut = bool(previous.pending_audio)
+            if cut:
                 previous.pending_audio.clear()
-                self._emit("speech_stop")
+                self._emit("speech_stop", cause="new_turn")
             if previous.end_s is None:
                 # The new utterance supersedes the voice response, even where
                 # chat delivers both inputs in the same underlying turn.
                 self._finish(previous)
+            self._record_turn(previous, "superseded", cut=cut)
         turn.turn = event["turn"]
         turn.steer = event["seq"] if event["kind"] == "steer" else None
         turn.voice_origin = (turn.steer is None or (
@@ -269,8 +321,11 @@ class VoiceTurns:
         self._turn = turn
         self._trace.appendleft(turn)
         self._state_to("thinking")
+        if turn.muted:
+            self._record_turn(turn, "interrupted")
 
-    def heard(self, text, *, speech_ended_at=None, silence_ms=None, decode_ms=None, prefix=None):
+    def heard(self, text, *, speech_ended_at=None, silence_ms=None, decode_ms=None, prefix=None,
+              end_reason=None, audio_ms=None):
         text = " ".join(text.split())
         words = _command_words(text)
         command = _NAME.sub("", words)
@@ -299,7 +354,7 @@ class VoiceTurns:
                 return
             self._incoming[input_id] = _VoiceTurn(text=text, heard_at=self._clock(),
                                                 speech_ended_at=speech_ended_at, silence_ms=silence_ms,
-                                                decode_ms=decode_ms)
+                                                decode_ms=decode_ms, end_reason=end_reason, audio_ms=audio_ms)
         try:
             prompt = text if prefix is None else f"{prefix}\n\n{text}"
             self._brain.send(prompt, steer=True, input_id=input_id, fresh_after=FRESH_AFTER_S)
@@ -338,15 +393,16 @@ class VoiceTurns:
 
     def _interrupt(self, *, cancel):
         try:
-            with self._lock:
+            with self._changes():
                 if self._closed:
                     return
-                self._emit("speech_stop")
+                self._emit("speech_stop", cause="interrupt")
                 for turn in self._incoming.values():
                     turn.muted = True
                 turn = self._turn
                 if turn is not None:
                     turn.muted = True
+                    self._record_turn(turn, "interrupted", cut=bool(turn.pending_audio))
                     turn.pending_audio.clear()
                     self._reset_sentences(turn)
                     self._state_to("thinking" if turn.end_s is None else "idle")
@@ -355,11 +411,14 @@ class VoiceTurns:
         finally:
             self._notify()
 
-    def spoken(self, sentence_id):
+    def spoken(self, sentence_id, *, played=True):
+        """Retire a sentence, counting it as played only on a playback receipt."""
         with self._update():
             turn = self._turn
             if turn is not None and sentence_id in turn.pending_audio:
                 turn.pending_audio.remove(sentence_id)
+                turn.played += int(played)
+                self._record_if_finished(turn)
                 if turn.end_s is not None and not turn.pending_audio:
                     self._state_to("idle")
 
@@ -448,16 +507,19 @@ class VoiceTurns:
 
     def _end(self, turn, event):
         kind = event["kind"]
+        turn.outcome = kind
         if turn.asking:
             turn.asking = None
             self._emit("approval_end")
         if kind == "error":
-            self._emit("error", reason=brain_error_code(event.get("reason")))
+            turn.error = brain_error_code(event.get("reason"))
+            self._emit("error", reason=turn.error)
         elif kind == "reply":
             self._emit("completed")
-        if kind == "stopped" and turn.pending_audio:
+        cut = kind == "stopped" and bool(turn.pending_audio)
+        if cut:
             turn.pending_audio.clear()
-            self._emit("speech_stop")
+            self._emit("speech_stop", cause="brain_stopped")
         if not turn.muted:
             if kind == "error":
                 self._say(turn, _ERROR_AFTER_WRITE if turn.changed_state else ERROR_SENTENCE,
@@ -481,6 +543,10 @@ class VoiceTurns:
                         sentence = "I have nothing to add."
                     self._say(turn, sentence, code_built=True)
         self._finish(turn)
+        if cut:
+            self._record_turn(turn, kind, cut=True)
+        else:
+            self._record_if_finished(turn)
         if not turn.pending_audio:
             self._state_to("idle")
 
@@ -499,7 +565,7 @@ class VoiceTurns:
             ]
 
     def close(self):
-        with self._lock:
+        with self._changes():
             if self._closed:
                 return
             self._closed = True
@@ -507,11 +573,13 @@ class VoiceTurns:
             turn = self._turn
             self._events.clear()
             if turn is not None:
-                if turn.pending_audio:
+                cut = bool(turn.pending_audio)
+                if cut:
                     turn.pending_audio.clear()
-                    self._emit("speech_stop")
+                    self._emit("speech_stop", cause="other")
                 if turn.end_s is None:
                     self._finish(turn)
+                self._record_turn(turn, "closed", cut=cut)
             self._state_to("idle")
         self._unsubscribe()
         self._notify()

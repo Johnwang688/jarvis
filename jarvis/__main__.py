@@ -664,6 +664,13 @@ def cmd_voice(args) -> int:
     act, never the agent's. Using a voice that already exists is the cheap
     part and stays where it was: the HUD picker and avatar.json.
     """
+    if args.action == "log":
+        from .v3.cli import voice_log
+
+        if args.rest or args.yes or args.days < 1 or args.limit < 1:
+            console.print("Usage: jarvis voice log [--days N] [--limit N]")
+            return 1
+        return voice_log(args)
     if args.action in ("setup", "start", "stop", "status"):
         from .v3.cli import voice_helper
 
@@ -1109,12 +1116,15 @@ def build_parser() -> argparse.ArgumentParser:
         "voice", help="local voices and the Windows voice helper (human-only)"
     )
     voicecmd.add_argument(
-        "action", nargs="?", default="", help="list, clone, mix, say, rename, rm, setup, start, stop, or status"
+        "action", nargs="?", default="",
+        help="list, clone, mix, say, rename, rm, setup, start, stop, status, or log"
     )
     voicecmd.add_argument("rest", nargs="*", help="arguments for the action")
     voicecmd.add_argument(
         "--yes", action="store_true", help="skip the consent confirmation (scripts)"
     )
+    voicecmd.add_argument("--days", type=int, default=1, help="log: number of local days to read")
+    voicecmd.add_argument("--limit", type=int, default=50, help="log: maximum number of records to show")
     voicecmd.set_defaults(func=cmd_voice)
 
     sub.add_parser("tools", help="list registered tools").set_defaults(func=cmd_tools)

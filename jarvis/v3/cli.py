@@ -379,6 +379,23 @@ def consolidate_vault(args) -> int:
 VOICE_ACTIONS = ("setup", "start", "stop", "status")
 
 
+def voice_log(args) -> int:
+    from .voice.voice_log import format_record, read_records
+
+    records = read_records(config.V3_DIR, days=args.days, limit=args.limit)
+    if records:
+        for record in records:
+            print(format_record(record))
+    else:
+        print("No voice log entries.")
+    return 0
+
+
+def add_voice_log_options(parser):
+    parser.add_argument("--days", type=int, default=1, help="number of local days to read")
+    parser.add_argument("--limit", type=int, default=50, help="maximum number of records to show")
+
+
 def voice_helper(args) -> int:
     if args.action == "setup":
         from .voice.installation import setup
@@ -717,6 +734,9 @@ def add_commands(sub, *, voice=True):
         voice_sub = voice_cmd.add_subparsers(dest="action", required=True)
         for action in VOICE_ACTIONS:
             voice_sub.add_parser(action).set_defaults(func=voice_helper)
+        log_cmd = voice_sub.add_parser("log", help="read the owner-only voice log")
+        add_voice_log_options(log_cmd)
+        log_cmd.set_defaults(func=voice_log)
 
     bridge = sub.add_parser("bridge", help="start the Windows desktop bridge (owner only)")
     bridge_sub = bridge.add_subparsers(dest="action", required=True)

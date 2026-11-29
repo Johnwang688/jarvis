@@ -397,6 +397,7 @@ class Daemon:
         self._voice_settings_lock = threading.Lock()
         self._voice_epoch_offset = time.time() - time.monotonic()
         self._voice_settings = voice_settings.load(self._data_dir)
+        self._voice_log = None
         self._voice_brain, self._voice_turns, self._voice_session = self._new_voice()
         self._executor = None
         self._executor_lock = threading.Lock()
@@ -570,11 +571,11 @@ class Daemon:
         from .voice.gpu_voice import KokoroWorkerVoice
         from .voice.session import VoiceSession
         from .voice.turns import VoiceTurns
+        from .voice.voice_log import VoiceLog
 
         brain = ClaudeVoiceBrain(self._data_dir, approvals=self._chat.approvals, work=self._chat.work,
                                  calendar=self._chat._calendar, computer=self.computer)
         discard = lambda *_args, **_fields: None
-        turns = VoiceTurns(brain, on_event=discard)
         work = self._chat.work
         names = lambda: () if work is None else (project.name for project in work.projects())
         setting = config.V3_VOICE
@@ -590,9 +591,16 @@ class Daemon:
                 except EngineUnavailable:
                     pass
         approving = VoiceApproving(self._chat.approvals, clock=time.monotonic)
-        session = VoiceSession(turns, transcriber=pick_transcriber, voices=(fast, best), names=names,
-                               approving=approving, follow_up_s=self._voice_settings.follow_up_s,
-                               end_silence_ms=self._voice_settings.end_silence_ms)
+        log = VoiceLog(self._data_dir)
+        try:
+            turns = VoiceTurns(brain, on_event=discard, log=log)
+            session = VoiceSession(turns, transcriber=pick_transcriber, voices=(fast, best), names=names,
+                                   approving=approving, follow_up_s=self._voice_settings.follow_up_s,
+                                   end_silence_ms=self._voice_settings.end_silence_ms, log=log)
+        except Exception:
+            log.close()
+            raise
+        self._voice_log = log
         return brain, turns, session
 
     def _voice_status(self):
@@ -847,8 +855,8 @@ class Daemon:
                 self._voice_link = None
             with self._voice_settings_lock:
                 components = (("voice session", self._voice_session), ("voice turns", self._voice_turns),
-                              ("voice brain", self._voice_brain))
-                self._voice_session = self._voice_turns = self._voice_brain = None
+                              ("voice brain", self._voice_brain), ("voice log", self._voice_log))
+                self._voice_session = self._voice_turns = self._voice_brain = self._voice_log = None
             for label, component in components:
                 if component is not None:
                     try:
