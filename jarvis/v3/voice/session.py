@@ -138,6 +138,7 @@ class _CaptureMode:
     answer_until: float | None
     echo: bool
     epoch: int
+    mic_muted: bool
 
 
 class VoiceSession:
@@ -389,7 +390,7 @@ class VoiceSession:
         ready = (asking is not None and not echo and self._answer_after is not None
                  and self._answer_after <= now < self._answer_until)
         return _CaptureMode(self._generation, asking, self._answer_until if ready else None,
-                            echo, self._capture_epoch)
+                            echo, self._capture_epoch, self._mic_muted)
 
     def key(self, down: bool):
         """Capture one utterance from press through release."""
@@ -404,7 +405,8 @@ class VoiceSession:
         with self._changed:
             if not self._active or (mic, speaker) == (self._mic_muted, self._sound_off):
                 return
-            mic_closed = mic and not self._mic_muted
+            mic_changed = mic != self._mic_muted
+            mic_closed = mic and mic_changed
             self._mic_muted, self._sound_off = mic, speaker
             if speaker:
                 self._answer_after = self._answer_until = None
@@ -412,7 +414,7 @@ class VoiceSession:
                 # A decode already queued for the old input must not reopen wake listening.
                 self._capture_epoch += 1
                 self._hearing.reset()
-            self._queue(self._generation, "mute", mic_closed, speaker)
+            self._queue(self._generation, "mute", mic if mic_changed else None, speaker)
             if mic_closed and self._input_key_down:
                 now = self._clock()
                 self._hearing.key(True, context=self._capture_mode(now, self._echo_at(now)))
@@ -763,8 +765,9 @@ class VoiceSession:
             text = fields["text"]
             request = _wake_request(text)
             if request is not None:
-                self._woken.add(capture)
-                self._publish_state()
+                if not capture.context.mic_muted:
+                    self._woken.add(capture)
+                    self._publish_state()
                 if request:
                     self._event("partial", text=request)
             elif self._ordinary_admission(capture, fields):
@@ -784,6 +787,9 @@ class VoiceSession:
                 self._ignored()
             return
         request = _wake_request(text)
+        bare_wake = request is not None and not _WORD.search(request)
+        if capture.context.mic_muted and bare_wake:
+            return  # Only a complete keyed request can use the name while muted.
         stop = is_stop_word(text if request is None else request)
         active = bool(self._playback) or self._turns.can_interrupt()
         captured_answer = (self._approving is not None and capture.context.asking is not None
@@ -829,7 +835,7 @@ class VoiceSession:
         starts_exchange = request is not None or fields["keyed"] or from_wake
         if request is not None:
             self._exchange_power = capture.power or None
-            if not _WORD.search(request):
+            if bare_wake:
                 self._follow_from = self._follow_until = 0
                 # The window runs from the end of the name, not from when its decode finished: the
                 # owner says "Jarvis", pauses, and goes on before the decode is back. A decode that
@@ -972,11 +978,13 @@ class VoiceSession:
         self._event("asking", **dict(fields, sound_off=True, voice_allowed=False, voice_waiting=False,
                                     expires_in=0))
 
-    def _handle_mute(self, mic_closed, speaker):
-        if mic_closed:
+    def _handle_mute(self, mic, speaker):
+        if mic is True:
             self._capture = None
             self._woken.clear()
             self._end_conversation()
+        elif mic is False:
+            self._wake_from = self._wake_until = 0
         if speaker and not self._speaker_muted:
             self._speaker_muted = True
             if self._approval_fields is not None:

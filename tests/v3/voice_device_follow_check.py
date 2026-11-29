@@ -1,6 +1,7 @@
 """The Windows voice helper follows a changed default audio device (fake devices only)."""
 
 from contextlib import contextmanager
+from queue import Queue
 import threading
 import time
 from types import SimpleNamespace
@@ -134,6 +135,41 @@ class FollowDevice(unittest.TestCase):
         until(lambda: any(call.args == (wire.PLAYED, {"id": "spoken"})
                           for call in self.transport.send.call_args_list))
         self.assertEqual(sum(bool(np.any(chunk)) for chunk in self.devices.writes), 1)
+
+    def test_reopen_retires_an_interrupted_sentence_and_its_late_chunks(self):
+        completed = Queue()
+        played = self.helper._playback._played
+
+        def record_receipt(index):
+            played(index)
+            completed.put(index)
+
+        self.helper._playback._played = record_receipt
+        self.helper._event({"kind": "say", "n": 1, "id": "question", "text": "Allow the fixture action?"})
+        self.helper._audio(1, wire.FIRST, audio.DEVICE_RATE, SPEECH)
+        until(lambda: any(np.any(chunk) for chunk in self.devices.writes))
+        opened = self.change()
+        until(lambda: self.devices.opened[0] == opened + 1 and self.helper._playback.opened)
+        self.helper._audio(1, wire.LAST, audio.DEVICE_RATE, SPEECH)
+        self.helper._event({"kind": "say", "n": 2, "id": "next", "text": "A new sentence."})
+        self.helper._audio(2, wire.FIRST | wire.LAST, audio.DEVICE_RATE, SPEECH)
+        self.assertEqual(completed.get(timeout=2), 2)
+        self.assertEqual([call.args for call in self.transport.send.call_args_list
+                          if call.args[0] == wire.PLAYED], [(wire.PLAYED, {"id": "next"})])
+        self.assertNotIn(1, self.helper._sentences)
+
+    def test_failed_player_retires_the_current_sentence_without_a_reopen(self):
+        def fail(samples):
+            if np.any(samples):
+                raise OSError("Fixture playback failed.")
+
+        self.devices.before_write = fail
+        self.helper._event({"kind": "say", "n": 1, "id": "question", "text": "Allow the fixture action?"})
+        self.helper._audio(1, wire.FIRST, audio.DEVICE_RATE, SPEECH)
+        until(lambda: self.problems())
+        self.assertNotIn(1, self.helper._sentences)
+        self.assertIn(1, self.helper._interrupted)
+        self.assertNotIn(wire.PLAYED, [call.args[0] for call in self.transport.send.call_args_list])
 
 
 class FlushWhileClosing(unittest.TestCase):

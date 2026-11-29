@@ -51,6 +51,7 @@ class FakeDevices:
         self.writes = []
         self.heard = []
         self.discarded = []
+        self.before_submit = lambda _: None
         self.before_write = lambda _: None
         self.drain = lambda cancelled: not cancelled()
 
@@ -76,13 +77,22 @@ class FakeDevices:
     def player(self):
         pending = []
 
-        def write(samples):
-            self.before_write(samples)
-            written = samples.copy()
-            self.writes.append(written)
-            if np.any(written):
-                pending.append(written)
-            time.sleep(0.002)
+        def write(samples, submit=None):
+            self.before_submit(samples)
+
+            def enqueue():
+                written = samples.copy()
+                self.writes.append(written)
+                if np.any(written):
+                    pending.append(written)
+                return True
+
+            written = enqueue() if submit is None else submit(enqueue)
+            if written:
+                # The device has accepted the block, but its write may still be in flight.
+                self.before_write(samples)
+                time.sleep(0.002)
+            return written
 
         def drain(cancelled):
             if not self.drain(cancelled):
@@ -244,6 +254,45 @@ class TestAudio(unittest.TestCase):
         release.set()
         self.assertIsNone(capture.get(0.1))
 
+    def test_opening_capture_discards_the_whole_recorder_backlog(self):
+        devices = FakeDevices()
+        original = devices.recorder
+        requests, backlog = Queue(), Queue()
+        stale = np.full(audio.DEVICE_STEP, .5, dtype=np.float32)
+        fresh = np.full(audio.DEVICE_STEP, .125, dtype=np.float32)
+        opens = 0
+
+        @contextmanager
+        def recorder(reference):
+            nonlocal opens
+            if reference:
+                with original(reference) as stream:
+                    yield stream
+            else:
+                opens += 1
+
+                def read():
+                    if opens == 1:
+                        requests.put(None)
+                        return backlog.get(timeout=1)
+                    time.sleep(.003)
+                    return fresh
+
+                yield SimpleNamespace(read=read)
+
+        devices.recorder = recorder
+        capture = audio.Capture(devices)
+        self.addCleanup(capture.stop)
+        capture.set_forwarding(False)
+        capture.start()
+        requests.get(timeout=1)
+        capture.set_forwarding(True)
+        for _ in range(5):
+            backlog.put(stale)
+        raw, _, _ = capture.get(1)
+        self.assertTrue(np.any(raw > 0))
+        self.assertLess(int(raw.max()), 8192, "queued samples from before the gate were forwarded")
+
     def test_clock_drift_in_both_directions_for_an_hour(self):
         frame = np.zeros(audio.STEP, dtype="<i2")
         for faster in ("mic", "ref"):
@@ -384,6 +433,56 @@ class TestAudio(unittest.TestCase):
         self.assertTrue(playback.put(3, wire.FIRST | wire.LAST, 48000, b"\x00\x20" * 480))
         until(lambda: played == [3])
         self.assertEqual(len(devices.heard), 1)
+
+    def test_flush_cancels_a_piece_waiting_for_device_submission(self):
+        devices = FakeDevices()
+        prepared, resume, flushed = threading.Event(), threading.Event(), threading.Event()
+        played = []
+
+        def wait_to_submit(samples):
+            if np.any(samples):
+                prepared.set()
+                resume.wait(2)
+
+        devices.before_submit = wait_to_submit
+        playback = audio.Playback(devices, played=played.append, flushed=flushed.set)
+        self.addCleanup(playback.close)
+        self.addCleanup(resume.set)
+        playback.put(1, wire.FIRST | wire.LAST, audio.DEVICE_RATE, b"\x00\x20" * audio.DEVICE_STEP)
+        playback.start()
+        self.assertTrue(prepared.wait(1))
+        playback.flush()
+        resume.set()
+        self.assertTrue(flushed.wait(1))
+        self.assertFalse(any(np.any(block) for block in devices.writes))
+        self.assertEqual(played, [])
+
+    def test_device_waits_for_render_space_outside_submission_guard(self):
+        stream = SimpleNamespace(buffersize=audio.DEVICE_STEP, currentpadding=1, play=Mock())
+        device = audio._Device(SimpleNamespace(id="fixture"), Mock(), stream)
+        attempts = []
+
+        def submit(write):
+            if attempts:
+                return None  # The playback generation was cancelled while waiting for room.
+            result = write()
+            attempts.append(result)
+            return result
+
+        self.assertFalse(device.write(np.zeros(audio.DEVICE_STEP, dtype=np.float32), submit))
+        self.assertEqual(attempts, [False])
+        stream.play.assert_not_called()
+
+    def test_new_player_needs_first_before_playing_or_acknowledging_last(self):
+        devices, played = FakeDevices(), Queue()
+        playback = audio.Playback(devices, played=played.put)
+        self.addCleanup(playback.close)
+        chunk = b"\x00\x20" * audio.DEVICE_STEP
+        playback.put(1, wire.LAST, audio.DEVICE_RATE, chunk)
+        playback.put(2, wire.FIRST | wire.LAST, audio.DEVICE_RATE, chunk)
+        playback.start()
+        self.assertEqual(played.get(timeout=1), 2)
+        self.assertEqual(sum(bool(np.any(block)) for block in devices.writes), 1)
 
     def test_back_pressure_drops_newest_and_never_reports_incomplete_sentence(self):
         devices = FakeDevices()
@@ -641,6 +740,68 @@ class TestClient(unittest.TestCase):
         self.assertFalse(outbox.items)
         self.assertEqual(outbox.audio, 0)
 
+    def test_muted_key_release_revokes_capture_before_waiting_for_capture_lock(self):
+        for popped in (wire.AUDIO, wire.LEVEL):
+            with self.subTest(popped=popped):
+                helper = main.Helper("127.0.0.1", self.link.port, self.path, logger=Mock(),
+                                     devices=FakeDevices(), make_canceller=lambda: None,
+                                     make_key=Mock(), make_popup=FakePopup)
+                helper._connected = helper._key_down = helper._mic_muted = True
+                transport = helper._client
+                outbox = transport._outbox = client._Outbox()
+                transport._live = time.monotonic() + 5
+                raw = bytes(640)
+                values = {wire.AUDIO: (raw, None), wire.LEVEL: 100}
+                outbox.put(popped, wire.encode_payload(popped, values[popped]))
+                for kind, value in values.items():
+                    outbox.put(kind, wire.encode_payload(kind, value))
+                sock = Mock()
+                writer_waiting, capture_waiting, checked = (threading.Event() for _ in range(3))
+                sent = io.BytesIO()
+                write_if_current = transport._write_if_current
+
+                def ready(*_):
+                    writer_waiting.set()
+                    capture_waiting.wait(2)
+                    return [], [sock], []
+
+                def forward(*args):
+                    result = write_if_current(*args)
+                    checked.set()
+                    return result
+
+                def stop_capture(enabled):
+                    self.assertFalse(enabled)
+                    capture_waiting.set()
+                    self.assertTrue(checked.wait(2))
+
+                def send(frame):
+                    sent.write(frame)
+                    if not outbox.items:
+                        transport._stop.set()
+                    return len(frame)
+
+                helper._capture.set_forwarding = stop_capture
+                sock.send.side_effect = send
+                frames = wire.FrameWriter(bytes(32), wire.UP)
+                writer = threading.Thread(target=transport._write, args=(sock, frames, outbox))
+                with (patch.object(client.select, "select", side_effect=ready),
+                      patch.object(transport, "_write_if_current", side_effect=forward)):
+                    writer.start()
+                    try:
+                        self.assertTrue(writer_waiting.wait(2))
+                        helper._on_key(False)
+                        writer.join(2)
+                        self.assertFalse(writer.is_alive())
+                    finally:
+                        capture_waiting.set()
+                        transport.close()
+                        writer.join(2)
+                sent.seek(0)
+                reader = wire.FrameReader(bytes(32), wire.UP)
+                self.assertEqual(reader.read(sent), (wire.KEY, False))
+                self.assertFalse(sent.read())
+
     def test_refuses_wrong_proof_after_nonce_without_sending_anything_else(self):
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
@@ -867,6 +1028,23 @@ class TestMain(unittest.TestCase):
         helper._popup.mute("mic")
         sent = transport.send_audio.call_count
         until(lambda: transport.send_audio.call_count > sent)
+
+    def test_unmuting_while_right_ctrl_is_held_opens_a_fresh_recorder(self):
+        devices = FakeDevices()
+        helper = main.Helper("127.0.0.1", 1, None, logger=Mock(), devices=devices,
+                             make_canceller=lambda: None, make_client=Mock(),
+                             make_key=Mock(), make_popup=FakePopup)
+        helper._connect()
+        self.addCleanup(helper._disconnect)
+        until(lambda: devices.opened[0] == 1)
+        helper._toggle_mute("mic")
+        helper._on_key(True)
+        until(lambda: devices.opened[0] == 2)
+        previous = helper._capture.generation
+        helper._toggle_mute("mic")
+        self.assertGreater(helper._capture.generation, previous)
+        until(lambda: devices.opened[0] == 3)
+        helper._on_key(False)
 
     def test_sound_off_flushes_audio_and_never_sends_played_for_muted_text(self):
         devices, transport = FakeDevices(), Mock()

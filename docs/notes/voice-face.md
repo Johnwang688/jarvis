@@ -29,6 +29,20 @@ and sends the authenticated `MUTE` frame only after the daemon confirms
 support. With an older daemon, the helper still gates capture and playback
 locally. An older helper continues with both controls on.
 
+The 3.24.1 review fixes reopen the mic recorder on each gate opening so
+queued device audio cannot cross into a muted hold or an unmuted capture.
+Release revokes queued and already-dequeued PCM and level frames under the
+client send lock before waiting for capture. A muted hold cannot arm wake
+follow-up, even when its decode finishes after unmute, and unmute clears any
+pending wake window.
+
+The helper acknowledges a sentence only after FIRST through LAST play on one
+output stream and its buffer drains. Device failure or reopen retires
+interrupted sentences, so the daemon's playback timeout keeps an interrupted
+question click-only. Muting cancels pending device submissions and closes
+the stream to discard buffered output. Audio already handed to the device
+can finish before the stream stops.
+
 Verbatim from `CLAUDE.md` at `5ef4e545432ff632fa47343743fd4b075828aa46`.
 Archived instruction/history snapshot, not a new deployment receipt.
 Both current obligations and dated/superseded findings appear here.

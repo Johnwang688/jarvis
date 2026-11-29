@@ -21,7 +21,7 @@ class Recorder(Protocol):
 
 
 class Player(Protocol):
-    def write(self, samples): ...
+    def write(self, samples, submit) -> bool: ...
     def drain(self, cancelled) -> bool: ...
 
 
@@ -75,9 +75,28 @@ class _Device:
         data = self._stream.record(numframes=DEVICE_STEP)
         return np.asarray(data, dtype=np.float32).reshape(len(data), -1).mean(axis=1)
 
-    def write(self, samples):
-        self._check()
-        self._stream.play(samples.reshape(-1, 1))
+    def write(self, samples, submit):
+        # Wait for room outside the playback lock. SoundCard.play can wait
+        # internally if the whole block does not fit in the WASAPI buffer.
+        capacity = self._stream.buffersize
+        for offset in range(0, len(samples), capacity):
+            block = samples[offset:offset + capacity].reshape(-1, 1)
+
+            def try_write():
+                if self._stream.currentpadding + len(block) > capacity:
+                    return False
+                self._stream.play(block)
+                return True
+
+            while True:
+                self._check()
+                written = submit(try_write)
+                if written is None:
+                    return False
+                if written:
+                    break
+                time.sleep(0.001)
+        return True
 
     def drain(self, cancelled):
         # SoundCard.play returns when WASAPI accepts the samples. Wait for
@@ -389,16 +408,24 @@ class Capture:
         try:
             resampler = Resampler(DEVICE_RATE, VOICE_RATE)
             filter_generation = None
+            recorder = recorder_generation = None
             with ExitStack() as stack:
-                with self._changed:
-                    if self._stopping:
-                        return
-                    recorder = stack.enter_context(self._devices.recorder(reference))
-                    self.opened[reference] = True
-                    target = self._pair.ref if reference else self._pair.mic
-                while not self._stopping:
+                target = self._pair.ref if reference else self._pair.mic
+                while True:
                     with self._changed:
+                        if self._stopping:
+                            return
                         generation = self._generation
+                        forwarding = self._forwarding
+                    if recorder is None or (not reference and forwarding and generation != recorder_generation):
+                        # A new WASAPI stream starts with an empty device and
+                        # SoundCard backlog. Tag the open itself in case the
+                        # gate changes again while the driver starts the stream.
+                        stack.close()
+                        recorder = stack.enter_context(self._devices.recorder(reference))
+                        recorder_generation = generation
+                        with self._changed:
+                            self.opened[reference] = True
                     samples = recorder.read()
                     with self._changed:
                         if self._stopping:
@@ -634,9 +661,14 @@ class Playback:
                 while not last and len(samples) < DEVICE_STEP and self._queue:
                     ident, flags, new_rate, data, count = self._queue.popleft()
                     self._queued_samples -= count
-                    if ident != index or new_rate != rate or flags & 1:
-                        resampler = Resampler(new_rate, DEVICE_RATE)
+                    if flags & 1:
+                        # A new FIRST abandons any unfinished previous sentence.
+                        samples = silence[:0]
                         index, rate = ident, new_rate
+                        resampler = Resampler(rate, DEVICE_RATE)
+                    elif ident != index or new_rate != rate:
+                        # No receipt for a tail carried over from another stream.
+                        continue
                     last = bool(flags & 2)
                     chunk = resampler.process(np.frombuffer(data, dtype="<i2") / 32768, final=last)
                     samples = np.concatenate((samples, chunk)) if len(samples) else chunk
@@ -651,11 +683,19 @@ class Playback:
                     overlay = self._earcon[:DEVICE_STEP]
                     self._earcon = self._earcon[DEVICE_STEP:] if len(self._earcon) > DEVICE_STEP else None
                     piece = piece * (1 - np.abs(overlay)) + overlay
-            player.write(piece)
-            if done:
-                def cancelled():
-                    with self._lock:
-                        return self._closed or generation != self._generation
+            def cancelled():
+                return self._closed or generation != self._generation
 
-                if player.drain(cancelled) and not cancelled():
+            def submit(write):
+                with self._lock:
+                    if not cancelled():
+                        return write()
+
+            if player.write(piece, submit) and done:
+                def drain_cancelled():
+                    with self._lock:
+                        return cancelled()
+
+                if player.drain(drain_cancelled) and not drain_cancelled():
                     self._played(index)
+                index = rate = None

@@ -27,7 +27,7 @@ from voice_link_check import Helper, KEY_TEXT, until
 from voice_popup_check import FakeWin32, drawing, popup
 from voice_session_check import CANCELLED, QUIET, RAW, Detector, Rows, Transcriber, Voice
 from voice_turns_check import VAULT_ADD
-from windows import v3voice_main
+from windows import v3voice_audio, v3voice_main
 
 
 YES = ("yes", "yeah", "yep", "yes please", "approve", "approved", "go ahead", "do it",
@@ -496,7 +496,23 @@ class VoiceApprovalFlow(BrokerFixture):
 
     def test_unconfirmed_prompt_shows_playback_reason_and_keeps_click(self):
         card = self.request("The fixture note was added.")
-        self.now += 10  # Output was handed to the helper but no PLAYED receipt arrived.
+        finished = Event()
+
+        def played(index):
+            if index == 1:
+                self.session.played(card["id"])
+            else:
+                finished.set()
+
+        playback = v3voice_audio.Playback(FakeDevices(), played=played)
+        self.addCleanup(playback.close)
+        pcm = b"\x00\x20" * v3voice_audio.DEVICE_STEP
+        # The interrupted question's trailing chunk reaches a fresh player.
+        playback.put(1, wire.LAST, v3voice_audio.DEVICE_RATE, pcm)
+        playback.put(2, wire.FIRST | wire.LAST, v3voice_audio.DEVICE_RATE, pcm)
+        playback.start()
+        self.assertTrue(finished.wait(2))
+        self.now += 10  # The question times out without a complete playback receipt.
         self.frames(1, QUIET, QUIET)
         update = self.events.wait("asking", count=2)
         self.assertEqual((update["voice_playback_failed"], update["voice_allowed"], update["expires_in"]),

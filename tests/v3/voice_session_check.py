@@ -612,6 +612,53 @@ class VoiceSessionCheck(unittest.TestCase):
             self.input("check the fixture while muted")
             self.assertEqual(feed.call_count, 4)
 
+    def test_bare_name_in_muted_hold_does_not_arm_wake_after_unmuting(self):
+        self.open()
+        self.session.set_mute(True, False)
+        self.worker_fence()
+        release = self.asr.hold = Event()
+        self.addCleanup(release.set)
+        ended = Event()
+        handle = self.session._handle
+
+        def observe(action, *args):
+            handle(action, *args)
+            if action == "hearing" and args[0] == "speech_end":
+                ended.set()
+
+        with patch.object(self.session, "_handle", side_effect=observe):
+            self.session.key(True)
+            self.asr.lines.append("Jarvis")
+            self.frames(8)
+            self.session.key(False)
+            self.asr.calls.wait(bool)
+            self.session.set_mute(False, False)
+            self.worker_fence()
+            release.set()
+            self.assertTrue(ended.wait(WAIT))
+        self.assertEqual(self.session._wake_until, 0)
+        self.utterance("unkeyed fixture words")
+        self.wait_kind("ignored")
+        self.assertEqual(self.brain.inputs.rows, [])
+
+    def test_reopening_mic_clears_any_pending_wake_window(self):
+        self.open()
+        self.session.set_mute(True, False)
+        self.worker_fence()
+        self.session._wake_from, self.session._wake_until = self.now, self.now + 5
+        self.session.set_mute(False, False)
+        self.worker_fence()
+        self.assertEqual((self.session._wake_from, self.session._wake_until), (0, 0))
+
+    def test_muted_capture_partial_keeps_text_without_marking_a_wake(self):
+        self.open()
+        self.session.set_mute(True, False)
+        self.worker_fence()
+        capture = Capture(self.now, self.session._capture_mode(self.now, False), 0, keyed=True)
+        self.session._post("hearing", "partial", capture, {"text": "Jarvis check the fixture"})
+        self.assertEqual(self.wait_kind("partial")["text"], "check the fixture")
+        self.assertNotIn(capture, self.session._woken)
+
     def test_sound_off_replies_are_text_only_and_then_return_to_resting(self):
         self.open(follow=0)
         self.session.set_mute(False, True)

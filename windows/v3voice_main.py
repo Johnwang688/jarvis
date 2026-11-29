@@ -139,7 +139,8 @@ class Helper:
         self._rejected = False
         devices = audio.SoundcardDevices() if devices is None else devices
         self._capture = audio.Capture(devices, make_canceller(), on_error=self._device_error)
-        self._playback = audio.Playback(devices, played=self._played, on_error=self._device_error)
+        self._playback = audio.Playback(devices, played=self._played,
+                                        on_error=lambda reason: self._device_error(reason, playback=True))
         self._client = make_client(
             host, port, key_path, canceller=self._capture.canceller,
             on_connect=self._connect, on_disconnect=self._disconnect, on_event=self._event,
@@ -280,6 +281,10 @@ class Helper:
 
     def _reopen_devices(self, stop):
         """Close both streams and open them again on the current default devices."""
+        with self._lock:
+            # A receipt from a closing writer or a late tail cannot revive
+            # these sentences. The daemon handles their missing receipts.
+            self._interrupt_sentences()
         # Closing joins the audio threads, whose callbacks take self._lock.
         self._capture.stop()
         self._playback.close()
@@ -298,21 +303,24 @@ class Helper:
             for reason in stale:
                 if reason == _HOOK_STOPPED:
                     self._notices.put(reason)
-            # Sentence IDs and interruptions stay: speech that arrives after the reopen
-            # still reports as played, and interrupted speech stays silent until the
-            # daemon's flush. Dropped speech times out in the daemon.
             if self._display.kind == "problem":
                 self._publish(self._render.PopupState())
             self._playback.start()
             self._capture.start()
         self._logger.info("Voice audio reopened on the current default devices.")
 
-    def _device_error(self, reason):
+    def _interrupt_sentences(self):
+        self._interrupted.update(self._sentences)
+        self._sentences.clear()
+
+    def _device_error(self, reason, *, playback=False):
         # All producers supply fixed local messages. The log uses a fixed
         # sentence independently of the message displayed in the pop-up.
         self._logger.info("A voice device or hook stopped.")
         with self._lock:
             if self._connected:
+                if playback:
+                    self._interrupt_sentences()
                 self._notices.put(reason)
 
     def _state(self, state):
@@ -386,15 +394,15 @@ class Helper:
     def _on_key(self, down):
         with self._lock:
             if self._connected and self._key_down != down:
+                if self._mic_muted and not down:
+                    # Revoke the outbox epoch before waiting for capture.
+                    self._client.discard_capture()
                 self._key_down = down
                 if self._mic_muted:
                     self._capture.set_forwarding(down)
-                    if not down:
-                        self._client.discard_capture()
                 self._client.send(client.wire.KEY, down)
                 if down and (self._sentences or self._playback.playing):
-                    self._interrupted.update(self._sentences)
-                    self._sentences.clear()
+                    self._interrupt_sentences()
                     self._playback.flush()
 
     def _played(self, index):
@@ -411,15 +419,15 @@ class Helper:
                 return
             if action == "mic":
                 self._mic_muted = not self._mic_muted
-                self._capture.set_forwarding(not self._mic_muted or self._key_down, reset=self._mic_muted)
                 if self._mic_muted:
                     self._client.discard_capture()
+                self._capture.set_forwarding(not self._mic_muted or self._key_down, reset=True)
             elif action == "speaker":
-                self._speaker_muted = not self._speaker_muted
-                if self._speaker_muted:
+                if not self._speaker_muted:
+                    self._playback.flush()
                     self._skip_audio_through = self._latest_sentence
                     self._sentences.clear()
-                    self._playback.flush()
+                self._speaker_muted = not self._speaker_muted
             else:
                 return
             self._send_mute()
