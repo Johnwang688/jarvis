@@ -16,6 +16,7 @@ permission in this process: the installed daemon is not contacted, restarted or
 changed. It prints program names, roles, counts and sizes, never window titles
 or pixels. Notepad and Character Map are left open; close them yourself.
 """
+from collections import Counter
 from pathlib import Path
 import subprocess
 import sys
@@ -322,11 +323,13 @@ def _check(drive, code, ask, report, open_program, records, skipped):
                 report.verdict("Notepad is in front again", True, "the new screenshot shows it")
 
     # 5. The action log, and stopping.
-    states = [record.get("state") for record in records]
+    actions = [record for record in records if "stage" not in record]
+    starts = Counter(record["id"] for record in actions if record["state"] == "start")
+    outcomes = Counter(record["id"] for record in actions if record["state"] in ("done", "refused", "failed"))
     report.verdict("every action was logged before and after",
-                   states.count("start") > 0 and states.count("start") == len(states) - states.count("start"),
-                   f"{states.count('start')} actions, outcomes: "
-                   f"{sorted(set(states) - {'start'})}")
+                   bool(starts) and starts == outcomes and all(count == 1 for count in starts.values()),
+                   f"{len(starts)} started actions, {len(outcomes)} outcomes, "
+                   f"{len(records) - len(actions)} failures before start")
     drive.stop("check finished")
     try:
         drive.screenshot(code)

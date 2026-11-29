@@ -160,7 +160,14 @@ class ScreenToolCheck(unittest.TestCase):
         finally:
             fastpath._TURN.reset(token)
 
-    def test_stale_shot_is_rejected_before_bridge_and_log(self):
+    def assert_failure(self, op, stage, detail, state="failed"):
+        self.assertEqual(len(self.records), 1)
+        record = self.records.pop()
+        self.assertEqual((record["op"], record["stage"], record["detail"], record["state"]),
+                         (op, stage, detail, state))
+        return record
+
+    def test_stale_shot_is_logged_without_calling_the_bridge(self):
         first = self.computer.screenshot(self.code, private=True)["shot"]
         latest = self.computer.screenshot(self.code, private=True)["shot"]
         self.computer.screenshot(self.code)
@@ -173,7 +180,7 @@ class ScreenToolCheck(unittest.TestCase):
                     method(self.code, *args, shot=first)
                 self.assertEqual(str(stale.exception), REPLACED)
                 self.assertEqual(self.transport.sent, before)
-                self.assertEqual(self.records, [])
+                self.assert_failure(method.__name__, "check", REPLACED)
         self.computer.click(self.code, 1, 1, shot=latest)
         self.computer.scroll(self.code, 1, 1, -1, shot=None)
         self.assertEqual(self.transport.timeline[-4:],
@@ -205,8 +212,9 @@ class ScreenToolCheck(unittest.TestCase):
         self.binding.picture_is_new = lambda: True
         before = self.transport.sent.copy()
         for name in ("screen_click", "screen_scroll"):
-            self.assertEqual(self.call(name).text,
-                             "Error: The picture changed in this step. Choose the point from the new picture.")
+            reason = "The picture changed in this step. Choose the point from the new picture."
+            self.assertEqual(self.call(name).text, f"Error: {reason}")
+            self.assert_failure(name.removeprefix("screen_"), "voice", reason)
         self.assertEqual(self.transport.sent, before)
         self.assertEqual(self.records, [])
 
@@ -216,7 +224,10 @@ class ScreenToolCheck(unittest.TestCase):
         self.stopping.set()
         for name in ARGS:
             with self.subTest(name=name):
-                self.assertEqual(self.call(name).text, f"Refused: {pc.PHONE_REFUSAL}")
+                reason = f"Refused: {pc.PHONE_REFUSAL}"
+                self.assertEqual(self.call(name).text, reason)
+                op = "screenshot" if name == "screen_look" else name.removeprefix("screen_")
+                self.assert_failure(op, "voice", reason, state="refused")
         self.assertFalse(self.transport.sent)
 
     def test_not_ready_refuses_all_tools_before_stopping(self):
@@ -229,6 +240,8 @@ class ScreenToolCheck(unittest.TestCase):
                 for name in ARGS:
                     with self.subTest(status=status, name=name):
                         self.assertEqual(self.call(name).text, fastpath._SCREEN_OFF)
+                        op = "screenshot" if name == "screen_look" else name.removeprefix("screen_")
+                        self.assert_failure(op, "voice", fastpath._SCREEN_OFF.removeprefix("Error: "))
         code.assert_not_called()
         self.assertFalse(self.transport.sent)
 
@@ -237,6 +250,8 @@ class ScreenToolCheck(unittest.TestCase):
         for name in ARGS:
             with self.subTest(name=name):
                 self.assertEqual(self.call(name).text, f"Error: {STOP}")
+                op = "screenshot" if name == "screen_look" else name.removeprefix("screen_")
+                self.assert_failure(op, "voice", STOP)
         self.assertFalse(self.transport.sent)
 
     def test_look_windows_and_front_use_the_current_grant(self):
@@ -281,7 +296,40 @@ class ScreenToolCheck(unittest.TestCase):
     def test_click_and_scroll_need_a_picture(self):
         for name in ("screen_click", "screen_scroll"):
             self.assertEqual(self.call(name).text, "Error: Look at the screen first.")
+            self.assert_failure(name.removeprefix("screen_"), "voice", "Look at the screen first.")
         self.assertFalse(self.transport.sent)
+
+    def test_outside_picture_is_logged_without_using_picture_pixels_as_window_coordinates(self):
+        self.call("screen_look")
+        before = self.transport.sent.copy()
+        with patch.dict(ARGS, screen_click={"x": 1280, "y": 10}):
+            reason = "Use whole-number coordinates inside the latest picture."
+            self.assertEqual(self.call("screen_click").text, f"Error: {reason}")
+        record = self.assert_failure("click", "voice", reason)
+        self.assertNotIn("x", record)
+        self.assertNotIn("y", record)
+        self.assertEqual(self.transport.sent, before)
+
+    def test_probe_refusal_through_voice_is_logged_once_in_window_coordinates(self):
+        self.call("screen_look")
+        reason = "Refused: The requested control is protected."
+        self.transport.faults["window_probe"] = reason
+        self.assertEqual(self.call("screen_click").text, reason)
+        record = self.assert_failure("click", "probe", reason, state="refused")
+        self.assertEqual((record["x"], record["y"]), (1281, 321))
+
+    def test_grant_lost_between_readiness_and_code_lookup_is_logged(self):
+        reason = "Desktop driving is off."
+        with patch.object(self.computer, "thread_code", side_effect=ComputerError(reason)):
+            self.assertEqual(self.call("screen_windows").text, f"Error: {reason}")
+        self.assert_failure("windows", "voice", reason)
+        self.assertFalse(self.transport.sent)
+
+    def test_picture_decode_failure_after_capture_is_logged_once(self):
+        self.transport.shot["image_b64"] = "aGVsbG8="
+        reason = "The desktop bridge returned an invalid screenshot."
+        self.assertEqual(self.call("screen_look").text, f"Error: {reason}")
+        self.assert_failure("screenshot", "voice", reason)
 
     def test_failed_second_look_keeps_action_sentence_and_drops_picture(self):
         self.call("screen_look")
@@ -291,15 +339,20 @@ class ScreenToolCheck(unittest.TestCase):
                                       "Could not look again: Example capture failed.")
         self.assertIsNone(result.image_b64)
         self.assertIsNone(self.picture)
-        self.assertEqual(self.records[-1]["state"], "done")
+        self.assertEqual([r["state"] for r in self.records], ["start", "done", "failed"])
+        self.assertEqual((self.records[-1]["op"], self.records[-1]["stage"], self.records[-1]["detail"]),
+                         ("screenshot", "bridge", "Example capture failed."))
 
     def test_computer_error_and_unexpected_error_text(self):
         self.transport.faults["windows"] = "Example list failed."
         self.assertEqual(self.call("screen_look").text, "Error: Example list failed.")
         self.transport.faults["windows"] = "Refused: Example refusal."
         self.assertEqual(self.call("screen_windows").text, "Refused: Example refusal.")
+        self.records.clear()
         with patch.object(self.computer, "windows", side_effect=RuntimeError("private fixture detail")):
             self.assertEqual(self.call("screen_windows").text, "Error: Tool could not complete.")
+        # The log keeps the kind of error and never its text.
+        self.assert_failure("windows", "voice", "Tool could not complete. (RuntimeError)")
 
     def test_labels_strip_invisible_characters_and_limit_length(self):
         self.transport.windows[0]["title"] = "Example\u200b " + ("x" * 250)
@@ -323,7 +376,9 @@ class ScreenToolCheck(unittest.TestCase):
         self.assertIsNone(self.picture)
         self.assertIsNone(result.image_b64)
         self.assertEqual(self.transport.timeline[-3:], ["window_probe", "window_scroll", 0.4])
-        self.assertEqual(self.records[-1]["state"], "done")
+        self.assertEqual([r["state"] for r in self.records], ["start", "done", "failed"])
+        self.assertEqual((self.records[-1]["op"], self.records[-1]["stage"], self.records[-1]["detail"]),
+                         ("screenshot", "voice", STOP))
 
     def test_initial_wanted_check_stops_input_after_probe(self):
         for op, args in (("click", (1, 1)), ("scroll", (1, 1, -1))):
@@ -547,6 +602,10 @@ class VoiceScreenCheck(unittest.TestCase):
         # The next step has seen the new picture, so its click goes out.
         self.assertTrue(results[2].startswith("Clicked "))
         self.assertEqual(self.transport.timeline.count("window_click"), 2)
+        records = [json.loads(line) for line in (self.data / "computer_actions.jsonl").read_text().splitlines()]
+        self.assertEqual([record["state"] for record in records], ["start", "done", "failed", "start", "done"])
+        self.assertEqual((records[2]["op"], records[2]["stage"], records[2]["detail"]),
+                         ("click", "voice", results[1].removeprefix("Error: ")))
 
     def test_screen_step_limit_is_30_and_plain_step_limit_is_8(self):
         self.start()

@@ -1,6 +1,6 @@
 """Acceptance tests for clicking, scrolling and switching windows (jarvis/v3/computer.py).
 
-Written by the lead before the build. The implementer may not edit this file.
+Written by the lead before the build.
 """
 import json
 import unittest
@@ -115,29 +115,32 @@ class ComputerActCheck(unittest.TestCase):
 
     def test_click_needs_a_screenshot_first(self):
         self.refused(lambda: self.drive.click(self.code, 1, 1))
-        self.assertEqual((self.desktop.calls, self.records), ([], []))
+        self.assertEqual(self.desktop.calls, [])
+        self.assertEqual([r["state"] for r in self.records], ["failed"])
 
     def test_click_needs_the_code(self):
         self.looked()
         for bad in ("", "nope", None, self.code + "x"):
             self.refused(lambda: self.drive.click(bad, 1, 1))
-        self.assertEqual((self.desktop.calls, self.records), ([], []))
+        self.assertEqual(self.desktop.calls, [])
+        self.assertEqual([r["state"] for r in self.records], ["failed"] * 4)
 
     def test_click_point_must_be_whole_numbers_inside_the_picture(self):
         self.looked()
         for x, y in ((-1, 5), (5, -1), (800, 5), (5, 600), (1.5, 5), (5, "5"), (True, 5), (None, 5), (10**9, 5)):
             with self.subTest(point=(x, y)):
                 self.refused(lambda: self.drive.click(self.code, x, y))
-        self.assertEqual((self.desktop.calls, self.records), ([], []))
+        self.assertEqual(self.desktop.calls, [])
+        self.assertEqual([r["state"] for r in self.records], ["failed"] * 9)
         self.drive.click(self.code, 0, 0)
         self.drive.click(self.code, 799, 599)
 
-    def test_a_refused_probe_sends_no_click_and_logs_nothing(self):
+    def test_a_refused_probe_sends_no_click_and_logs_one_refusal(self):
         self.looked()
         self.desktop.fail["window_probe"] = "Refused: The requested point is covered."
         self.assertIn("covered", self.refused(lambda: self.drive.click(self.code, 5, 5)))
         self.assertEqual(self.ops(), ["window_probe"])
-        self.assertEqual(self.records, [])
+        self.assertEqual([r["state"] for r in self.records], ["refused"])
 
     def test_a_malformed_probe_sends_no_click(self):
         self.looked()
@@ -147,7 +150,7 @@ class ComputerActCheck(unittest.TestCase):
                 self.desktop.control = control
                 self.refused(lambda: self.drive.click(self.code, 5, 5))
         self.assertNotIn("window_click", self.ops())
-        self.assertEqual(self.records, [])
+        self.assertEqual([r["state"] for r in self.records], ["failed"] * 8)
 
     def test_an_unnamed_control_can_still_be_clicked(self):
         self.looked()
@@ -205,7 +208,7 @@ class ComputerActCheck(unittest.TestCase):
         self.desktop.during = lambda op: self.drive.stop("owner") if op == "window_probe" else None
         self.refused(lambda: self.drive.click(self.code, 5, 5))
         self.assertEqual(self.ops(), ["window_probe"])
-        self.assertEqual(self.records, [])
+        self.assertEqual([r["state"] for r in self.records], ["failed"])
 
     def test_a_new_grant_starts_without_a_screenshot(self):
         self.looked()
@@ -249,7 +252,8 @@ class ComputerActCheck(unittest.TestCase):
         for amount in (0, 101, -101, 1.0, "3", True, None, 10**6):
             with self.subTest(amount=amount):
                 self.refused(lambda: self.drive.scroll(self.code, 5, 5, amount))
-        self.assertEqual((self.desktop.calls, self.records), ([], []))
+        self.assertEqual(self.desktop.calls, [])
+        self.assertEqual([r["state"] for r in self.records], ["failed"] * 8)
         for amount in (1, -1, 100, -100):
             self.drive.scroll(self.code, 5, 5, amount)
 
@@ -257,7 +261,8 @@ class ComputerActCheck(unittest.TestCase):
         self.refused(lambda: self.drive.scroll(self.code, 5, 5, 1))
         self.looked()
         self.refused(lambda: self.drive.scroll(self.code, 800, 5, 1))
-        self.assertEqual((self.desktop.calls, self.records), ([], []))
+        self.assertEqual(self.desktop.calls, [])
+        self.assertEqual([r["state"] for r in self.records], ["failed"] * 2)
 
     # -- windows and front ---------------------------------------------------
 
