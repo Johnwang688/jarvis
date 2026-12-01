@@ -108,7 +108,7 @@ class Serving(Base):
             self.assertEqual(rules.get("default-src"), ["'none'"], path)
         _, headers, _ = self.get(d, "/")
         rules = {p.split()[0]: p.split()[1:] for p in headers["Content-Security-Policy"].split(";") if p.strip()}
-        self.assertEqual(rules["script-src"], ["'self'"])
+        self.assertEqual(rules["script-src"], ["'self'", "'wasm-unsafe-eval'"])
         self.assertEqual(rules["connect-src"], ["'self'"])
         self.assertEqual(rules["style-src"], ["'self'", "'unsafe-inline'"])
         self.assertEqual(rules["img-src"], ["'self'", "data:"])

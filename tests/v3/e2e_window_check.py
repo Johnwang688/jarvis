@@ -23,7 +23,7 @@ WAIT_MS = 8_000
 APPROVALS = "/v3/owner/approvals"
 APPROVAL_ANSWER = APPROVALS + "/answer"
 CSP_DIRECTIVES = {
-    "frame-ancestors": ["'none'"], "default-src": ["'none'"], "script-src": ["'self'"],
+    "frame-ancestors": ["'none'"], "default-src": ["'none'"], "script-src": ["'self'", "'wasm-unsafe-eval'"],
     "worker-src": ["'self'"], "connect-src": ["'self'"], "style-src": ["'self'", "'unsafe-inline'"],
     "img-src": ["'self'", "data:"], "font-src": ["'self'", "data:"], "manifest-src": ["'self'"],
     "base-uri": ["'none'"], "form-action": ["'none'"], "object-src": ["'none'"],
@@ -276,7 +276,9 @@ class Window(unittest.TestCase):
         for title in ("T3", "Chat", "Feed", "Vault", "Skills", "Cron", "Status"):
             panel = self.page.get_by_role("region", name=title, exact=True)
             self.expect(panel.get_by_role("heading", level=2, name=title)).to_be_visible()
-        self.expect(self.page.locator("canvas[data-orb]")).to_be_visible()
+        self.expect(self.page.locator("#orb [data-orb='rust'], #orb[data-orb='fallback'] canvas")).to_be_visible()
+        text = self.page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--text').trim()")
+        self.assertEqual(text, "#e4e9ec")
         self.expect(self.feed_panel.get_by_text("No open briefs.", exact=True)).to_be_visible()
         status = self.page.get_by_role("region", name="Status", exact=True)
         self.expect(status.get_by_role("status")).to_have_text("Running")

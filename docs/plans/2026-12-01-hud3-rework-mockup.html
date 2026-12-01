@@ -1,0 +1,179 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HUD v3 rework mockup</title>
+<style>
+.mk{--bg:#020509;--pane:rgba(7,11,15,.86);--pane2:rgba(14,21,27,.9);--rim:rgba(255,255,255,.11);--rim2:rgba(255,255,255,.2);
+--text:#e4e9ec;--text2:#c3cdd2;--muted:#8a9aa2;--accent:#6fc3df;--accent-hi:#a3dbee;--accent-soft:rgba(111,195,223,.13);--accent-line:rgba(111,195,223,.5);
+--amber:#f4b650;--amber-soft:rgba(244,182,80,.12);--red:#f27474;--red-soft:rgba(242,116,116,.12);--green:#78d8a3;
+--sheen:linear-gradient(160deg,rgba(255,255,255,.06),rgba(255,255,255,.01) 40%,rgba(255,255,255,0));--r:10px;
+font-family:"Segoe UI",Inter,system-ui,sans-serif;color:var(--text);font-size:13px;line-height:1.35}
+.mk *{box-sizing:border-box;margin:0;padding:0}
+.label{font:600 11px/1.3 var(--font-sans,system-ui);letter-spacing:.06em;text-transform:uppercase;color:var(--muted-foreground,#888);margin:22px 0 8px}
+h3.dir{font:650 17px/1.3 var(--font-sans,system-ui);margin:0 0 4px}
+p.sum{color:var(--muted-foreground,#999);font-size:13.5px;line-height:1.5;margin:0 0 10px;max-width:70ch}
+ul.notes{font-size:13px;line-height:1.5;color:var(--foreground);margin:10px 0 6px 18px}
+ul.notes li{margin:3px 0}
+.frame{width:100%;overflow:hidden;border-radius:var(--radius,10px);border:1px solid var(--border,#333)}
+.mk.canvas{width:1280px;height:800px;transform-origin:0 0;position:relative;overflow:hidden;
+background:radial-gradient(55% 45% at 12% 8%,rgba(40,130,160,.16),transparent 70%),radial-gradient(45% 55% at 92% 18%,rgba(80,60,160,.12),transparent 70%),radial-gradient(70% 45% at 60% 100%,rgba(20,110,100,.13),transparent 70%),var(--bg);
+padding:14px;display:grid;gap:12px}
+.mk .pane{background:var(--sheen),var(--pane);border:1px solid var(--rim);border-radius:var(--r);box-shadow:inset 0 1px 0 rgba(255,255,255,.07);min-height:0;overflow:hidden}
+.mk .ph{display:flex;align-items:center;gap:8px;padding:10px 12px 6px;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.mk .ph .sp{flex:1}
+.mk .top{display:flex;align-items:center;gap:12px;height:44px}.mk .top rust-anim{margin:-7px -4px -7px -6px}
+.mk rust-anim{display:block;flex:none}
+.mk .title{font-weight:700;font-size:16px;letter-spacing:.02em}
+.mk .pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;border:1px solid var(--rim2);background:var(--pane2);font-size:12px;color:var(--text2);white-space:nowrap}
+.mk .pill.amber{border-color:rgba(244,182,80,.55);color:var(--amber);background:var(--amber-soft)}
+.mk .dot{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+.mk .dot.run{color:var(--accent);box-shadow:0 0 6px var(--accent)}
+.mk .dot.wait{color:var(--amber)}.mk .dot.err{color:var(--red)}.mk .dot.done{color:var(--green)}
+.mk .tag{font-size:11px;color:var(--muted);border:1px solid var(--rim);border-radius:5px;padding:0 5px;white-space:nowrap}
+.mk .btn{display:inline-flex;align-items:center;gap:5px;font-size:12px;padding:4px 10px;border-radius:7px;border:1px solid var(--rim2);background:rgba(255,255,255,.04);color:var(--text2);white-space:nowrap}
+.mk .btn.amb{border-color:rgba(244,182,80,.6);background:var(--amber-soft);color:var(--amber)}
+.mk .muted{color:var(--muted)}.mk .small{font-size:11.5px}
+.mk .tabs{display:flex;gap:4px}.mk .tab{padding:6px 14px;border-radius:8px;color:var(--muted);font-size:13px}
+.mk .tab.on{background:var(--accent-soft);color:var(--accent-hi);box-shadow:inset 0 0 0 1px var(--accent-line)}
+.mk .card{border:1px solid var(--rim);border-radius:9px;background:rgba(255,255,255,.03);padding:9px 10px;display:grid;gap:6px}
+.mk .card.wait{border-color:rgba(244,182,80,.45);background:linear-gradient(var(--amber-soft),rgba(244,182,80,.03))}
+.mk .card.sel{border-color:var(--accent-line);box-shadow:0 0 0 1px var(--accent-line) inset;background:var(--accent-soft)}
+.mk .row{display:flex;align-items:center;gap:7px;min-width:0}
+.mk .grow{flex:1;min-width:0}.mk .ell{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mk .msg{padding:8px 10px;border-radius:9px;max-width:88%;font-size:12.5px;line-height:1.4}
+.mk .msg.me{align-self:flex-end;background:var(--accent-soft);border:1px solid var(--accent-line)}
+.mk .msg.j{align-self:flex-start;background:rgba(255,255,255,.045);border:1px solid var(--rim)}
+.mk .thinking{align-self:flex-start;display:flex;align-items:center;gap:8px;color:var(--accent-hi);font-size:12.5px}
+.mk .compose{margin:8px;border:1px solid var(--rim2);border-radius:9px;padding:9px 10px;color:var(--muted);display:flex;gap:8px;align-items:center;background:rgba(0,0,0,.3)}
+.mk .col{display:flex;flex-direction:column;gap:8px;padding:6px 10px 10px;min-height:0}
+.mk .count{font-size:11px;color:var(--text2);background:rgba(255,255,255,.08);padding:0 6px;border-radius:999px}
+.mk .kv{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;font-size:12px}
+.mk .kv span:nth-child(odd){color:var(--muted)}
+.mk .navi{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:7px;color:var(--text2);font-size:12.5px}
+.mk .navi.on{background:var(--accent-soft);color:var(--accent-hi)}
+.mk .search{border:1px solid var(--rim2);border-radius:8px;padding:6px 10px;color:var(--muted);font-size:12px;background:rgba(0,0,0,.3)}
+.mk .bar{height:5px;border-radius:3px;background:rgba(255,255,255,.08);overflow:hidden}.mk .bar > i{display:block;height:100%;background:var(--accent)}
+.mk .md{font-size:12.5px;line-height:1.55;color:var(--text2)}.mk .md b{color:var(--text)}
+.mk .tmsg{border-left:2px solid var(--rim2);padding:2px 0 2px 10px;display:grid;gap:2px}
+.mk .tmsg.you{border-color:var(--accent-line)}
+.mk .who{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+.mk code{font-family:var(--font-mono,ui-monospace,monospace);font-size:11.5px;color:var(--text)}
+</style></head><body>
+
+<div class="label" style="margin-top:0">Direction B · revised</div>
+<h3 class="dir">Work: list and detail</h3>
+<p class="sum">Darker background with more opaque panes, so text stands out more. The text is a soft white (#e4e9ec), not pure white. The rust-anim orb replaces the old Jarvis orb in the top bar, and a small one is the chat's thinking indicator.</p>
+<div class="frame"><div class="mk canvas" style="grid-template-rows:44px 1fr;grid-template-columns:310px 1fr 320px">
+  <div class="top" style="grid-column:1/-1">
+    <rust-anim name="orb" size="58" color-a="#d9f4fc" color-b="#6fc3df" scale="1.35" particle-size="1.7" brightness="1.4" wander="0" interact="0"></rust-anim>
+    <div class="title">J.A.R.V.I.S.</div>
+    <div class="tabs" style="margin-left:18px"><span class="tab on">Work</span><span class="tab">Vault</span><span class="tab">Skills</span><span class="tab">Cron</span></div>
+    <span style="flex:1"></span>
+    <span class="pill amber"><span class="dot"></span>3 need you</span>
+    <span class="pill">🎙 Voice</span><span class="pill"><span class="dot done"></span>up 6h 12m</span>
+  </div>
+  <div class="pane" style="display:flex;flex-direction:column">
+    <div style="padding:10px"><div class="search">Filter threads…</div></div>
+    <div class="ph" style="padding-top:2px"><span class="dot wait"></span>Needs you<span class="count">2</span></div>
+    <div class="col" style="gap:6px">
+      <div class="card sel"><div class="row"><span class="dot wait"></span><span class="grow ell">Fix cron retry backoff</span><span class="small muted">4m</span></div><div class="row small muted"><span class="tag">jarvis</span>replied, waiting on you</div></div>
+      <div class="card"><div class="row"><span class="dot wait"></span><span class="grow ell">Autonomous path tuning</span><span class="small muted">22m</span></div><div class="row small muted"><span class="tag">robotics</span>T3 is asking (1)</div></div>
+    </div>
+    <div class="ph"><span class="dot run"></span>Running<span class="count">4</span></div>
+    <div class="col" style="gap:6px">
+      <div class="card"><div class="row"><span class="dot run"></span><span class="grow ell">Voice: end-of-command detection</span><span class="small muted">12m</span></div></div>
+      <div class="card"><div class="row"><span class="dot run"></span><span class="grow ell">HUD rework plan</span><span class="small muted">3m</span></div></div>
+      <div class="card"><div class="row"><span class="dot run"></span><span class="grow ell">Tag search index</span><span class="small muted">41m</span></div></div>
+      <div class="card"><div class="row"><span class="dot run"></span><span class="grow ell">Driver deadband sweep</span><span class="small muted">1h</span></div></div>
+    </div>
+    <div class="ph"><span class="dot done"></span>Done today<span class="count">2</span></div>
+    <div class="col" style="gap:6px">
+      <div class="card"><div class="row"><span class="dot err"></span><span class="grow ell">Flaky login test</span><span class="small muted">2h</span></div></div>
+      <div class="card"><div class="row"><span class="dot done"></span><span class="grow ell">Add offline sync</span><span class="small muted">3h</span></div></div>
+    </div>
+  </div>
+  <div class="pane" style="display:flex;flex-direction:column;padding:16px 20px;gap:14px">
+    <div class="row"><span class="tag">jarvis</span><span class="pill amber"><span class="dot"></span>waiting on you</span></div>
+    <div style="font-size:20px;font-weight:650">Fix cron retry backoff</div>
+    <div class="kv"><span>Started</span><span>Today 14:02 · 38 min</span><span>Branch</span><span><code>jarvis/cron-retry</code></span><span>Model</span><span>Codex · GPT-6.2 Sol</span><span>Runs</span><span>3</span></div>
+    <div class="ph" style="padding:6px 0 0">Latest messages</div>
+    <div style="display:grid;gap:12px">
+      <div class="tmsg you"><span class="who">You · 38m</span><span class="md">Cron jobs retry too fast after a failure. Add exponential backoff, capped at 10 minutes.</span></div>
+      <div class="tmsg"><span class="who">Thread · 15m</span><span class="md">Added backoff in <code>jobs.py</code>, doubling from 30 s up to 10 min, and a test for the cap.</span></div>
+      <div class="tmsg"><span class="who">Thread · 4m</span><span class="md">Tests pass: <b>212 passed, 0 failed</b>. Should I also reset the backoff after one success, or after three in a row?</span></div>
+    </div>
+    <div class="grow"></div>
+    <div class="compose" style="margin:0">Reply to this thread… <span class="grow"></span><span class="small">Sends now as its next turn ↵</span></div>
+  </div>
+  <div style="display:grid;grid-template-rows:auto 1fr;gap:12px;min-height:0">
+    <div class="pane"><div class="ph">Briefs<span class="count">1</span></div>
+      <div class="col"><div class="card wait"><div>Merge #531 voice log retention?</div><div class="small muted">Recommend: merge. Review passed.</div><div class="row"><span class="btn amb">Approve</span><span class="btn">Not now</span></div></div></div></div>
+    <div class="pane" style="display:flex;flex-direction:column">
+      <div class="ph">Jarvis<span class="sp"></span><span class="btn">New chat</span></div>
+      <div class="col" style="flex:1;justify-content:flex-end">
+        <div class="msg me">Why is the cron thread waiting?</div>
+        <div class="msg j">It finished and asked whether to reset the backoff after one success or three.</div>
+        <div class="msg me">What would you pick?</div>
+        <div class="thinking"><rust-anim name="orb" size="40" color-a="#d9f4fc" color-b="#6fc3df" speed="2" turbulence="3" scale="1.35" particle-size="1.9" brightness="1.5" wander="0" interact="0"></rust-anim>Thinking…</div>
+      </div>
+      <div class="compose">Message Jarvis…<span class="grow"></span>🎙</div>
+    </div>
+  </div>
+</div></div>
+<ul class="notes">
+<li>The detail panel uses what <code>WorkService.show()</code> already returns: status, model, run count and the latest messages. There's no Stop or Open in T3 button, because the T3 CLI has no command for either.</li>
+<li>The reply box sends straight to the thread, as you decided. T3 queues it as the thread's next turn.</li>
+<li>The small orb appears in place of Jarvis's next reply while a turn runs, and goes away when the reply starts streaming. The top-bar orb stays idle.</li>
+</ul>
+
+<div class="label">Shared views</div>
+<h3 class="dir">Vault and Skills</h3>
+<p class="sum">Vault entries can be edited and archived from here. Skills is read-only. The same darker colours are used.</p>
+<div class="frame"><div class="mk canvas" style="grid-template-rows:44px 1fr;grid-template-columns:200px 360px 1fr 330px">
+  <div class="top" style="grid-column:1/-1">
+    <rust-anim name="orb" size="58" color-a="#d9f4fc" color-b="#6fc3df" scale="1.35" particle-size="1.7" brightness="1.4" wander="0" interact="0"></rust-anim>
+    <div class="title">J.A.R.V.I.S.</div>
+    <div class="tabs" style="margin-left:18px"><span class="tab">Work</span><span class="tab on">Vault</span><span class="tab">Skills</span><span class="tab">Cron</span></div></div>
+  <div class="pane" style="padding:8px 6px;display:flex;flex-direction:column;gap:2px">
+    <div class="ph">Kinds</div>
+    <div class="navi on">All <span class="grow"></span><span class="count">48</span></div>
+    <div class="navi">People <span class="grow"></span><span class="muted small">9</span></div>
+    <div class="navi">Projects <span class="grow"></span><span class="muted small">7</span></div>
+    <div class="navi">Preferences <span class="grow"></span><span class="muted small">14</span></div>
+    <div class="navi">Style <span class="grow"></span><span class="muted small">5</span></div>
+    <div class="navi">Facts <span class="grow"></span><span class="muted small">10</span></div>
+    <div class="navi">Commitments</div>
+    <div class="navi">About you</div>
+  </div>
+  <div class="pane" style="display:flex;flex-direction:column">
+    <div style="padding:10px"><div class="search">Search memory…</div></div>
+    <div class="col" style="gap:6px">
+      <div class="card sel"><div class="row"><span class="tag">preference</span><span class="grow"></span><span class="small muted">Nov 28</span></div><div>Short answers, plain words</div><div class="small muted ell">Lead with the answer; no filler words.</div></div>
+      <div class="card"><div class="row"><span class="tag">project</span><span class="grow"></span><span class="small muted">Nov 26</span></div><div>robotics: season build plan</div></div>
+      <div class="card"><div class="row"><span class="tag">style</span><span class="grow"></span><span class="small muted">Nov 22</span></div><div>Commit subjects end with the version</div></div>
+      <div class="card"><div class="row"><span class="tag">fact</span><span class="grow"></span><span class="small muted">Nov 19</span></div><div>Quiet hours are 23:00–07:00</div></div>
+    </div>
+  </div>
+  <div class="pane" style="padding:18px 22px;display:flex;flex-direction:column;gap:12px">
+    <div class="row"><span class="tag">preference</span><span class="grow"></span><span class="btn">Edit</span><span class="btn">Archive…</span></div>
+    <div style="font-size:19px;font-weight:650">Short answers, plain words</div>
+    <div class="kv"><span>Source</span><span>chat, Nov 28</span><span>Updated</span><span>2026-11-28</span><span>Status</span><span>active</span></div>
+    <div class="md">Lead with the answer. Use <b>plain words</b> and short sentences. Leave out filler, and explain a technical term the first time it comes up.</div>
+  </div>
+  <div class="pane" style="display:flex;flex-direction:column">
+    <div class="ph">Skills<span class="sp"></span><span class="muted" style="text-transform:none;letter-spacing:0">12 active · 2 stale</span></div>
+    <div class="col" style="gap:7px">
+      <div class="card"><div class="row"><b class="grow">morning-brief</b><span class="small muted">31 uses</span></div><div class="bar"><i style="width:92%"></i></div><div class="small muted">last used today</div></div>
+      <div class="card"><div class="row"><b class="grow">pr-review</b><span class="small muted">18 uses</span></div><div class="bar"><i style="width:64%"></i></div><div class="small muted">refined today</div></div>
+      <div class="card"><div class="row"><b class="grow">inbox-triage</b><span class="small muted">14 uses</span></div><div class="bar"><i style="width:48%"></i></div><div class="small muted">last used 2d ago</div></div>
+      <div class="card" style="opacity:.6"><div class="row"><b class="grow">trip-planner</b><span class="tag">stale</span></div><div class="small muted">unused 26 days</div></div>
+    </div>
+  </div>
+</div></div>
+
+<script>
+function fit(){document.querySelectorAll('.frame').forEach(f=>{const c=f.firstElementChild;const s=f.clientWidth/1280;c.style.transform='scale('+s+')';f.style.height=(800*s)+'px';});}
+new ResizeObserver(fit).observe(document.body);fit();
+</script>
+<style>.mk rust-anim{border-radius:50%;background:radial-gradient(circle,#d9f4fc 0 12%,rgba(111,195,223,.55) 30%,transparent 68%)}</style>
+<!-- Static copy: the orbs are placeholders. The real orb is rust-anim (plan package P1). -->
+</body></html>
