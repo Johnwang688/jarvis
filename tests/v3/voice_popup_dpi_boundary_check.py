@@ -21,6 +21,7 @@ class HookPoint(unittest.TestCase):
                 user.WindowFromPoint.return_value = hit
                 self.assertFalse(api.is_popup_at(300, 200))
                 self.assertEqual(user.SetThreadDpiAwarenessContext.call_args_list, [call(-4)])
+                user.WindowFromPoint.assert_not_called()
 
     def test_another_window_covering_the_point_is_rejected(self):
         api = _Win32()
