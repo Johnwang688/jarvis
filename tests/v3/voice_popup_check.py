@@ -419,6 +419,30 @@ class FakeWin32:
 
 
 class Window(unittest.TestCase):
+    def test_hook_point_lookup_uses_physical_coordinates(self):
+        # Low-level hook callbacks run in the process DPI awareness (unaware), so
+        # the lookup must switch to per-monitor v2 for physical hook points and
+        # restore the previous context, even when the lookup fails.
+        api = popup._Win32()
+        api.hwnd = 9
+        user = api.user = Mock()
+        contexts = ["unaware"]
+
+        def set_context(context):
+            previous, contexts[-1:] = contexts[-1], [context]
+            return previous
+
+        user.SetThreadDpiAwarenessContext.side_effect = set_context
+        user.WindowFromPoint.side_effect = lambda point: 9 if contexts[-1] == -4 else None
+        self.assertTrue(api.is_popup_at(570, 1425))
+        self.assertEqual(contexts, ["unaware"])
+        point = user.WindowFromPoint.call_args.args[0]
+        self.assertEqual((point.x, point.y), (570, 1425))
+        user.WindowFromPoint.side_effect = OSError
+        with self.assertRaises(OSError):
+            api.is_popup_at(1, 2)
+        self.assertEqual(contexts, ["unaware"])
+
     def test_native_cursor_and_missing_hook_messages(self):
         api = popup._Win32()
         user, gdi, kernel = Mock(), Mock(), Mock()

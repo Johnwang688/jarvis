@@ -371,7 +371,16 @@ class _Win32:
             self.hook = None
 
     def is_popup_at(self, x, y):
-        return self.user.WindowFromPoint(w.POINT(x, y)) == self.hwnd
+        # Windows runs low-level hook callbacks in the process DPI awareness
+        # (unaware for this helper), not this thread's per-monitor context.
+        # Hook points are physical, so an unaware lookup on a scaled display
+        # misses the pop-up and every click on it would be ignored.
+        previous = self.user.SetThreadDpiAwarenessContext(-4)
+        try:
+            return self.user.WindowFromPoint(w.POINT(x, y)) == self.hwnd
+        finally:
+            if previous:
+                self.user.SetThreadDpiAwarenessContext(previous)
 
     def wake(self):
         self._check(self.kernel.SetEvent(self.signal))
