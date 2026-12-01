@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from email import errors as header_errors
 from functools import partial
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 import re
@@ -22,12 +24,15 @@ if TYPE_CHECKING:
     from .chat import ChatService
     from .feed import Feed
     from .proposals import ProposalStore
-    from .work import Ledger, Registry
+    from .skill_store import SkillStore
+    from .vault import Vault
+    from .work import Ledger, Registry, WorkService
 
 
 MAX_BODY = 64 * 1024
 FEED_LOCK_TIMEOUT = 2.0
 WORK_THREAD_CAP = 50
+WORK_SHOW_TIMEOUT = 8.0
 _PROPOSAL_REF = re.compile(r"[0-9a-f]{32}:[0-9a-f]{64}")
 _MALFORMED_HEADERS = (
     header_errors.FirstHeaderLineIsContinuationDefect,
@@ -45,6 +50,9 @@ class Route:
     with_chat: bool = field(default=False, kw_only=True)
     with_data_dir: bool = field(default=False, kw_only=True)
     with_work: bool = field(default=False, kw_only=True)
+    with_work_service: bool = field(default=False, kw_only=True)
+    with_vault: bool = field(default=False, kw_only=True)
+    with_skills: bool = field(default=False, kw_only=True)
     with_proposals: bool = field(default=False, kw_only=True)
     with_voice_helper: bool = field(default=False, kw_only=True)
     with_voice_panel: bool = field(default=False, kw_only=True)
@@ -54,6 +62,9 @@ class Route:
     def run(self, body: dict | None, get_feed: Callable[[], Feed],
             chat: ChatService | None = None, *, data_dir: Path | None = None,
             get_work: Callable[[], tuple[Registry, Ledger]] | None = None,
+            get_work_service: Callable[[], WorkService] | None = None,
+            get_vault: Callable[[], Vault] | None = None,
+            get_skills: Callable[[], SkillStore] | None = None,
             get_proposals: Callable[[], ProposalStore] | None = None,
             voice_helper: Callable | None = None,
             voice_panel: Callable | None = None,
@@ -69,6 +80,12 @@ class Route:
             return self.handler(body, voice_helper)
         if self.with_work:
             return self.handler(body, get_work)
+        if self.with_work_service:
+            return self.handler(body, get_work_service)
+        if self.with_vault:
+            return self.handler(body, get_vault)
+        if self.with_skills:
+            return self.handler(body, get_skills)
         if self.with_data_dir:
             return self.handler(body, data_dir)
         if self.with_chat:
@@ -169,6 +186,184 @@ def _work_snapshot(body, get_work):
             for thread in threads
         ],
     }
+
+
+def _string_field(body, key):
+    if isinstance(body, dict) and body.keys() == {key} and isinstance(body[key], str):
+        return body[key]
+    return None
+
+
+
+def _work_show(body, get_work_service):
+    from jarvis.untrusted import strip_invisible
+    from .t3_client import T3Error
+    from .work import WorkError
+
+    thread_id = _string_field(body, "thread_id")
+    if thread_id is None:
+        return 400, {"error": "Expected a thread ID."}
+
+    try:
+        service = get_work_service()
+        thread = next((thread for thread in service.threads() if thread.thread_id == thread_id), None)
+        if thread is None:
+            return 404, {"error": "Work thread not found."}
+        state = service.show(thread_id, messages=6)
+    except (WorkError, T3Error) as exc:
+        # WorkService wraps T3Error in WorkError while retaining the exception context.
+        t3_error = exc if isinstance(exc, T3Error) else exc.__cause__ or exc.__context__
+        if isinstance(t3_error, T3Error) and t3_error.kind == "missing":
+            return 503, {"error": "T3 is unavailable."}
+        return 502, {"error": "Work detail is unavailable."}
+
+    return 200, {
+        "thread_id": state.thread_id,
+        "status": state.status,
+        "waiting_on_owner": state.waiting_on_owner,
+        "pending_requests": state.pending_requests,
+        "provider": state.provider,
+        "model": state.model,
+        "run_count": state.run_count,
+        "settled_at": state.settled_at,
+        "branch": thread.branch if thread.branch is not None else None,
+        "started_at": thread.started_at,
+        "title": thread.title,
+        "project": thread.project,
+        "drive": thread.drive,
+        "messages": [{"role": role,
+                      "text": strip_invisible(text)[:4096]}
+                     for role, text in state.messages],
+    }
+
+
+def _vault_location(location):
+    return {"ref": location.ref, "kind": location.kind, "name": location.name}
+
+
+def _vault_list(body, get_vault):
+    from .vault import VaultError, safe_summary
+
+    try:
+        vault = get_vault()
+        rows = vault.entries()
+        refs = {location.ref for location, _ in rows}
+        for ref in ("USER", "commitments"):
+            if ref not in refs:
+                try:
+                    entry = vault.read(ref)
+                except (FileNotFoundError, VaultError):
+                    continue
+                rows.append((entry.location, entry))
+    except (OSError, VaultError):
+        return 503, {"error": "Vault is unavailable."}
+
+    entries = []
+    for location, entry in rows:
+        row = dict(_vault_location(location), readable=entry is not None)
+        if entry is not None:
+            row.update(description=safe_summary(entry.description),
+                       updated=entry.updated, status=entry.status)
+        entries.append(row)
+    return 200, {"entries": entries}
+
+
+def _vault_read(body, get_vault):
+    from .vault import VaultError
+
+    ref = _string_field(body, "ref")
+    if ref is None:
+        return 400, {"error": "Expected a vault reference."}
+    try:
+        entry = get_vault().read(ref)
+    except (VaultError, FileNotFoundError, UnicodeError):
+        return 404, {"error": "Vault entry not found."}
+    except OSError:
+        return 503, {"error": "Vault is unavailable."}
+
+    return 200, dict(
+        _vault_location(entry.location),
+        description=entry.description,
+        source=entry.source,
+        updated=entry.updated,
+        status=entry.status,
+        replaced_by=entry.replaced_by,
+        body=entry.body,
+        # A root entry synthesized by Vault.read has no on-disk revision.
+        revision=sha256(entry.revision or b"").hexdigest(),
+    )
+
+
+def _skills_list(body, get_skills):
+    from jarvis.tools.secrets import is_credential_name
+    from .skill_curator import _STATE, _activity, _state
+    from .skill_store import _MAIN, _USAGE, _header, _read, _usage
+
+    try:
+        store = get_skills()
+        skills = []
+        # SkillStore.records() opens an initializing operation, which runs link recovery; viewing
+        # the list must never install or repair a provider skill link, so skip initialization.
+        with store._operation(initialize=False) as op:
+            if op.root_fd is None:
+                return 200, {"skills": skills}
+            applied = {}
+            for row in op.records(visible_only=True):
+                if op.status(row) == "applied" and not is_credential_name(row["skill"]):
+                    applied[row["id"]] = row
+            _, lives = _activity(applied)
+            data, _ = op.read_sidecar(_USAGE)
+            usage = {} if data is None else _usage(data)
+            data, _ = op.read_sidecar(_STATE)
+            stale = _state(data)["stale"]
+            for name, life in lives.items():
+                try:
+                    with ExitStack() as stack:
+                        skill = op.learned(stack, name)
+                        if skill is None or op.owner(name) is not None:
+                            continue
+                        _, fields = _header(_read(skill, _MAIN).decode(), name)
+                except (FileNotFoundError, ValueError, UnicodeError):
+                    continue  # one damaged skill (missing or unparseable) is left out; the rest still list
+                status = "stale" if stale.get(name) == life else "active"
+                if fields["locked"] == "true":
+                    status = "locked"
+                elif fields["pinned"] == "true":
+                    status = "pinned"
+                used = usage.get(name, {})
+                skills.append({"name": name, "description": fields["description"],
+                               "uses": used.get("count", 0), "last_used": used.get("last_used"),
+                               "status": status})
+    except FileNotFoundError:
+        return 200, {"skills": []}  # no skill store yet; viewing never creates it
+    except (OSError, ValueError, OverflowError, RecursionError):
+        return 503, {"error": "Skill store is unavailable."}
+    return 200, {"skills": sorted(skills, key=lambda skill: (-skill["uses"], skill["name"]))}
+
+
+def _skills_read(body, get_skills):
+    from jarvis.tools.secrets import is_credential_name
+    from .skill_store import StoreBusy, StoreError, _MAIN, _leaf
+
+    name = _string_field(body, "name")
+    if name is None:
+        return 400, {"error": "Expected a skill name."}
+    try:
+        _leaf(name)
+    except StoreError:
+        return 400, {"error": "Invalid skill name."}
+    missing = 404, {"error": "Skill not found."}
+    if is_credential_name(name):
+        return missing
+    try:
+        text = get_skills()._view(name, _MAIN, {}, readonly=True)
+    except StoreBusy:
+        return 503, {"error": "Skill store is busy."}
+    except (StoreError, FileNotFoundError, UnicodeError):
+        return missing
+    except OSError:
+        return 503, {"error": "Skill store is unavailable."}
+    return 200, {"name": name, "text": text}
 
 
 def _feed_answer(body, feed):
@@ -385,6 +580,11 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/v3/owner/computer"): Route(_computer_control, with_computer=True),
     ("POST", "/v3/owner/computer/do"): Route(_computer_do, with_computer=True),
     ("GET", "/v3/owner/work"): Route(_work_snapshot, with_work=True),
+    ("POST", "/v3/owner/work/show"): Route(_work_show, with_work_service=True),
+    ("GET", "/v3/owner/vault"): Route(_vault_list, with_vault=True),
+    ("POST", "/v3/owner/vault/read"): Route(_vault_read, with_vault=True),
+    ("GET", "/v3/owner/skills"): Route(_skills_list, with_skills=True),
+    ("POST", "/v3/owner/skills/read"): Route(_skills_read, with_skills=True),
     ("GET", "/v3/owner/feed"): Route(_feed_snapshot, with_feed=True),
     ("POST", "/v3/owner/feed/answer"): Route(_feed_answer, with_feed=True),
     ("POST", "/v3/owner/feed/feedback"): Route(_feed_feedback, with_feed=True),

@@ -15,6 +15,11 @@ const paths = {
 } as const;
 
 const windowPaths = {
+  workShow: "/v3/owner/work/show",
+  vault: "/v3/owner/vault",
+  vaultRead: "/v3/owner/vault/read",
+  skills: "/v3/owner/skills",
+  skillsRead: "/v3/owner/skills/read",
   voice: "/v3/owner/voice",
   voiceSettings: "/v3/owner/voice/settings",
   voiceHelper: "/v3/owner/voice/helper",
