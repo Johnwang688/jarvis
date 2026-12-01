@@ -109,6 +109,7 @@ def _decode_route_body(data: bytes) -> dict:
 def _status_handler(data_dir: Path, hud_dir: Path | None = None,
                     scheduler: Scheduler | None = None,
                     chat: ChatService | None = None, *, work=None, proposals=None,
+                    work_service=None, vault=None, skills=None,
                     phone_status=None, get_feed=None, voice_status=None,
                     voice_helper=None, voice_panel=None, browser_status=None,
                     computer=None, bridge_start=None) -> type[BaseHTTPRequestHandler]:
@@ -131,6 +132,26 @@ def _status_handler(data_dir: Path, hud_dir: Path | None = None,
         return Registry(root / "projects.json"), Ledger(root / "threads.jsonl")
 
     get_work = default_work if work is None else work
+
+    def default_work_service():
+        from .t3_client import T3
+
+        registry, ledger = get_work()
+        return WorkService(registry=registry, ledger=ledger, t3=T3(timeout=owner_routes.WORK_SHOW_TIMEOUT))
+
+    def default_vault():
+        from .vault import Vault
+
+        return Vault()
+
+    def default_skills():
+        from .skill_store import SkillStore
+
+        return SkillStore()
+
+    get_work_service = default_work_service if work_service is None else work_service
+    get_vault = default_vault if vault is None else vault
+    get_skills = default_skills if skills is None else skills
     if get_feed is None:
         get_feed = default_feed
 
@@ -251,6 +272,8 @@ def _status_handler(data_dir: Path, hud_dir: Path | None = None,
         def _run_route(self, body):
             try:
                 status, payload = self._route.run(body, get_feed, chat, data_dir=data_dir, get_work=get_work,
+                                                  get_work_service=get_work_service, get_vault=get_vault,
+                                                  get_skills=get_skills,
                                                   get_proposals=get_proposals, voice_helper=voice_helper,
                                                   voice_panel=voice_panel, computer=computer,
                                                   bridge_start=bridge_start)
@@ -368,6 +391,7 @@ def _prepare_data_dir(path: Path) -> None:
 class Daemon:
     def __init__(self, port: int | None = None, data_dir: Path | None = None,
                  hud_dir: Path | None = None, *, jobs=None, chat=None, work=None, proposals=None,
+                 work_service=None, vault=None, skills=None,
                  phone_port: int | None = None, phone_host=_CONFIGURED_PHONE_HOST, voice_link_port=None,
                  browser: BrowserService | None = None, desktop_port: int | None = None):
         self._requested_port = config.V3_API_PORT if port is None else port
@@ -387,6 +411,9 @@ class Daemon:
                                       log=ComputerActionLog(self._data_dir))
         self._hud_dir = None if hud_dir is None else Path(hud_dir)
         self._work = work
+        self._work_service = work_service
+        self._vault = vault
+        self._skills = skills
         self._proposals = proposals
         self._chats_root = self._data_dir / "chats"
         self._owns_chat = chat is None
@@ -806,7 +833,8 @@ class Daemon:
                     self._voice_settings = voice_settings.load(self._data_dir)
                     self._voice_brain, self._voice_turns, self._voice_session = self._new_voice()
             handler = _status_handler(self._data_dir, self._hud_dir, self._scheduler, self._chat,
-                                      work=self._work, proposals=self._proposals, phone_status=self._phone_status,
+                                      work=self._work, work_service=self._work_service, vault=self._vault,
+                                      skills=self._skills, proposals=self._proposals, phone_status=self._phone_status,
                                       get_feed=self._get_feed, voice_status=self._voice_status,
                                       voice_helper=self._voice_helper, voice_panel=self._voice_panel,
                                       browser_status=self.browser.status, computer=self.computer,
