@@ -376,11 +376,12 @@ class _Win32:
         # Hook points are physical, so an unaware lookup on a scaled display
         # misses the pop-up and every click on it would be ignored.
         previous = self.user.SetThreadDpiAwarenessContext(-4)
+        if not previous:
+            return False  # An unaware lookup could match a different physical point.
         try:
             return self.user.WindowFromPoint(w.POINT(x, y)) == self.hwnd
         finally:
-            if previous:
-                self.user.SetThreadDpiAwarenessContext(previous)
+            self.user.SetThreadDpiAwarenessContext(previous)
 
     def wake(self):
         self._check(self.kernel.SetEvent(self.signal))

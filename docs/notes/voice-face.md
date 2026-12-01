@@ -37,7 +37,8 @@ not the popup thread's per-monitor v2. The hook's physical point therefore
 went to an unaware `WindowFromPoint`, which returned no window, and
 `_mouse` returned without logging a drop. `_Win32.is_popup_at` now switches
 the thread to per-monitor v2 for the lookup and restores the previous
-context afterwards. A real-hook check on the owner's machine confirmed both
+context afterwards. If the switch fails, the lookup refuses the click
+rather than run unaware. A real-hook check on the owner's machine confirmed both
 the failure and the fix, using a synthetic click that only the diagnostic
 counted as physical. Fake-pump tests cannot catch this class of bug. Test
 the Win32 layer on a scaled display.
