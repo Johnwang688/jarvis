@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import BootOverlay from "@hud/components/BootOverlay";
-import { Orb } from "./Orb";
+import { JarvisOrb } from "./components/orb/JarvisOrb";
 import { Jobs, StatusView, useDaemonStatus } from "./Status";
 import { ChatPanel } from "./components/chat/ChatPanel";
 import { FeedPanel } from "./components/feed/FeedPanel";
@@ -36,7 +36,7 @@ export default function App() {
     <main className="agent-window">
       {boot && <BootOverlay cardUp={approvals > 0} />}
       <header className="agent-top">
-        <Orb />
+        <JarvisOrb id="orb" size={56} />
         <h1>J.A.R.V.I.S. Agent</h1>
         <section className="agent-statusbar" data-panel="status" aria-labelledby="panel-status">
           <h2 id="panel-status">Status</h2>

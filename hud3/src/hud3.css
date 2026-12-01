@@ -1,3 +1,19 @@
+/* index.html marks the desktop window (data-hud3-window); phone.html shares this file but not the marker. */
+:root[data-hud3-window] {
+  --base: #020509;
+  --bg-0: #020509;
+  --glass-pane: rgba(7, 11, 15, .86);
+  --rim: rgba(255, 255, 255, .11);
+  --border: rgba(255, 255, 255, .11);
+  --border-strong: rgba(255, 255, 255, .20);
+  --text: #e4e9ec;
+  --text-2: #c3cdd2;
+  --text-muted: #8a9aa2;
+}
+
+/* Dim both the still wash and the fluid canvas over the same body base. */
+:root[data-hud3-window] #aurora { opacity: .4; }
+
 /* The window is one screen. The page never scrolls: a top bar, then the feed,
    the chat and a rail side by side, each scrolling inside itself. */
 .agent-window {
@@ -31,6 +47,16 @@
   display: block;
   pointer-events: none;
   background: radial-gradient(circle, var(--accent-soft), transparent 66%);
+}
+
+/* The 56 px top-bar orb overlaps the bar's padding, so the bar keeps the 40 px orb's height
+   and the panes below keep their rows (e2e_layout_check: eight brief rows at 720 px). */
+.agent-top > .agent-orb { margin-block: -8px; }
+
+.agent-orb > canvas, .agent-orb > rust-anim {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 .agent-statusbar {
@@ -567,6 +593,14 @@
 }
 
 .chat-empty { padding: 8px 3px; font-size: 12px; }
+
+.chat-thinking {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
 
 .chat-message {
   min-width: 0;

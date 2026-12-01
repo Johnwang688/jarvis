@@ -1,6 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { surface } from "../../api";
 import { ApprovalPanel } from "../approvals/ApprovalPanel";
+import { JarvisOrb } from "../orb/JarvisOrb";
+import { useThinkingOrb } from "../orb/thinkingOrb";
+import type { RustAnimElement } from "../../vendor/rust-anim/js/rust-anim.js";
 import { isActive, useChat, type ChatRow } from "./useChat";
 import type { ChatMessage } from "./chatApi";
 
@@ -68,6 +71,12 @@ export function ChatPanel({ onApprovalsChange }: { onApprovalsChange?: (count: n
   const count = Array.from(text).length;
   const showHint = count >= HINT_AT;
   const active = chat && isActive(chat.state);
+  const desktop = surface() === "window";
+  const thinking = desktop && !!active && !chat?.draft;
+  const thinkingOrb = useRef<RustAnimElement>(null);
+  const [reducedMotion, setReducedMotion] = useState(() =>
+    desktop && (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false));
+  const thinkingPhase = useThinkingOrb(thinking, (effect) => thinkingOrb.current?.trigger(effect), reducedMotion);
   const canSend = chat && chat.state !== "stopping" && !pending && !!text.trim() && count <= TEXT_LIMIT;
   const approvalCount = chat?.approvals ?? 0;
 
@@ -75,13 +84,23 @@ export function ChatPanel({ onApprovalsChange }: { onApprovalsChange?: (count: n
     onApprovalsChange?.(approvalCount);
   }, [approvalCount, onApprovalsChange]);
 
+  useEffect(() => {
+    if (!desktop) return;
+    const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    if (!motion) return;
+    const refresh = () => setReducedMotion(motion.matches);
+    motion.addEventListener("change", refresh);
+    refresh();
+    return () => motion.removeEventListener("change", refresh);
+  }, [desktop]);
+
   useLayoutEffect(() => {
     if (session.current !== chat?.session_id) {
       session.current = chat?.session_id;
       follows.current = true;
     }
     if (log.current && follows.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [chat]);
+  }, [chat, thinkingPhase]);
 
   // The transcript's height follows the window and whatever shares its column
   // (an approval card, a taller composer). While it follows the end, a change
@@ -131,6 +150,12 @@ export function ChatPanel({ onApprovalsChange }: { onApprovalsChange?: (count: n
           }}>
             {!chat.rows.length && !(active && chat.draft) && <p className="chat-empty">No messages yet.</p>}
             <Transcript rows={chat.rows} />
+            {thinkingPhase !== "hidden" && (
+              <div className="chat-thinking">
+                <JarvisOrb size={30} thinking orbRef={thinkingOrb} />
+                {thinkingPhase === "thinking" && <span>Thinking…</span>}
+              </div>
+            )}
             {active && chat.draft && <Message message={{ role: "assistant", text: chat.draft }} draft />}
           </div>
           {active && (
