@@ -325,32 +325,35 @@ class DaemonCheck(unittest.TestCase):
     def records(self):
         return [json.loads(line) for line in (self.directory / "computer_actions.jsonl").read_text().splitlines()]
 
-    def test_uses_the_settled_probe_for_start_and_the_acted_control_for_done_and_cli(self):
-        probes = [{"name": "", "role": "pane"}, {"name": "", "role": "document"}, INITIAL, INITIAL]
-        shot = self.looked(probes)
+    def test_one_probe_for_start_and_the_acted_control_for_done_and_cli(self):
+        # The first read of a page is often shallow. The bridge settles; the daemon probes once.
+        shallow = {"name": "", "role": "pane"}
+        shot = self.looked([shallow])
         result = self.drive.click(self.code, 1, 1, shot=shot)
-        self.assertEqual(len(self.calls("window_probe")), 4)
+        self.assertEqual(len(self.calls("window_probe")), 1)
+        self.clock.sleep.assert_not_called()
         click, = self.calls("window_click")
         self.assertIs(click["settle"], True)
         self.assertIs(click["popups"], True)
-        self.assertNotIn("expect", click)
+        # A bridge started before the settle rule still checks the probed control.
+        self.assertEqual(click["expect"], shallow)
         self.assertEqual(result["control"], ACTED)
         start, done = self.records()
-        self.assertEqual((start["state"], start["control"]), ("start", INITIAL))
+        self.assertEqual((start["state"], start["control"]), ("start", shallow))
         self.assertEqual((done["state"], done["acted"]), ("done", ACTED))
         self.assertEqual(cli._computer_result_lines("click", result),
                          ['clicked: link "Example preview" in example.exe - Example window'])
 
     def test_scroll_retries_stale_probe_and_scrubs_acted_log(self):
         stale = DesktopError(f"Refused: {POINT_OUTSIDE_CONTROL}")
-        shot = self.looked([INITIAL, stale, INITIAL, INITIAL])
+        shot = self.looked([stale, stale, INITIAL])
         self.session.acted = {"name": f"Example {self.code[:4]}\u200b{self.code[4:]}", "role": "link"}
         result = self.drive.scroll(self.code, 1, 1, -1, shot=shot)
-        self.assertEqual(len(self.calls("window_probe")), 4)
+        self.assertEqual(len(self.calls("window_probe")), 3)
         scroll, = self.calls("window_scroll")
         self.assertIs(scroll["settle"], True)
         self.assertIs(scroll["popups"], True)
-        self.assertNotIn("expect", scroll)
+        self.assertEqual(scroll["expect"], INITIAL)
         self.assertEqual(result["control"], self.session.acted)
         self.assertEqual(self.records()[-1]["acted"], {"name": "Example [redacted]", "role": "link"})
 
@@ -365,8 +368,27 @@ class DaemonCheck(unittest.TestCase):
         failure, = self.records()
         self.assertEqual((failure["state"], failure["stage"]), ("refused", "probe"))
 
+    def test_stale_bounds_on_every_probe_are_refused_without_input(self):
+        stale = DesktopError(f"Refused: {POINT_OUTSIDE_CONTROL}")
+        shot = self.looked([stale] * 4)
+        with self.assertRaisesRegex(computer.ComputerError, POINT_OUTSIDE_CONTROL):
+            self.drive.click(self.code, 1, 1, shot=shot)
+        self.assertEqual(len(self.calls("window_probe")), 4)
+        self.assertFalse(self.calls("window_click"))
+        failure, = self.records()
+        self.assertEqual((failure["state"], failure["stage"]), ("refused", "probe"))
+
+    def test_an_older_bridge_reply_without_the_control_is_still_a_done_click(self):
+        shot = self.looked([INITIAL], acted=None)
+        result = self.drive.click(self.code, 1, 1, shot=shot)
+        self.assertEqual(result["control"], INITIAL)
+        start, done = self.records()
+        self.assertEqual(done["state"], "done")
+        self.assertNotIn("acted", done)
+
     def test_replaced_screenshot_between_probes_stops_before_the_next_request(self):
-        shot = self.looked([INITIAL] * 4)
+        stale = DesktopError(f"Refused: {POINT_OUTSIDE_CONTROL}")
+        shot = self.looked([stale, INITIAL])
         self.clock.sleep.side_effect = lambda _: self.drive.screenshot(self.code, private=True)
         with self.assertRaisesRegex(computer.ComputerError, REPLACED):
             self.drive.click(self.code, 1, 1, shot=shot)
@@ -376,7 +398,8 @@ class DaemonCheck(unittest.TestCase):
         self.assertEqual(failure["stage"], "probe")
 
     def test_cancelled_turn_between_probes_stops_before_the_next_request(self):
-        shot = self.looked([INITIAL] * 4)
+        stale = DesktopError(f"Refused: {POINT_OUTSIDE_CONTROL}")
+        shot = self.looked([stale, INITIAL])
         wanted = Mock(return_value=True)
         self.clock.sleep.side_effect = lambda _: wanted.configure_mock(return_value=False)
         with self.assertRaisesRegex(computer.ComputerError, "The chat turn is stopping."):

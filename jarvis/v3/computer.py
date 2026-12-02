@@ -385,8 +385,12 @@ class ComputerDrive:
         return record
 
     def _settled_probe(self, grant, window, point, *, still, wanted):
+        """Probe the point. Bounds can lag for a moment after a scroll, so that one refusal is retried.
+
+        The bridge waits for the control to settle before it acts and reports what it acted on, so one
+        accepted probe is enough here: it decides the refusals before anything is logged as started.
+        """
         deadline = time.monotonic() + _PROBE_SETTLE_SECONDS
-        previous = None
         for attempt in range(_PROBE_SETTLE_READS):
             try:
                 reply = self._request(grant, "window_probe", window=window.id, popups=True,
@@ -396,13 +400,8 @@ class ComputerDrive:
                         or attempt + 1 == _PROBE_SETTLE_READS
                         or deadline - time.monotonic() <= _PROBE_SETTLE_PAUSE):
                     raise
-                previous = None
             else:
-                control = _control_label(reply)
-                if (control == previous or attempt + 1 == _PROBE_SETTLE_READS
-                        or deadline - time.monotonic() <= _PROBE_SETTLE_PAUSE):
-                    return control
-                previous = control
+                return _control_label(reply)
             _probe_settle_sleep(_PROBE_SETTLE_PAUSE)
 
     def _mouse(self, code, op: str, x, y, amount=None, *, shot, wanted) -> dict:
@@ -432,10 +431,13 @@ class ComputerDrive:
                 return self._latest(grant, slot, latest)
 
             audit["stage"] = "probe"
-            control = self._settled_probe(grant, window, point, still=still, wanted=wanted)
-        acted = self._act(grant, op, window, {**point, "control": control, **extra},
-                          {**point, "settle": True, "popups": True, **extra},
-                          still=still, wanted=wanted, audit=audit)
+            control = self._settled_probe(grant, window, point,
+                                          still=still if shot is not None else None, wanted=wanted)
+        # A bridge started before the settle rule ignores "settle" and checks "expect" as it always
+        # did, so the probed control still goes along. The current bridge ignores it.
+        acted = self._act(grant, op, window, {**point, "control": dict(control), **extra},
+                          {**point, "expect": dict(control), "settle": True, "popups": True, **extra},
+                          still=still, wanted=wanted, audit=audit) or control
         return {"control": {key: value[:200] for key, value in acted.items()},
                 "app": window.app, "title": window.title, **extra}
 
@@ -490,8 +492,13 @@ class ComputerDrive:
             result = self._request(grant, bridge_op, input_op=True, still=still, wanted=wanted,
                                    window=window.id, **fields)
             if op in ("click", "scroll"):
-                acted = _control_label(result.get("control") if isinstance(result, dict) else None)
-                outcome["acted"] = {key: _log_text(value, *private) for key, value in acted.items()}
+                # The input has happened. A reply without the control (an older bridge) is not a failure.
+                try:
+                    acted = _control_label(result.get("control") if isinstance(result, dict) else None)
+                except ComputerError:
+                    acted = None
+                else:
+                    outcome["acted"] = {key: _log_text(value, *private) for key, value in acted.items()}
             if op == "front":
                 with self._lock:
                     if self._grant is grant:

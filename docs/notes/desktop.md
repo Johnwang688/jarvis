@@ -399,10 +399,11 @@ password out of the command line and shell history.
 
 Chrome can build its accessibility tree on demand, replace a control on hover,
 or briefly report stale bounds after scrolling. The owner decided “Click it
-anyway.” For v3 point clicks and scrolls, the daemon waits briefly for the
-probe to settle. The bridge retries stale bounds before moving the pointer,
-then waits briefly for the control under it to settle and acts on the final
-checked control. Window, surface, pointer, protected-area and idle-input
+anyway.” For v3 point clicks and scrolls, the daemon probes the point once,
+retrying only a stale-bounds refusal. The bridge retries stale bounds before
+moving the pointer, then waits briefly for the control under it to settle and
+acts on the final checked control. The daemon still sends the probed control,
+so a bridge started before this rule keeps its old check until it restarts. Window, surface, pointer, protected-area and idle-input
 checks still apply. The owner accepted that a control appearing only on hover
 can receive a click even though it was absent from the screenshot. The action
 log records the probe at start and the control acted on at completion.
