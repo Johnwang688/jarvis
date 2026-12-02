@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from click_settle_check import B, INITIAL, Bridge, SequenceSession
+from computer_own_window_check import HELPER, own_window
 from computer_popup_check import OTHER, TARGET_HWND
 from jarvis.v3 import computer, fastpath
 from jarvis.v3.computer import ComputerDrive
@@ -102,6 +103,20 @@ class ClickSettleReviewCheck(unittest.TestCase):
                 self.assertEqual(result["control"], INITIAL)
                 self.assertEqual([record["state"] for record in records], ["start", "done"])
                 self.assertNotIn("acted", records[-1])
+
+    def test_a_shrinking_or_growing_helper_mask(self):
+        for after, clicked in ((Rect(65, 65, 85, 85), True), (Rect(55, 55, 95, 95), False)):
+            with self.subTest(after=after):
+                bridge = Bridge()
+                own_window(bridge.desktop, bounds=Rect(60, 60, 90, 90))
+                bridge.after_move(lambda: bridge.desktop.bounds.update({HELPER: after}))
+                if clicked:
+                    self.assertTrue(bridge.call(settle=True)["clicked"])
+                    bridge.send.assert_called_once()
+                else:
+                    with self.assertRaisesRegex(Refused, "protected areas changed"):
+                        bridge.call(settle=True)
+                    bridge.send.assert_not_called()
 
 
 if __name__ == "__main__":

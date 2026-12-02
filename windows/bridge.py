@@ -1412,7 +1412,13 @@ _window_settle_sleep = time.sleep
 
 
 def _no_new_masks(grant, live):
-    if any(mask not in grant.masks for mask in live.masks):
+    # A mask that shrank or went away protects nothing new; one that reaches outside every
+    # earlier mask does.
+    def covered(mask):
+        return any(old.left <= mask.left and old.top <= mask.top
+                   and mask.right <= old.right and mask.bottom <= old.bottom for old in grant.masks)
+
+    if not all(covered(mask) for mask in live.masks):
         raise Refused("The protected areas changed. Inspect the window again.")
 
 
