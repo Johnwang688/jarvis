@@ -8,6 +8,7 @@ import { FeedPanel } from "../components/feed/FeedPanel";
 import { WorkPanel } from "../components/work/WorkPanel";
 import { useWork } from "../components/work/useWork";
 import { postAuth, readSession, unlockPhone } from "./auth";
+import { useLiquidGlass } from "./useLiquidGlass";
 
 const TABS = ["Feed", "Chat", "Work"] as const;
 type Tab = typeof TABS[number];
@@ -26,6 +27,8 @@ export function Dashboard({ initialSeconds, onSignedOut }: { initialSeconds: num
   const [busy, setBusy] = useState<"unlock" | "logout">();
   const operation = useRef<AbortController>();
   const sessionRead = useRef<AbortController>();
+  const stage = useRef<HTMLElement>(null);
+  useLiquidGlass(stage);
   const remaining = Math.max(0, deadline - performance.now());
   const minutes = Math.ceil(remaining / MINUTE_MS);
   const locked = minutes === 0;
@@ -107,8 +110,8 @@ export function Dashboard({ initialSeconds, onSignedOut }: { initialSeconds: num
 
   return (
     <UnlockContext.Provider value={{ locked, busy: !!busy, unlock: () => void run("unlock") }}>
-      <main className="phone-shell phone-dashboard">
-        <header className="phone-top">
+      <main className="phone-shell phone-dashboard" ref={stage}>
+        <header className="phone-top" data-glass="regular" data-glass-glint="0.4">
           <Orb />
           <p role="status" className={status ? "phone-running" : status === null ? "phone-error" : undefined}>
             {status === undefined ? "Checking…" : status ? "Running" : "Not reachable"}
@@ -135,7 +138,8 @@ export function Dashboard({ initialSeconds, onSignedOut }: { initialSeconds: num
             </section>
           </div>
         </div>
-        <div role="tablist" aria-label="Dashboard" className="phone-tabs" onKeyDown={moveTab}>
+        <div role="tablist" aria-label="Dashboard" className="phone-tabs" data-tab={TABS.indexOf(tab)} onKeyDown={moveTab}>
+          <span className="phone-tab-thumb" data-glass aria-hidden="true" />
           {TABS.map((name) => {
             const id = name.toLowerCase();
             return (
