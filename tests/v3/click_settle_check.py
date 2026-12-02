@@ -67,7 +67,7 @@ class Bridge:
         self.node_owner = None
 
         self.ops = load_window_ops(
-            extra=("_settled_window_input", "_scoped_window_op"),
+            extra=("_no_new_masks", "_settled_window_input", "_scoped_window_op"),
             _WINDOW_DESKTOP=self.desktop, _WINDOW_GUARD=self.guard,
             _WINDOW_SCREENSHOTS={self.scope: TARGET}, _WINDOW_REFS={self.scope: {"fake-ref": object()}},
             Refused=Refused, PointOutsideControl=PointOutsideControl, StaleRef=StaleRef,
@@ -354,7 +354,7 @@ class DaemonCheck(unittest.TestCase):
         self.assertIs(scroll["settle"], True)
         self.assertIs(scroll["popups"], True)
         self.assertEqual(scroll["expect"], INITIAL)
-        self.assertEqual(result["control"], self.session.acted)
+        self.assertEqual(result["control"], {"name": "Example [redacted]", "role": "link"})
         self.assertEqual(self.records()[-1]["acted"], {"name": "Example [redacted]", "role": "link"})
 
     def test_mask_probe_refusal_is_final(self):

@@ -438,7 +438,9 @@ class ComputerDrive:
         acted = self._act(grant, op, window, {**point, "control": dict(control), **extra},
                           {**point, "expect": dict(control), "settle": True, "popups": True, **extra},
                           still=still, wanted=wanted, audit=audit) or control
-        return {"control": {key: value[:200] for key, value in acted.items()},
+        # A label read off the screen can show this grant's own codes; the log already blanks them.
+        private = (grant.code, latest.id, window.id)
+        return {"control": {key: _log_text(value, *private) for key, value in acted.items()},
                 "app": window.app, "title": window.title, **extra}
 
     def front(self, code, n, *, wanted=None) -> dict:

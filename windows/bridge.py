@@ -1382,6 +1382,8 @@ def op_window_probe(req):
 def _window_input_control(req, grant, selector, point, *, keys=None, expected_focus=None, settle=False):
     live = _window_grant(req)
     _same_window(grant, live)
+    if settle:
+        _no_new_masks(grant, live)
     node, info, bounds, surface = _window_control(req, live, selector, point, settle=settle)
     if expected_focus is None:
         if not settle:
@@ -1409,7 +1411,18 @@ _WINDOW_SETTLE_READS = 6
 _window_settle_sleep = time.sleep
 
 
-def _settled_window_input(req, grant, point, deadline, *, after_move=False):
+def _no_new_masks(grant, live):
+    if any(mask not in grant.masks for mask in live.masks):
+        raise Refused("The protected areas changed. Inspect the window again.")
+
+
+def _settled_window_input(req, grant, point, deadline, *, surface=None):
+    """Read the control at the point until it holds. `surface` is given after the pointer moved.
+
+    Every read applies every check. A protected area that appears during the wait, or a different
+    surface seen under the pointer on any read, refuses even if a later read looks clear again.
+    """
+    after_move = surface is not None
     previous = None
     for attempt in range(_WINDOW_SETTLE_READS):
         try:
@@ -1418,9 +1431,13 @@ def _settled_window_input(req, grant, point, deadline, *, after_move=False):
             remaining = deadline - time.monotonic()
             if after_move or attempt + 1 == _WINDOW_SETTLE_READS or remaining <= _WINDOW_SETTLE_PAUSE:
                 raise
+            # Stale bounds skipped the rest of that read; a protected area must not slip by with them.
+            _no_new_masks(grant, _window_grant(req))
         else:
             if not after_move:
                 return result
+            if result[3] != surface:
+                raise Refused("The pointer or control moved. Inspect the window again.")
             info = result[1]
             signature = info["name"], info["role"], tuple(info["rect"])
             if (signature == previous or attempt + 1 == _WINDOW_SETTLE_READS
@@ -1447,7 +1464,7 @@ def _window_mouse(req, *, amount=None):
     # Re-read after moving the pointer: hover can open or replace a control.
     if settle:
         node, info, current, current_surface = _settled_window_input(
-            req, grant, point, deadline, after_move=True)
+            req, grant, point, deadline, surface=surface)
     else:
         node, info, current, current_surface = _window_input_control(req, grant, selector, point)
     if surface != current_surface or destination != current or not _WINDOW_DESKTOP.pointer_at(current):
@@ -1727,7 +1744,7 @@ def serve_once(host: str, port: int) -> bool:
         except json.JSONDecodeError:
             continue
         op = req.get("op")
-        if op == "quit" and paired and "settle" not in req:
+        if op == "quit" and paired:
             # Only the paired daemon can say this: it has stopped driving, or it already has a bridge.
             print("[bridge] the daemon asked this bridge to exit", flush=True)
             return True
@@ -1751,8 +1768,6 @@ def serve_once(host: str, port: int) -> bool:
             print(f"[bridge] {op} -> {'ok' if payload['ok'] else payload['error']}", flush=True)
             continue
         try:
-            if "settle" in req:
-                raise Refused("Settle is only for point clicks and scrolls.")
             if (req.get("scope") or op == "launch_app") and (not paired or ctypes.windll.shell32.IsUserAnAdmin()):
                 raise RuntimeError("HUD desktop actions need the paired, non-elevated Windows bridge.")
             handler = OPS.get(op)
