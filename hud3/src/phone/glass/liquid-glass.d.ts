@@ -14,6 +14,8 @@ export interface LiquidGlassOptions {
   maxDpr?: number;
   tint?: number;
   specPow?: number;
+  fixed?: boolean;
+  fallback?: boolean;
 }
 
 declare global {

@@ -62,9 +62,13 @@ export function useLiquidGlass(stage: RefObject<HTMLElement>) {
       glass?.destroy();
       glass = undefined;
       if (plain?.matches) return;
-      // orbit: false keeps the light still when no finger is down, so an idle screen draws nothing.
+      // orbit: false keeps the light still when no finger is down, so an idle screen does no frame
+      // work. fixed: the canvas covers the viewport, so a stage that scrolls (the sign-in screen on a
+      // short viewport) keeps its glass under its panels. fallback: false hands a lost WebGL context
+      // back to the theme's panes instead of a 2D copy that repaints every frame.
       const mounted = engine.mount(element, {
         background: paintAurora, light: "pointer", orbit: false, drag: false, maxDpr: 2, specPow: 220,
+        fixed: true, fallback: false,
       });
       if (mounted.webgl) glass = mounted;
       else mounted.destroy();

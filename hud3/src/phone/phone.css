@@ -230,7 +230,8 @@ html {
   .phone-shell .feed-actions .feed-primary:hover:not(:disabled),
   .phone-shell .chat-composer .chat-send:hover:not(:disabled),
   .phone-shell .phone-primary:hover:not(:disabled),
-  .phone-shell .phone-tabs button[aria-selected="true"]:hover { background: var(--accent-soft); }
+  .phone-shell .phone-tabs button[aria-selected="true"]:hover,
+  .phone-shell .approval-card .approval-approve:hover:not(:disabled) { background: var(--accent-soft); }
   .phone-shell .feed-card .feed-toggle:hover:not(:disabled),
   .lg-stage:not(.lg-css) .phone-tabs button:hover:not(:disabled) { background: none; }
 }

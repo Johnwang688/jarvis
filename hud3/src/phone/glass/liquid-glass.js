@@ -4,6 +4,10 @@
 //   - option orbit: false keeps an idle light still instead of circling
 //   - data-glass-glint="0..1" scales the glint on a shape's face (the rim keeps its own)
 //   - destroy() releases the WebGL context, and a context lost after destroy() is ignored
+//   - the frame loop stops once the scene has settled and wakes on pointer, layout, DOM,
+//     transition, scroll and visibility events (it still runs while the light orbits)
+//   - option fallback: false tears the engine down on WebGL context loss instead of
+//     switching to the CSS fallback, so the page's own styles return
 /* liquid-glass.js: real Liquid Glass (refraction, rim, reflection) for any page. No dependencies.
  *
  *   <link rel="stylesheet" href="liquid-glass.css">
@@ -365,7 +369,11 @@
       resize(true);
     }
     if (R) {
-      canvas.addEventListener('webglcontextlost', function (e) { e.preventDefault(); if (!destroyed) goCss('WebGL context lost'); });  // LOCAL: guard
+      canvas.addEventListener('webglcontextlost', function (e) {  // LOCAL: guard, fallback option
+        e.preventDefault();
+        if (destroyed) return;
+        if (p.fallback === false) api.destroy(); else goCss('WebGL context lost');
+      });
     }
 
     // ---- background
@@ -395,6 +403,7 @@
       var r = bgSpec.paint(W, H, dpr);
       bgCanvas = r.canvas; bgH = r.height || H; bgTiles = !!r.tile;
       dirty = true;  // LOCAL
+      wake();
       if (R) {
         try { R.setScene(bgCanvas, W, bgH, bgTiles); }
         catch (e) { goCss('background image is cross-origin or loaded from file:// (' + e.name + '); serve it from the same origin over http'); }
@@ -421,14 +430,15 @@
       W = nw; H = nh; dpr = nd;
       canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
       dirty = true;  // LOCAL: resizing clears the canvas
+      wake();
       if (changed || !bgCanvas) paintBackground();
     }
 
     // ---- glass elements (re-scanned automatically when the DOM changes)
     var els = [], lift = new WeakMap();
     function scan() { els = Array.prototype.slice.call(stage.querySelectorAll('[data-glass]')); }
-    var mo = new MutationObserver(scan);
-    mo.observe(stage, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-glass'] });
+    var mo = new MutationObserver(function () { scan(); wake(); });  // LOCAL: wake on any change
+    mo.observe(stage, { childList: true, subtree: true, attributes: true, characterData: true });
     scan();
 
     function radiusOf(el, w, h) {
@@ -469,7 +479,11 @@
     // ---- light
     var light = { x: 0, y: 0, z: 420 }, pointer = { x: 0, y: 0, active: false, last: -1e9 };
     var pointerTarget = p.fixed ? global : stage;
+    var idleTimer = 0;  // LOCAL
     function onPointerMove(e) {
+      wake();  // LOCAL
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(wake, 2600);  // the light leaves the pointer after 2.5 s idle
       var sr = stageRect();
       pointer.x = e.clientX - sr.left; pointer.y = e.clientY - sr.top;
       pointer.active = true; pointer.last = performance.now();
@@ -534,14 +548,26 @@
     var lastSig = '';  // LOCAL: what the last drawn frame showed
     var io = null;
     if (!p.fixed && 'IntersectionObserver' in global) {
-      io = new IntersectionObserver(function (es) { visible = es[0].isIntersecting; });
+      io = new IntersectionObserver(function (es) { visible = es[0].isIntersecting; wake(); });
       io.observe(stage);
     }
-    function frame(t) {
+    // LOCAL: frames run only while something can change; wake() restarts them.
+    var settle = 0;
+    function wake() {
+      settle = 0;
+      if (raf || destroyed) return;
+      lastT = performance.now();
       raf = requestAnimationFrame(frame);
+    }
+    function moving() {
+      return !!(bgSpec && bgSpec.live) || driftSpeed() > 0 || dragging
+        || (p.light !== 'static' && p.orbit !== false && !reduceMotion.matches);
+    }
+    function frame(t) {
+      raf = 0;
       var dt = Math.min(0.1, (t - lastT) / 1000);
       lastT = t;
-      if (!visible || document.hidden) return;
+      if (!visible || document.hidden) return;  // visibility and intersection wake it again
       if (!dragging && bgTiles) scroll = (scroll + dt * driftSpeed()) % bgH;
       if (bgSpec.live) paintBackground();
       var sr = stageRect();
@@ -555,8 +581,10 @@
           sig += '|' + [sh.cx, sh.cy, sh.hw, sh.hh, sh.r, sh.frost, sh.tint, sh.lift, sh.glint].map(function (v) { return v.toFixed(2); }).join(',');
         }
         if (dirty || sig !== lastSig) {
-          dirty = false; lastSig = sig;
-            R.render({ dpr: dpr, scroll: scroll, shapes: shapes, light: [light.x, light.y, light.z], p: p, glass: mode === 'glass' });
+          dirty = false; lastSig = sig; settle = 0;
+          R.render({ dpr: dpr, scroll: scroll, shapes: shapes, light: [light.x, light.y, light.z], p: p, glass: mode === 'glass' });
+        } else {
+          settle++;
         }
       } else if (ctx2d && bgCanvas) {
         var y = -scroll * dpr;
@@ -573,7 +601,14 @@
       }
       frames++;
       if (t - fpsT > 1000) { fps = Math.round(frames * 1000 / (t - fpsT)); frames = 0; fpsT = t; }
+      if (!R || moving() || settle < 10) raf = requestAnimationFrame(frame);  // LOCAL: idle stops here
     }
+    // LOCAL: events that can move a glass shape without a DOM mutation.
+    function onVisibility() { if (!document.hidden) { dirty = true; wake(); } }
+    stage.addEventListener('transitionrun', wake, true);
+    stage.addEventListener('animationstart', wake, true);
+    stage.addEventListener('scroll', wake, { capture: true, passive: true });
+    document.addEventListener('visibilitychange', onVisibility);
 
     // ---- start
     bgSpec = resolveBackground(p.background);
@@ -582,24 +617,29 @@
     if ('ResizeObserver' in global && !p.fixed) { ro = new ResizeObserver(function () { resize(); }); ro.observe(stage); }
     global.addEventListener('resize', resize);
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { if (!destroyed && (p.background == null || p.background === 'demo')) paintBackground(); });
-    raf = requestAnimationFrame(frame);
+    wake();  // LOCAL
 
-    return {
+    var api = {
       get webgl() { return !!R; },
       get fps() { return fps; },
       get mode() { return mode; },
       params: p,
       /** Change knobs live: lg.set({bend: 0.8, rim: false}). */
-      set: function (o) { Object.assign(p, o); dirty = true; if ('light' in o) pointer.last = -1e9; },
+      set: function (o) { Object.assign(p, o); dirty = true; if ('light' in o) pointer.last = -1e9; wake(); },
       /** 'glass' or 'filter' (the plain white blur box, for a before/after). */
-      setMode: function (m) { mode = m; dirty = true; stage.classList.toggle('lg-filter', m === 'filter'); },
+      setMode: function (m) { mode = m; dirty = true; wake(); stage.classList.toggle('lg-filter', m === 'filter'); },
       setBackground: function (b) { p.background = b; bgSpec = resolveBackground(b); scroll = 0; paintBackground(); },
       /** Put every dragged element back. */
       resetDrag: function () { stage.querySelectorAll('[data-drag]').forEach(function (el) { el.style.translate = ''; delete el.dataset.lgDx; delete el.dataset.lgDy; }); },
       refresh: function () { scan(); resize(true); },
       destroy: function () {
         destroyed = true;
-        cancelAnimationFrame(raf);
+        cancelAnimationFrame(raf); raf = 0;
+        clearTimeout(idleTimer);  // LOCAL
+        stage.removeEventListener('transitionrun', wake, true);
+        stage.removeEventListener('animationstart', wake, true);
+        stage.removeEventListener('scroll', wake, true);
+        document.removeEventListener('visibilitychange', onVisibility);
         mo.disconnect(); if (ro) ro.disconnect(); if (io) io.disconnect();
         global.removeEventListener('resize', resize);
         pointerTarget.removeEventListener('pointermove', onPointerMove);
@@ -612,6 +652,7 @@
         if (R) { var lose = R.gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext(); R = null; }
       }
     };
+    return api;
   }
 
   // ---------------------------------------------------------------- Control helpers
