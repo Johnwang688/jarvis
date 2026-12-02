@@ -94,6 +94,13 @@ class Refused(Exception):
     """A refusal safe to show to the driving agent."""
 
 
+POINT_OUTSIDE_CONTROL = "The point no longer identifies the expected control."
+
+
+class PointOutsideControl(Refused):
+    """The point is clear of masks but falls outside the control's bounds."""
+
+
 @dataclass(frozen=True)
 class Grant:
     hwnd: int
@@ -130,9 +137,11 @@ class Grant:
         strict = self.masks if point is None else tuple(m for m in self.masks if m not in self.own)
         if policy.overlaps(near, strict):
             raise Refused("The requested control is protected.")
-        if point is not None and (not policy.masked(*point, (bounds,))
-                                  or policy.masked(*point, self.masks)):
-            raise Refused("The point no longer identifies the expected control.")
+        if point is not None:
+            if policy.masked(*point, self.masks):
+                raise Refused(POINT_OUTSIDE_CONTROL)
+            if not policy.masked(*point, (bounds,)):
+                raise PointOutsideControl(POINT_OUTSIDE_CONTROL)
 
 
 def usable_rect(rect: Rect | None) -> bool:

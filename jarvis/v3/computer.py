@@ -12,10 +12,11 @@ from pathlib import Path
 import secrets
 import stat
 import threading
+import time
 
 from jarvis import config, untrusted
 from jarvis.desktop import DesktopError
-from windows.desktopguard import FOCUS_TEXT_ERROR, KEY_NAMES, valid_focus_text
+from windows.desktopguard import FOCUS_TEXT_ERROR, KEY_NAMES, POINT_OUTSIDE_CONTROL, valid_focus_text
 from ._paths import open_directory
 
 
@@ -24,6 +25,10 @@ class ComputerError(Exception):
 
 
 _REPLACED = "A newer screenshot or window list replaced the one this action used. Look again."
+_PROBE_SETTLE_SECONDS = 0.3
+_PROBE_SETTLE_PAUSE = 0.05
+_PROBE_SETTLE_READS = 4
+_probe_settle_sleep = time.sleep
 
 
 def _log_state(reason: str) -> str:
@@ -38,6 +43,13 @@ def _log_text(text: str, *private: str) -> str:
             if value in visible:
                 text = visible.replace(value, "[redacted]")
     return text[:200]
+
+
+def _control_label(control):
+    name, role = (control.get("name"), control.get("role")) if isinstance(control, dict) else (None, None)
+    if not isinstance(name, str) or not isinstance(role, str) or not role:
+        raise ComputerError("The desktop bridge returned an invalid control.")
+    return {"name": name, "role": role}
 
 
 class ComputerActionLog:
@@ -372,6 +384,27 @@ class ComputerDrive:
         self._act(grant, op, window, record, fields, still=still, wanted=wanted, audit=audit)
         return record
 
+    def _settled_probe(self, grant, window, point, *, still, wanted):
+        deadline = time.monotonic() + _PROBE_SETTLE_SECONDS
+        previous = None
+        for attempt in range(_PROBE_SETTLE_READS):
+            try:
+                reply = self._request(grant, "window_probe", window=window.id, popups=True,
+                                      still=still, wanted=wanted, **point)
+            except ComputerError as exc:
+                if (str(exc) != f"Refused: {POINT_OUTSIDE_CONTROL}"
+                        or attempt + 1 == _PROBE_SETTLE_READS
+                        or deadline - time.monotonic() <= _PROBE_SETTLE_PAUSE):
+                    raise
+                previous = None
+            else:
+                control = _control_label(reply)
+                if (control == previous or attempt + 1 == _PROBE_SETTLE_READS
+                        or deadline - time.monotonic() <= _PROBE_SETTLE_PAUSE):
+                    return control
+                previous = control
+            _probe_settle_sleep(_PROBE_SETTLE_PAUSE)
+
     def _mouse(self, code, op: str, x, y, amount=None, *, shot, wanted) -> dict:
         with self._record_failure(op, x=x, y=y, amount=amount) as audit:
             slot = "screenshot" if shot is None else "private"
@@ -399,16 +432,12 @@ class ComputerDrive:
                 return self._latest(grant, slot, latest)
 
             audit["stage"] = "probe"
-            probe = self._request(grant, "window_probe", window=window.id, popups=True,
-                                  still=still if shot is not None else None, wanted=wanted, **point)
-            name, role = (probe.get("name"), probe.get("role")) if isinstance(probe, dict) else (None, None)
-            if not isinstance(name, str) or not isinstance(role, str) or not role:
-                raise ComputerError("The desktop bridge returned an invalid control.")
-            control = {"name": name[:200], "role": role[:200]}
-        self._act(grant, op, window, {**point, "control": dict(control), **extra},
-                  {**point, "expect": {"name": name, "role": role}, "popups": True, **extra},
-                  still=still, wanted=wanted, audit=audit)
-        return {"control": control, "app": window.app, "title": window.title, **extra}
+            control = self._settled_probe(grant, window, point, still=still, wanted=wanted)
+        acted = self._act(grant, op, window, {**point, "control": control, **extra},
+                          {**point, "settle": True, "popups": True, **extra},
+                          still=still, wanted=wanted, audit=audit)
+        return {"control": {key: value[:200] for key, value in acted.items()},
+                "app": window.app, "title": window.title, **extra}
 
     def front(self, code, n, *, wanted=None) -> dict:
         with self._record_failure("front", n=n) as audit:
@@ -436,7 +465,7 @@ class ComputerDrive:
             return getattr(grant, kind) is value
 
     def _act(self, grant: _Grant, op: str, window: _Window, record: dict, fields: dict, *,
-             still, wanted, audit: dict) -> None:
+             still, wanted, audit: dict) -> dict | None:
         private = (grant.code, audit.get("shot", ""), window.id)
         with self._record_failure(op, **audit) as before_start:
             before_start["stage"] = "check"
@@ -455,10 +484,14 @@ class ComputerDrive:
             except OSError:
                 raise ComputerError("Could not write the desktop action log.") from None
         state, detail = "failed", ""
+        acted, outcome = None, {}
         try:
             bridge_op = "window_type_focus" if op == "type" else f"window_{op}"
-            self._request(grant, bridge_op, input_op=True, still=still, wanted=wanted,
-                          window=window.id, **fields)
+            result = self._request(grant, bridge_op, input_op=True, still=still, wanted=wanted,
+                                   window=window.id, **fields)
+            if op in ("click", "scroll"):
+                acted = _control_label(result.get("control") if isinstance(result, dict) else None)
+                outcome["acted"] = {key: _log_text(value, *private) for key, value in acted.items()}
             if op == "front":
                 with self._lock:
                     if self._grant is grant:
@@ -479,7 +512,8 @@ class ComputerDrive:
         finally:
             try:
                 self._log({"id": id_, "state": state, "at": datetime.now(timezone.utc).isoformat(),
-                           "detail": _log_text(detail, *private)})
+                           "detail": _log_text(detail, *private), **outcome})
             except OSError:
                 # The input may already have happened. Preserve its outcome for the caller.
                 pass
+        return acted

@@ -394,3 +394,16 @@ batch. After a failed type or key press the screenshot that aimed it is
 dropped, so a retry needs a fresh look instead of possibly typing twice.
 `jarvis computer type --stdin` reads the text from standard input, keeping a
 password out of the command line and shell history.
+
+## 2026-12-01 — Settle point clicks and scrolls
+
+Chrome can build its accessibility tree on demand, replace a control on hover,
+or briefly report stale bounds after scrolling. The owner decided “Click it
+anyway.” For v3 point clicks and scrolls, the daemon waits briefly for the
+probe to settle. The bridge retries stale bounds before moving the pointer,
+then waits briefly for the control under it to settle and acts on the final
+checked control. Window, surface, pointer, protected-area and idle-input
+checks still apply. The owner accepted that a control appearing only on hover
+can receive a click even though it was absent from the screenshot. The action
+log records the probe at start and the control acted on at completion.
+Requests without the opt-in keep the previous name and role check.
