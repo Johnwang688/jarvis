@@ -30,8 +30,8 @@ describe("the v3 window", () => {
     await mount();
     expect(box.querySelector("[data-orb]")).not.toBeNull();
     const ids = [...box.querySelectorAll<HTMLElement>("[data-panel]")].map((p) => p.dataset.panel);
-    expect(ids.slice().sort()).toEqual(["chat", "cron", "feed", "skills", "status", "t3", "vault", "voice"]);
-    for (const [id, name] of [["t3", "T3"], ["chat", "Chat"], ["feed", "Feed"], ["vault", "Vault"], ["skills", "Skills"], ["cron", "Cron"], ["status", "Status"], ["voice", "Voice"]] as const) {
+    expect(ids.slice().sort()).toEqual(["briefs", "chat", "status", "work"]);
+    for (const [id, name] of [["work", "Work"], ["chat", "Chat"], ["briefs", "Briefs"], ["status", "Status"]] as const) {
       const p = panel(id);
       const label = document.getElementById(p.getAttribute("aria-labelledby") ?? "");
       expect(label?.textContent).toBe(name);
@@ -39,19 +39,14 @@ describe("the v3 window", () => {
     }
   });
 
-  it("an empty slot says so and offers no control", async () => {
-    await mount();
-    for (const id of ["t3", "feed", "vault", "skills", "cron"]) {
-      expect(panel(id).textContent!.length).toBeGreaterThan(id.length + 3);
-      expect(panel(id).querySelectorAll("button,a,input,select,textarea,iframe,[tabindex]")).toHaveLength(0);
-    }
-    expect(box.querySelectorAll("iframe,button,input,textarea")).toHaveLength(0);
-  });
-
-  it("polls the status, chat, feed, Voice and T3 panel routes", async () => {
+  it("polls the status, chat, briefs and work routes, and polls Voice once opened", async () => {
     await mount();
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     expect(calls.length).toBeGreaterThan(1);
+    expect([...new Set(calls)].sort()).toEqual(["/v3/owner/chat", "/v3/owner/feed", "/v3/owner/work", "/v3/status"]);
+    const voice = box.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!;
+    await act(async () => voice.click());
+    await settle();
     expect([...new Set(calls)].sort()).toEqual(["/v3/owner/chat", "/v3/owner/feed", "/v3/owner/voice", "/v3/owner/work", "/v3/status"]);
   });
 

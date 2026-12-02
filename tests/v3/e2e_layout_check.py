@@ -18,7 +18,7 @@ MEASURE = """() => {
   const one = (selector) => document.querySelector(selector);
   const win = one(".agent-window");
   const log = one(".chat-log");
-  const feed = one('[data-panel="feed"]');
+  const feed = one('[data-panel="briefs"]');
   const last = [...log.querySelectorAll(".chat-message")].at(-1);
   return {
     view: [innerWidth, innerHeight],
@@ -81,7 +81,7 @@ class Layout(window.Window):
         for width, height in SIZES:
             seen = self.measure(width, height, "full")
             with self.subTest(view=(width, height)):
-                self.assert_one_screen(seen, inside=("chat", "feed", "status", "cron"))
+                self.assert_one_screen(seen, inside=("chat", "briefs", "status", "work"))
                 self.assertIn(".chat-send", seen["controls"])
                 scroll, client, left, top, right, bottom = seen["log"]
                 self.assertGreater(scroll, client, "the transcript should scroll inside its panel")
@@ -90,9 +90,11 @@ class Layout(window.Window):
                 # The newest message is in view: the transcript followed its end.
                 self.assertLessEqual(seen["last"][3], bottom + 1)
                 self.assertGreater(seen["last"][3], top)
-                # The chat is the widest column.
-                chat, feed = seen["panels"]["chat"], seen["panels"]["feed"]
-                self.assertGreater(chat[2] - chat[0], feed[2] - feed[0])
+                # Briefs and chat share a column to the right of Work.
+                work, briefs, chat = (seen["panels"][name] for name in ("work", "briefs", "chat"))
+                self.assertLessEqual(work[2], briefs[0])
+                self.assertEqual((briefs[0], briefs[2]), (chat[0], chat[2]))
+                self.assertLessEqual(briefs[3], chat[1])
                 self.assertLessEqual(seen["orb"][3] - seen["orb"][1], 64)
 
     def test_briefs_are_short_rows_until_opened(self):
@@ -111,8 +113,8 @@ class Layout(window.Window):
         self.expect(rows).to_have_count(15, timeout=window.WAIT_MS)
         self.measure(1280, 720, "rows")
         boxes = self.page.evaluate("""() => {
-          const feed = document.querySelector('[data-panel="feed"]').getBoundingClientRect();
-          return [...document.querySelectorAll('[data-panel="feed"] article')].map((row) => {
+          const feed = document.querySelector('[data-panel="briefs"]').getBoundingClientRect();
+          return [...document.querySelectorAll('[data-panel="briefs"] article')].map((row) => {
             const r = row.getBoundingClientRect();
             return [r.height, r.top >= feed.top && r.bottom <= feed.bottom, row.scrollWidth <= row.clientWidth + 1];
           });
@@ -127,7 +129,7 @@ class Layout(window.Window):
         self.expect(decision.get_by_role("button", name="Approve")).to_be_visible()
         self.expect(decision.get_by_text("If you ignore it")).to_be_visible()
         seen = self.measure(1280, 720, "row-open")
-        self.assert_one_screen(seen, inside=("chat", "feed", "status"))
+        self.assert_one_screen(seen, inside=("chat", "briefs", "status", "work"))
 
         first = rows.filter(has_text="Fixture brief 0:")
         first.get_by_role("button", name="Got it").click()
@@ -151,22 +153,24 @@ class Layout(window.Window):
             for width, height in SIZES[1:]:
                 with self.subTest(count=count, view=(width, height)):
                     seen = self.measure(width, height, f"messages-{count}")
-                    self.assert_one_screen(seen, inside=("chat", "feed", "status", "voice", "cron", "t3", "vault", "skills"))
+                    self.assert_one_screen(seen, inside=("chat", "briefs", "status", "work"))
                     if count == 12:
                         self.assertGreater(seen["feed"][0], seen["feed"][1], "the feed should scroll inside its panel")
-                        briefs.last.scroll_into_view_if_needed()
+                        last_message = messages.get_by_role("listitem").last
+                        last_message.scroll_into_view_if_needed()
                         self.assertGreater(self.feed_panel.evaluate("el => el.scrollTop"), 0)
                         # Allow fractional clipping when Chromium rounds the scroll offset.
-                        self.expect(briefs.last).to_be_in_viewport(ratio=0.99)
+                        self.expect(last_message).to_be_in_viewport(ratio=0.99)
 
     def test_an_empty_window_fills_the_screen(self):
         self.start_daemon()
         self.open_window()
         seen = self.measure(1440, 900, "empty")
-        self.assert_one_screen(seen, inside=("chat", "feed", "status", "cron", "t3", "vault", "skills"))
-        for name in ("chat", "feed"):
-            left, top, right, bottom = seen["panels"][name]
-            self.assertGreater(bottom - top, 600, f"{name} should take the height of the window")
+        self.assert_one_screen(seen, inside=("chat", "briefs", "status", "work"))
+        work, briefs, chat = (seen["panels"][name] for name in ("work", "briefs", "chat"))
+        self.assertGreater(work[3] - work[1], 600)
+        self.assertEqual(work[1], briefs[1])
+        self.assertEqual(work[3], chat[3])
 
     def test_work_proposal_details_fit_in_the_window(self):
         from jarvis.v3.proposals import ProposalStore
@@ -190,7 +194,7 @@ class Layout(window.Window):
         self.assertEqual(full_brief.inner_text(), BRIEF)
         self.expect(row.get_by_role("button", name="Approve")).to_be_enabled()
         seen = self.measure(1280, 720, "proposal")
-        self.assert_one_screen(seen, inside=("chat", "feed", "status"))
+        self.assert_one_screen(seen, inside=("chat", "briefs", "status", "work"))
         summary = details.get_by_text("Details", exact=True)
         summary.press("Enter")
         self.expect(full_brief).to_be_hidden()
@@ -216,7 +220,7 @@ class Layout(window.Window):
             "projects": [{"name": name} for name in names], "threads": threads,
         }))
         self.page.reload(wait_until="load")
-        panel = self.page.get_by_role("region", name="T3", exact=True)
+        panel = self.page.get_by_role("region", name="Work", exact=True)
         self.expect(panel.locator("li")).to_have_count(47, timeout=window.WAIT_MS)
         self.expect(self.feed_panel.get_by_role("region", name="Messages", exact=True).locator("li")).to_have_count(3)
         scroll_list = panel.locator(".work-list")
@@ -224,16 +228,11 @@ class Layout(window.Window):
         for width, height in (*SIZES, (390, 844)):
             with self.subTest(view=(width, height)):
                 seen = self.measure(width, height, "work")
-                if width > 680:
-                    self.assert_one_screen(seen, inside=("chat", "feed", "status", "cron", "t3", "vault", "skills"))
-                else:
-                    self.assertLessEqual(seen["window"][0], seen["window"][1] + 1)
-                    self.assertGreater(seen["window"][2], seen["window"][3])
-                    self.assertLess(seen["panels"]["chat"][1], seen["panels"]["feed"][1])
+                self.assert_one_screen(seen, inside=("chat", "briefs", "status", "work"))
                 scroll, client = scroll_list.evaluate("el => [el.scrollHeight, el.clientHeight]")
                 self.assertGreater(client, 0, "the list has no room")
-                self.assertGreater(scroll, client, "the list should scroll inside the T3 panel")
-                self.assertEqual(panel.locator(controls).count(), 0)
+                self.assertGreater(scroll, client, "the list should scroll inside the Work panel")
+                self.assertEqual(scroll_list.locator(controls).count(), 0)
 
     def test_an_approval_card_stays_on_screen(self):
         self.request_vault_add("The note was saved.")
@@ -241,36 +240,39 @@ class Layout(window.Window):
             seen = self.measure(width, height, "approval")
             with self.subTest(view=(width, height)):
                 self.assertIn(".approval-actions", seen["controls"])
-                self.assert_one_screen(seen, inside=("chat", "feed", "status"))
+                self.assert_one_screen(seen, inside=("chat", "briefs", "status", "work"))
         self.chat_panel.get_by_role("button", name="Deny").click()
         self.expect_idle()
 
     def test_the_job_list_shows_the_daemons_jobs(self):
         self.start_daemon()
         self.open_window()
+        self.page.get_by_role("tab", name="Cron", exact=True).click()
         cron = self.page.get_by_role("region", name="Cron", exact=True)
-        self.expect(cron.get_by_text("No scheduled jobs reported.", exact=True)).to_be_visible()
-        # This daemon runs no jobs, so the table is added to its real answer.
+        self.expect(cron.get_by_text("browser-reap", exact=True)).to_be_visible()
         jobs = {f"fixture-job-{n}": {"last_run": time.time() - 90 * n, "last_outcome": "ok", "failures": 0}
-                for n in range(18)}
+                for n in range(28)}
         jobs["fixture-broken"] = {"last_run": time.time() - 30, "last_outcome": "error", "failures": 3}
         jobs["fixture-waiting"] = {"last_run": None, "last_outcome": None, "failures": 0}
         jobs["<img src=x onerror=alert(1)>"] = {"last_run": 1, "last_outcome": "ok", "failures": 0}
 
         def with_jobs(route):
             answer = route.fetch()
-            route.fulfill(response=answer, json=answer.json() | {"jobs": jobs})
+            payload = answer.json()
+            route.fulfill(response=answer, json=payload | {"jobs": payload["jobs"] | jobs})
 
         self.page.route(self.origin + "/v3/status", with_jobs)
         rows = cron.get_by_role("listitem")
-        self.expect(rows).to_have_count(20, timeout=window.WAIT_MS)
+        self.expect(rows).to_have_count(31, timeout=window.WAIT_MS)
+        self.expect(rows.get_by_text("browser-reap", exact=True)).to_be_visible()
         self.expect(rows.filter(has_text="fixture-broken")).to_contain_text("error · 3 failed")
         self.expect(rows.filter(has_text="fixture-waiting")).to_contain_text("Not run yet")
-        self.expect(rows.filter(has_text="fixture-job-2")).to_contain_text("OK")
-        self.expect(rows.filter(has_text="fixture-job-2")).to_contain_text("3 min ago")
+        self.expect(rows.filter(has=self.page.get_by_text("fixture-job-2", exact=True))).to_contain_text("OK")
+        self.expect(rows.filter(has=self.page.get_by_text("fixture-job-2", exact=True))).to_contain_text("3 min ago")
+        self.expect(cron.get_by_text("<img src=x onerror=alert(1)>", exact=True)).to_have_count(0)
         self.assertEqual(cron.locator("button,a,input,select,textarea,img,[tabindex]").count(), 0)
         seen = self.measure(1280, 720, "jobs")
-        self.assert_one_screen(seen, inside=("chat", "feed", "status", "cron", "t3", "vault", "skills"))
+        self.assert_one_screen(seen, inside=("chat", "briefs", "status", "cron"))
         scroll, client = self.page.evaluate(
             "() => { const el = document.querySelector('.agent-jobs'); return [el.scrollHeight, el.clientHeight]; }")
         self.assertGreater(scroll, client, "a long job list should scroll inside its panel")

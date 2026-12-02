@@ -1,5 +1,5 @@
-// Orchestrator-owned acceptance tests for W3's T3 panel (implementers: do not edit; if one is wrong, stop and say why).
-// Contract: <App/>'s `[data-panel="t3"]` (heading "T3", in the rail) lists the coding threads Jarvis started, from GET /v3/owner/work.
+// Orchestrator-owned acceptance tests for W3's work list.
+// Contract: <App/>'s `[data-panel="work"]` (heading "Work", in the Work tab) lists the coding threads Jarvis started, from GET /v3/owner/work.
 //  Poll: one poller for the whole window. First request at mount, then 10 s after each poll settles; a poll is abandoned after 5 s
 //    (abort + treated as failed; a late answer is ignored). Becoming visible polls at once when none is in flight. Unmount stops it.
 //    fetch("/v3/owner/work", { cache: "no-store", redirect: "error", signal }) — a GET, nothing else is requested by the panel.
@@ -8,7 +8,7 @@
 //    threads: array of at most 50 { thread_id: string 1–256 units, project: a name as above, title: string 1–200 units,
 //    status: /^[a-z_]{1,32}$/, waiting_on_owner: boolean, started_at, updated_at: finite numbers }, no duplicate thread_id.
 //    Extra keys are ignored. Server order is kept (newest first).
-//  Messages (each the panel's only text besides its heading; no rows with them):
+//  Messages (no rows with them):
 //    before the first answer "Checking…"; network failure, timeout or a non-2xx other than 503: "T3 threads are not reachable.";
 //    503, a 200 that is not JSON, or a rejected answer: "T3 threads could not be read."; a failed poll clears earlier rows.
 //    No projects and no threads: a line naming no registered project and the command `jarvis work add`. Projects, no threads: "No threads yet."
@@ -19,7 +19,7 @@
 //    waiting_on_owner true or status "waiting" -> "waiting on you" / waiting (amber); started|queued|preparing|starting|running ->
 //    "running" / running (accent); failed|interrupted|cancelled -> the same word / error (red); completed|idle|exported -> the same word,
 //    rolled_back -> "rolled back" / done (muted); any other status -> "unknown" / unknown (muted).
-//  Text only: server text is never markup; no button, link, input, select, textarea, iframe, details or [tabindex]; nothing takes focus.
+//  Text only: server text is never markup; rows offer no controls and nothing takes focus on load.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -59,20 +59,20 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); box.remove(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 const settle = async (ms = 0) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
 const mount = async () => { root = createRoot(box); await act(async () => { root.render(createElement(App)); }); await settle(); };
-const t3 = () => box.querySelector<HTMLElement>('[data-panel="t3"]')!;
-const items = () => [...t3().querySelectorAll<HTMLElement>("li")];
+const workPanel = () => box.querySelector<HTMLElement>('[data-panel="work"]')!;
+const items = () => [...workPanel().querySelectorAll<HTMLElement>("li")];
 const row = (li: HTMLElement) => [".work-title", ".work-status", ".work-when"].map((s) => li.querySelector(s)?.textContent);
 const workCalls = () => calls.filter((c) => c.url === WORK);
-const text = () => t3().textContent!.replace(/^T3/, "").trim();
+const text = () => workPanel().querySelector(":scope > p")?.textContent;
 
-describe("the T3 panel", () => {
+describe("the Work panel", () => {
   it("lists threads grouped by project with the title, status and when it last changed", async () => {
     answer({ projects: [{ name: "alpha" }, { name: "beta" }, { name: "idle-one" }], threads: [
       thread("t-1", "alpha", 42), thread("t-2", "beta", 600, { waiting_on_owner: true }),
       thread("t-3", "alpha", 7260, { status: "completed" }), thread("t-4", "gone", 93_600, { status: "failed" }),
     ] });
     await mount();
-    const groups = [...t3().querySelectorAll<HTMLElement>("[data-work-project]")];
+    const groups = [...workPanel().querySelectorAll<HTMLElement>("[data-work-project]")];
     expect(groups.map((g) => g.dataset.workProject)).toEqual(["alpha", "beta", "gone"]);
     expect(groups.map((g) => g.querySelector("h3")?.textContent)).toEqual(["alpha", "beta", "gone"]);
     expect(groups.map((g) => [...g.querySelectorAll<HTMLElement>("li")].map(row))).toEqual([
@@ -102,7 +102,7 @@ describe("the T3 panel", () => {
     answer({ projects: [{ name: "alpha" }], threads: [thread("t-1", "alpha", 5, { title: hostile }), thread("t-2", "alpha", 6, { title: "safe‮gnp.exe⁦x⁩" })] });
     await mount();
     expect(items().map((li) => li.querySelector(".work-title")?.textContent)).toEqual([hostile, "safegnp.exex"]);
-    expect(t3().querySelector("img,b,a,script")).toBeNull();
+    expect(workPanel().querySelector("img,b,a,script")).toBeNull();
   });
 
   it.each([
@@ -127,7 +127,7 @@ describe("the T3 panel", () => {
     await mount();
     expect(items()).toHaveLength(0);
     expect(text()).toBe("T3 threads could not be read.");
-    expect(t3().querySelector("img,b,i")).toBeNull();
+    expect(workPanel().querySelector("img,b,i")).toBeNull();
   });
 
   it("a failed poll after a good one clears the rows, and a good one brings them back", async () => {
@@ -209,13 +209,13 @@ describe("the T3 panel", () => {
     root = createRoot(box);
   });
 
-  it("offers no control and never takes the keyboard", async () => {
+  it("offers no row controls and never takes the keyboard", async () => {
     answer({ projects: [{ name: "alpha" }], threads: [thread("t-1", "alpha", 5), thread("t-2", "alpha", 9, { waiting_on_owner: true })] });
     const field = document.createElement("input"); document.body.append(field); field.focus();
     await mount();
     await settle(30_000);
     expect(items()).toHaveLength(2);
-    expect(t3().querySelectorAll("button,a,input,select,textarea,iframe,details,summary,[tabindex],[contenteditable]")).toHaveLength(0);
+    expect(workPanel().querySelectorAll(".work-list :is(button,a,input,select,textarea,iframe,details,summary,[tabindex],[contenteditable])")).toHaveLength(0);
     expect(document.activeElement).toBe(field);
     field.remove();
   });

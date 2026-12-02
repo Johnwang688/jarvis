@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { surface } from "../../api";
 import { BriefCard, type BriefDraft } from "./BriefCard";
 import { FeedMessages } from "./FeedMessages";
 import { useFeed } from "./useFeed";
@@ -12,7 +13,7 @@ const filters = [
   ["all", "All"],
 ] as const;
 
-export function FeedPanel({ work }: { work?: WorkResult }) {
+export function FeedPanel({ work, onDecisionsChange }: { work?: WorkResult; onDecisionsChange?(count: number): void }) {
   const { snapshot, error, pending, writeErrors, write } = useFeed();
   const [filter, setFilter] = useState<BriefKind | "all">("all");
   const [drafts, setDrafts] = useState<ReadonlyMap<string, BriefDraft>>(new Map());
@@ -23,6 +24,11 @@ export function FeedPanel({ work }: { work?: WorkResult }) {
   const recent = snapshot?.recent.filter((brief) => matches(brief) && !drafts.has(brief.id)) ?? [];
   const closedDrafts = [...drafts.values()].filter(({ brief }) => matches(brief) && !openIds.has(brief.id));
   const populated = snapshot && (snapshot.briefs.length > 0 || snapshot.recent.length > 0);
+  const decisions = snapshot?.briefs.filter(({ kind, state }) => kind === "decision" && state === "open").length ?? 0;
+  const phone = surface() === "phone";
+  const panel = phone ? "feed" : "briefs";
+
+  useEffect(() => { onDecisionsChange?.(decisions); }, [decisions, onDecisionsChange]);
 
   function setDraft(id: string, draft: BriefDraft | null) {
     setDrafts((current) => {
@@ -40,8 +46,8 @@ export function FeedPanel({ work }: { work?: WorkResult }) {
   );
 
   return (
-    <section className="agent-panel agent-feed" data-panel="feed" aria-labelledby="panel-feed">
-      <h2 id="panel-feed">Feed</h2>
+    <section className="agent-panel agent-feed" data-panel={panel} aria-labelledby={`panel-${panel}`}>
+      <h2 id={`panel-${panel}`}>{phone ? "Feed" : "Briefs"}</h2>
       <FeedMessages work={work} />
       {error && <p className="feed-error" role="status">{error}</p>}
       {!snapshot && !error && <p role="status">Loading briefs…</p>}

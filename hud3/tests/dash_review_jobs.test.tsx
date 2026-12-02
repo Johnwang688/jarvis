@@ -18,6 +18,7 @@ it("shows a failed first daily brief attempt as an error", async () => {
   try {
     await act(async () => { root.render(<App />); });
     expect(host.querySelector('[data-panel="status"] [role="status"]')?.textContent).toBe("Running");
+    await act(async () => { host.querySelector<HTMLButtonElement>("#tab-cron")!.click(); });
     const job = host.querySelector('[data-panel="cron"] li');
     expect(job?.textContent).toMatch(/error.*1 failed/i);
   } finally {
