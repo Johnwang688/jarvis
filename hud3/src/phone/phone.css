@@ -1,3 +1,10 @@
+:root {
+  /* The tab bar's groove under the glass thumb, and text lift on glass. */
+  --phone-groove: rgba(4, 8, 11, 0.42);
+  --phone-groove-edge: inset 0 1px 3px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+  --phone-glass-text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
 html, body, #root {
   width: 100%;
   min-width: 0;
@@ -132,8 +139,103 @@ html, body, #root {
   overflow-wrap: anywhere;
 }
 
+.phone-shell button { min-width: 44px; }
 .phone-shell :is(button, textarea, summary),
 .phone-shell .feed-card .feed-toggle,
 .phone-shell .feed-card[data-collapsed] > .feed-actions button { min-height: 44px; }
 .phone-shell textarea { font-size: 16px; }
 .phone-shell summary { align-content: center; }
+
+/* ---- Liquid glass (useLiquidGlass). The engine draws the glass on a canvas behind the
+   stage, so a [data-glass] box must stay transparent. Without WebGL, or with reduced
+   transparency or more contrast, the stage never gets .lg-stage and the theme panes stay. */
+.phone-tab-thumb { display: none; }
+
+.lg-stage:not(.lg-css) [data-glass] {
+  background: none;
+  border-color: transparent;
+  box-shadow: none;
+  text-shadow: var(--phone-glass-text-shadow);
+}
+
+.lg-stage:not(.lg-css) .phone-top { border-radius: 22px; padding: 8px 10px; }
+.phone-gate.lg-stage:not(.lg-css) .agent-panel { border-radius: 28px; }
+.lg-stage:not(.lg-css) .phone-top button { border-radius: 999px; padding-inline: 14px; }
+
+/* No glass on glass: the tab bar becomes a plain groove and only the thumb is glass. */
+.lg-stage:not(.lg-css) .phone-tabs {
+  position: relative;
+  padding: 4px;
+  border-color: transparent;
+  border-radius: 999px;
+  background: var(--phone-groove);
+  box-shadow: var(--phone-groove-edge);
+}
+
+.lg-stage:not(.lg-css) .phone-tab-thumb {
+  display: block;
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc((100% - 16px) / 3);
+  border-radius: 999px;
+  pointer-events: none;
+  /* A transition starts from the current position, so a second tap redirects it mid-slide. */
+  transition: translate 0.4s cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.phone-tabs[data-tab="1"] .phone-tab-thumb { translate: calc(100% + 4px) 0; }
+.phone-tabs[data-tab="2"] .phone-tab-thumb { translate: calc(200% + 8px) 0; }
+
+.lg-stage:not(.lg-css) .phone-tabs button {
+  position: relative;
+  z-index: 1;
+  border-color: transparent;
+  border-radius: 999px;
+  background: none;
+  color: var(--text-2);
+  font-weight: 600;
+  text-shadow: var(--phone-glass-text-shadow);
+}
+
+.lg-stage:not(.lg-css) .phone-tabs button[aria-selected="true"] { color: var(--accent-hi); }
+
+/* ---- Touch: native feel (mobile-native skill) */
+html {
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior: none;
+}
+
+.phone-content :is(.phone-work, .chat-log, .agent-feed) { overscroll-behavior: contain; }
+.phone-shell :is(input, select) { font-size: 16px; }
+
+.phone-shell :is(button, summary, [role="tab"]) {
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* Feedback on press, not on release. */
+.phone-shell button { transition: transform 100ms ease-out, background-color 100ms ease-out; }
+.phone-shell button:active:not(:disabled) { transform: scale(0.97); }
+
+/* A tap leaves :hover on until the next tap, so touch screens keep the resting look. */
+@media (hover: none), (pointer: coarse) {
+  .phone-shell button:hover:not(:disabled) { background: var(--raise); }
+  .phone-shell button.on:hover:not(:disabled),
+  .phone-shell .feed-filters button[aria-pressed="true"]:hover,
+  .phone-shell .feed-actions .feed-primary:hover:not(:disabled),
+  .phone-shell .chat-composer .chat-send:hover:not(:disabled),
+  .phone-shell .phone-primary:hover:not(:disabled),
+  .phone-shell .phone-tabs button[aria-selected="true"]:hover { background: var(--accent-soft); }
+  .phone-shell .feed-card .feed-toggle:hover:not(:disabled),
+  .lg-stage:not(.lg-css) .phone-tabs button:hover:not(:disabled) { background: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .phone-tab-thumb, .phone-shell button { transition: none !important; }
+  .phone-shell button:active:not(:disabled) { transform: none; }
+}
