@@ -215,7 +215,7 @@ class Window(unittest.TestCase):
         self.chat_panel = self.page.get_by_role("region", name="Chat", exact=True)
         self.transcript = self.chat_panel.get_by_role("region", name="Chat transcript")
         self.composer = self.chat_panel.get_by_role("textbox", name="Message")
-        self.feed_panel = self.page.get_by_role("region", name="Feed", exact=True)
+        self.feed_panel = self.page.get_by_role("region", name="Briefs", exact=True)
         self.expect(self.composer).to_be_visible(timeout=WAIT_MS)
         self.expect(self.chat_panel.get_by_role("button", name="New chat")).to_be_enabled(timeout=WAIT_MS)
         if pause_clock:
@@ -273,7 +273,7 @@ class Window(unittest.TestCase):
         self.start_daemon()
         self.open_window()
         self.expect(self.page.get_by_role("heading", level=1, name="J.A.R.V.I.S. Agent")).to_be_visible()
-        for title in ("T3", "Chat", "Feed", "Vault", "Skills", "Cron", "Status"):
+        for title in ("Work", "Chat", "Briefs", "Status"):
             panel = self.page.get_by_role("region", name=title, exact=True)
             self.expect(panel.get_by_role("heading", level=2, name=title)).to_be_visible()
         self.expect(self.page.locator("#orb [data-orb='rust'], #orb[data-orb='fallback'] canvas")).to_be_visible()
@@ -291,6 +291,10 @@ class Window(unittest.TestCase):
         self.assertEqual(response.json()["state"], "idle")
         self.assertTrue(self.page.evaluate("document.activeElement === document.body"))
         self.assertEqual(self.page.evaluate("window.e2eFocus"), [])
+        for title in ("Vault", "Skills", "Cron"):
+            self.page.get_by_role("tab", name=title, exact=True).click()
+            panel = self.page.get_by_role("region", name=title, exact=True)
+            self.expect(panel.get_by_role("heading", level=2, name=title)).to_be_visible()
 
     def test_chat_tool_reply_steering_and_stop(self):
         entered, release = Event(), Event()
@@ -479,17 +483,20 @@ class Window(unittest.TestCase):
         self.page.route(self.origin + "/v3/status", with_failed_job)
         messages = self.feed_panel.get_by_role("region", name="Messages", exact=True)
         self.expect(messages.locator(".work-title")).to_have_text([f"Fixture message {n}" for n in range(3)])
-        t3 = self.page.get_by_role("region", name="T3", exact=True)
-        self.expect(t3.locator(".work-row")).to_have_count(0)
-        self.expect(t3.get_by_text("Fixture message", exact=False)).to_have_count(0)
+        work = self.page.get_by_role("region", name="Work", exact=True)
+        self.expect(work.locator(".work-row")).to_have_count(0)
+        self.expect(work.get_by_text("Fixture message", exact=False)).to_have_count(0)
         self.expect(messages.locator("button,a,input,select,textarea,iframe,summary,[tabindex],[contenteditable]")).to_have_count(0)
+        work.get_by_role("button", name="Needs you", exact=True).focus()
         self.page.keyboard.press("Tab")
         self.expect(self.feed_panel.get_by_role("button", name="Decisions", exact=True)).to_be_focused()
         messages.get_by_text("Fixture message 0", exact=True).click()
         self.expect(messages.locator(":focus")).to_have_count(0)
 
         amber = self.feed_panel.locator(".feed-waiting")
-        error = self.page.locator('.agent-jobs [data-state="failed"] .agent-job-state')
+        self.page.get_by_role("tab", name="Cron", exact=True).click()
+        cron = self.page.get_by_role("region", name="Cron", exact=True)
+        error = cron.locator('.agent-jobs [data-state="failed"] .agent-job-state')
         self.expect(amber).to_be_visible()
         self.expect(error).to_be_visible(timeout=WAIT_MS)
         color = "el => getComputedStyle(el).color"

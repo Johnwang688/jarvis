@@ -31,7 +31,7 @@ class AutoWindow(layout.Layout):
         self.assertEqual(self.approval_states(), ["auto"])
         self.assertEqual(self.approval_answers, [])
         seen = self.measure(1280, 720, "r1b-clean-auto")
-        self.assert_one_screen(seen, inside=("chat", "feed", "status", "cron"))
+        self.assert_one_screen(seen, inside=("chat", "briefs", "status", "work"))
 
         self.page.reload(wait_until="load")
         self.expect(auto).to_have_count(1)
@@ -43,7 +43,7 @@ class AutoWindow(layout.Layout):
         self.expect(card.get_by_text("hard:tainted", exact=True)).to_be_visible(timeout=window.WAIT_MS)
         self.expect(outside).to_be_visible()
         seen = self.measure(1280, 720, "r1b-tainted-card")
-        self.assert_one_screen(seen, inside=("chat", "feed", "status", "cron"))
+        self.assert_one_screen(seen, inside=("chat", "briefs", "status", "work"))
         card.get_by_role("button", name="Deny").click()
         self.expect_idle()
         self.assertEqual(self.approval_states(), ["auto", "pending", "denied"])

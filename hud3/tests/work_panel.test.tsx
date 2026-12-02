@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { WorkPanel } from "../src/components/work/WorkPanel";
+import { WorkView } from "../src/components/work/WorkView";
 import { useWork } from "../src/components/work/useWork";
 
 const now = Date.UTC(2030, 0, 2, 12);
@@ -32,14 +32,14 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function PollingWorkPanel() {
-  return <WorkPanel work={useWork()} />;
+function PollingWorkView() {
+  return <WorkView work={useWork()} filter="all" onFilterChange={() => {}} />;
 }
 
-const mount = () => act(async () => { root.render(<PollingWorkPanel />); });
+const mount = () => act(async () => { root.render(<PollingWorkView />); });
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 
-it("keeps project threads and excludes message threads from T3", async () => {
+it("keeps project threads and excludes message threads from Work", async () => {
   fetchWork.mockResolvedValueOnce(Response.json({ ...snapshot, threads: [
     { ...thread, message: false },
     { ...thread, thread_id: "fixture-message", project: "jarvis", message: true,
@@ -51,7 +51,7 @@ it("keeps project threads and excludes message threads from T3", async () => {
   expect([...groups[0].querySelector("li")!.children].map((item) => item.textContent))
     .toEqual([thread.title, "running", "5 s ago"]);
   expect(host.textContent).not.toContain("Evening wrap-up");
-  expect(host.querySelector("button, a, input")).toBeNull();
+  expect(host.querySelector(".work-list :is(button, a, input)")).toBeNull();
 });
 
 it("coalesces visibility changes during a poll into one immediate recheck", async () => {

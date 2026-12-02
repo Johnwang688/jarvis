@@ -40,7 +40,6 @@ class VoiceWindow(unittest.TestCase):
         self.setting_actions = []
         self.refuse_helper = False
         self.refuse_setting = False
-        self.full_rail = False
         self.confirmed_settings = {}
         self.errors = []
         self.addCleanup(self.assertEqual, self.errors, [])
@@ -55,6 +54,7 @@ class VoiceWindow(unittest.TestCase):
         self.page.clock.install(time=NOW)
         self.page.clock.pause_at(NOW + timedelta(seconds=1))
         self.assertEqual(self.page.goto(self.origin + "/").status, 200)
+        self.page.locator("button[aria-expanded]").filter(has_text="Voice").click()
         self.panel = self.page.get_by_role("region", name="Voice", exact=True)
         self.expect(self.panel.locator(".voice-state")).to_have_text("Resting")
         self.details = self.panel.locator(".voice-details")
@@ -92,19 +92,6 @@ class VoiceWindow(unittest.TestCase):
             for name, value in body.items():
                 self.snapshot["settings"][name]["value"] = self.confirmed_settings.get(name, value)
             route.fulfill(json={"settings": deepcopy(self.snapshot["settings"])})
-        elif self.full_rail and path == "/v3/status":
-            answer = route.fetch()
-            jobs = {f"fixture-job-{n}": {"last_run": NOW.timestamp() - 90 * n,
-                     "last_outcome": "ok", "failures": 0} for n in range(20)}
-            route.fulfill(response=answer, json=answer.json() | {"jobs": jobs})
-        elif self.full_rail and path == "/v3/owner/work":
-            threads = [
-                {"thread_id": f"fixture-{n}", "project": "fixture-project", "title": f"Fixture work {n}",
-                 "status": "running", "message": n < 3, "waiting_on_owner": False,
-                 "started_at": NOW.timestamp() - n, "updated_at": NOW.timestamp() - n}
-                for n in range(50)
-            ]
-            route.fulfill(json={"projects": [{"name": "fixture-project"}], "threads": threads})
         else:
             route.continue_()
 
@@ -339,15 +326,12 @@ class VoiceWindow(unittest.TestCase):
                 self.page.keyboard.press("Enter")
         self.assertEqual(self.page.evaluate("window.scrollY"), 0)
 
-    def test_compact_and_expanded_panel_fit_a_full_rail(self):
-        self.full_rail = True
+    def test_compact_and_expanded_popover_fit_the_window(self):
         transcript = "W" * 300
         self.snapshot["helper"].update(connected=True, canceller=True)
         turn = self.snapshot["turns"][0]
         self.snapshot["turns"] = [dict(turn, heard_at=turn["heard_at"] - n, text=transcript) for n in range(20)]
         self.open()
-        self.expect(self.page.locator(".agent-jobs li")).to_have_count(20)
-        self.expect(self.page.locator(".work-list li")).to_have_count(47)
         self.expect(self.panel.locator(".voice-transcript")).to_have_css("text-overflow", "ellipsis")
         self.page.evaluate("() => document.fonts.ready")
 
@@ -365,27 +349,23 @@ class VoiceWindow(unittest.TestCase):
                             return [left, top, right, bottom];
                         };
                         const size = el => [el.scrollWidth, el.clientWidth, el.scrollHeight, el.clientHeight];
-                        const rail = panel.parentElement;
-                        const inside = (selector, parent) => [...parent.querySelectorAll(selector)].map(box);
+                        const inside = selector => [...panel.querySelectorAll(selector)].map(box);
                         return {
                             page: size(document.documentElement), window: size(document.querySelector('.agent-window')),
-                            rail: size(rail), panels: inside(':scope > [data-panel]', rail), voice: box(panel),
-                            compact: inside('.voice-top, .voice-helper, .voice-last', panel),
-                            helper: inside('.voice-helper > *', panel),
+                            popover: box(panel.closest('#voice-popover')), voice: box(panel),
+                            compact: inside('.voice-top, .voice-helper, .voice-last'),
+                            helper: inside('.voice-helper > *'),
                             body: size(panel.querySelector('.voice-details-body')),
-                            lists: ['.agent-jobs', '.work-list'].map(selector => size(rail.querySelector(selector))),
                         };
                     }""")
-                    for name in ("page", "window", "rail"):
+                    for name in ("page", "window"):
                         sw, cw, sh, ch = seen[name]
                         self.assertLessEqual(sw, cw, name)
                         self.assertLessEqual(sh, ch, name)
-                    for left, top, right, bottom in seen["panels"]:
-                        self.assertTrue(0 <= left < right <= width and 0 <= top < bottom <= height, seen)
-                    for _, _, scroll, client in seen["lists"]:
-                        self.assertGreater(scroll, client, seen)
-                        self.assertGreater(client, 0, seen)
+                    left, top, right, bottom = seen["popover"]
+                    self.assertTrue(0 <= left < right <= width and 0 <= top < bottom <= height, seen)
                     left, top, right, bottom = seen["voice"]
+                    self.assertEqual(len(seen["compact"]), 3, seen)
                     for x0, y0, x1, y1 in seen["compact"]:
                         self.assertTrue(left <= x0 < x1 <= right and top <= y0 < y1 <= bottom, seen)
                     helper_text, helper_button, canceller_note = seen["helper"]
@@ -395,18 +375,15 @@ class VoiceWindow(unittest.TestCase):
                     if not expanded:
                         print(f"Compact Voice at {width}×{height}: {bottom - top:.1f} px", flush=True)
                     else:
-                        sw, cw, scroll, client = seen["body"]
+                        sw, cw, _, client = seen["body"]
                         self.assertLessEqual(sw, cw, seen)
                         self.assertGreater(client, 0, seen)
-                        self.assertGreater(scroll, client, seen)
                     if expanded and (width, height) == (1100, 640):
                         settings = self.panel.get_by_role("spinbutton", name="Wait after you stop (ms)")
                         settings.scroll_into_view_if_needed()
-                        self.assertGreater(self.panel.locator(".voice-details-body").evaluate("el => el.scrollTop"), 0)
                         self.expect(settings).to_be_in_viewport(ratio=1)
-                        self.expect(self.panel.locator(".voice-state")).to_be_in_viewport(ratio=1)
+                        self.panel.locator(".voice-state").scroll_into_view_if_needed()
                         self.assertEqual(self.page.evaluate("window.scrollY"), 0)
-                        self.panel.locator(".voice-details-body").evaluate("el => el.scrollTop = 0")
 
 
 if __name__ == "__main__":

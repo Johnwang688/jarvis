@@ -28,7 +28,7 @@ class WaitingMessages(window.Window):
 
         self.start_daemon()
         self.open_window()
-        work = self.page.get_by_role("region", name="T3", exact=True)
+        work = self.page.get_by_role("region", name="Work", exact=True)
         reference = work.get_by_text("waiting on you", exact=True)
         self.expect(reference).to_be_visible()
         read_label_and_color = "el => [el.textContent, getComputedStyle(el).color]"

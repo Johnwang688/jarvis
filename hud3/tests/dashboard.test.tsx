@@ -29,6 +29,7 @@ let briefs: Brief[];
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
+  sessionStorage.clear();
   calls = []; status = STATUS;
   workResponse = workSnapshot;
   briefs = [];
@@ -50,17 +51,18 @@ beforeEach(() => {
   box = document.createElement("div"); document.body.append(box);
 });
 afterEach(() => { act(() => root.unmount()); box.remove(); vi.useRealTimers(); vi.unstubAllGlobals(); });
-const mount = async () => {
+const mount = async (tab?: "cron") => {
   root = createRoot(box);
   await act(async () => { root.render(createElement(App)); });
+  if (tab) await act(async () => { box.querySelector<HTMLButtonElement>(`#tab-${tab}`)!.click(); });
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
 };
 const panel = (id: string) => box.querySelector<HTMLElement>(`[data-panel="${id}"]`)!;
 const rows = () => [...panel("cron").querySelectorAll("li")].map((li) =>
   [...li.querySelectorAll("span")].map((s) => s.textContent));
 
-describe("messages in the Feed", () => {
-  const section = () => panel("feed").querySelector("#feed-messages")!.parentElement!;
+describe("messages in Briefs", () => {
+  const section = () => panel("briefs").querySelector("#feed-messages")!.parentElement!;
   const messages = () => [...section().querySelectorAll("li")];
   beforeEach(() => { briefs = [news]; });
 
@@ -79,7 +81,7 @@ describe("messages in the Feed", () => {
       .toEqual(statuses.map((_, i) => ["work-row", state, `Fixture subject ${i}`, "alpha", label, `${i + 1} min ago`]));
   });
 
-  it("shows only the 12 newest messages and leaves project threads in T3", async () => {
+  it("shows only the 12 newest messages and leaves project threads in Work", async () => {
     workResponse = () => workSnapshot([
       { ...message(0, "running"), title: "Fixture project thread", message: false },
       ...Array.from({ length: 15 }, (_, i) => message(15 - i, "idle")),
@@ -87,8 +89,8 @@ describe("messages in the Feed", () => {
     await mount();
     expect(messages().map((row) => row.querySelector(".work-title")?.textContent))
       .toEqual(Array.from({ length: 12 }, (_, i) => `Fixture message ${i + 1}`));
-    expect(panel("t3").querySelector("li")?.textContent).toContain("Fixture project thread");
-    expect(panel("t3").querySelectorAll("li")).toHaveLength(1);
+    expect(panel("work").querySelector("li")?.textContent).toContain("Fixture project thread");
+    expect(panel("work").querySelectorAll("li")).toHaveLength(1);
     expect(section().querySelector("button,a,[tabindex]")).toBeNull();
     expect(section().textContent).toContain("Read and answer these in T3.");
     expect(section().nextElementSibling?.className).toBe("feed-filters");
@@ -111,10 +113,10 @@ describe("messages in the Feed", () => {
     workResponse = () => new Promise<Response>(() => {});
     await mount();
     expect(section().textContent).toContain("Checking…");
-    expect(panel("feed").querySelector(".feed-list article")?.textContent).toContain(news.ask);
+    expect(panel("briefs").querySelector(".feed-list article")?.textContent).toContain(news.ask);
     briefs = [{ ...news, ask: "Updated fixture news" }];
     await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
-    expect(panel("feed").querySelector(".feed-list article")?.textContent).toContain(briefs[0].ask);
+    expect(panel("briefs").querySelector(".feed-list article")?.textContent).toContain(briefs[0].ask);
     expect(messages()).toHaveLength(0);
   });
 
@@ -125,19 +127,19 @@ describe("messages in the Feed", () => {
     workResponse = failure;
     await mount();
     expect(section().textContent).toContain(sentence);
-    expect(panel("t3").textContent).toContain(sentence);
-    expect(panel("feed").querySelector(".feed-list article")?.textContent).toContain(news.ask);
+    expect(panel("work").textContent).toContain(sentence);
+    expect(panel("briefs").querySelector(".feed-list article")?.textContent).toContain(news.ask);
     workResponse = () => workSnapshot([message(1, "completed")]);
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     expect(messages()).toHaveLength(1);
-    expect(panel("t3").textContent).toContain("No threads yet.");
+    expect(panel("work").textContent).toContain("No threads yet.");
   });
 });
 
 describe("the job list", () => {
   it("shows each job, when it last ran and how it ended", async () => {
     status = { ...STATUS, jobs: { gmail: job(42), "morning-brief": job(7260), github: job(600, "error", 3), "evening-wrap": job(null, null) } };
-    await mount();
+    await mount("cron");
     expect(rows()).toEqual([
       ["gmail", "42 s ago", "OK"],
       ["morning-brief", "2 h 1 min ago", "OK"],
@@ -152,7 +154,7 @@ describe("the job list", () => {
     status = { ...STATUS, jobs: {
       a: job(5, "error", 0), b: job(5, "weird"), c: job(5, null), d: job(null, "error", 1), e: job(5, "ok", 2), f: job(null, null, 1),
     } };
-    await mount();
+    await mount("cron");
     expect(rows().map((r) => r[2])).toEqual(["error", "weird", "Failed", "error · 1 failed", "Failed · 2 failed", "Failed · 1 failed"]);
     expect(panel("cron").querySelectorAll('li[data-state="failed"]')).toHaveLength(6);
   });
@@ -161,7 +163,7 @@ describe("the job list", () => {
     ["no table", undefined], ["null", null], ["a list", [job(1)]], ["text", "<b>x</b>"], ["a number", 3],
   ])("says there are no jobs for %s, and still says running", async (_name, jobs) => {
     status = { ...STATUS, jobs };
-    await mount();
+    await mount("cron");
     expect(panel("cron").textContent).toContain("No scheduled jobs reported.");
     expect(panel("status").textContent).toMatch(/Running/);
   });
@@ -172,7 +174,7 @@ describe("the job list", () => {
       bad: "text", worse: null, gmail: { last_run: "<b>1</b>", last_outcome: { toString: "x" }, failures: "<i>9</i>" },
       feed: { last_run: 1e999, last_outcome: "ok".repeat(40), failures: -4 },
     } };
-    await mount();
+    await mount("cron");
     expect(rows()).toEqual([["gmail", "", "Not run yet"], ["feed", "", "ok".repeat(12)]]);
     expect(panel("cron").querySelector("img,b,i")).toBeNull();
     expect(panel("status").textContent).toMatch(/Running/);
@@ -180,13 +182,13 @@ describe("the job list", () => {
 
   it("shows at most forty jobs", async () => {
     status = { ...STATUS, jobs: Object.fromEntries(Array.from({ length: 60 }, (_, n) => [`job-${n}`, job(n)])) };
-    await mount();
+    await mount("cron");
     expect(rows()).toHaveLength(40);
   });
 
   it("says so when the daemon is not reachable, and shows no stale rows", async () => {
     status = { ...STATUS, jobs: { gmail: job(1) } };
-    await mount();
+    await mount("cron");
     expect(rows()).toHaveLength(1);
     status = { error: "x" };
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
@@ -198,7 +200,7 @@ describe("the job list", () => {
 
 describe("the top bar", () => {
   it("shares one status poll between the bar and the job list", async () => {
-    await mount();
+    await mount("cron");
     expect(calls.filter((url) => url === "/v3/status")).toHaveLength(1);
     await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
     const polls = calls.filter((url) => url === "/v3/status").length;
@@ -212,17 +214,20 @@ describe("the top bar", () => {
     expect(panel("status").textContent).not.toContain("7384");
   });
 
-  it("puts the feed, the chat and the rail in one grid, with the status in the bar", async () => {
+  it("puts Work beside Briefs and chat, with the status in the bar", async () => {
     await mount();
     const grid = box.querySelector(".agent-grid")!;
-    expect([...grid.children].map((el) => (el as HTMLElement).dataset.panel ?? el.className)).toEqual(["feed", "chat", "agent-rail"]);
-    expect([...grid.querySelectorAll<HTMLElement>(".agent-rail > [data-panel]")].map((p) => p.dataset.panel)).toEqual(["voice", "cron", "t3", "vault", "skills"]);
+    expect([...grid.children].map((el) => el.className)).toEqual(["agent-view", "agent-side"]);
+    expect(grid.querySelector(".agent-view > [data-panel]")).toBe(panel("work"));
+    expect([...grid.querySelectorAll<HTMLElement>(".agent-side > [data-panel]")].map((p) => p.dataset.panel)).toEqual(["briefs", "chat"]);
     expect(box.querySelector(".agent-top")!.contains(panel("status"))).toBe(true);
     expect(box.querySelector(".agent-top")!.contains(box.querySelector("[data-orb]"))).toBe(true);
   });
 
   it("keeps Voice status outside the closed details and settings disclosure", async () => {
     await mount();
+    await act(async () => { box.querySelector<HTMLButtonElement>(".agent-voice-control > button")!.click(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     const voice = panel("voice");
     const details = voice.querySelector<HTMLDetailsElement>(":scope > details")!;
     expect(details.open).toBe(false);
