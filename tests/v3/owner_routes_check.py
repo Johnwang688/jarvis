@@ -17,6 +17,7 @@ from jarvis.v3.owner_routes import ROUTES, Route
 
 PING = "/v3/owner/ping"
 WHOAMI = "/v3/owner/whoami"
+WRITE_ROUTES = ("/v3/owner/work/send", "/v3/owner/vault/edit", "/v3/owner/vault/archive")
 
 
 class OwnerRoutes(unittest.TestCase):
@@ -91,6 +92,17 @@ class OwnerRoutes(unittest.TestCase):
                 headers = accepted.copy()
                 headers[index] = value
                 self.assertEqual(self.post(headers=headers)[0], status)
+
+    def test_work_and_vault_writes_require_the_window_origin(self):
+        headers = [f"Host: {self.host}", "Sec-Fetch-Site: same-origin",
+                   "Content-Type: application/json", "Content-Length: 2"]
+        with patch.object(self.handler, "_read_body") as read:
+            for path in WRITE_ROUTES:
+                with self.subTest(path=path):
+                    self.assertIs(ROUTES[("POST", path)].owner, True)
+                    self.assertEqual(self.post(headers=headers, path=path)[0], 403)
+                    self.assertEqual(self.post(headers=[*headers, "Origin: http://example.invalid"], path=path)[0], 403)
+            read.assert_not_called()
 
     def test_duplicate_headers_are_refused_even_when_values_agree(self):
         accepted = [f"Host: {self.host}", f"Origin: {self.origin}",

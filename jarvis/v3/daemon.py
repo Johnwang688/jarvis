@@ -279,8 +279,8 @@ def _status_handler(data_dir: Path, hud_dir: Path | None = None,
                                                   bridge_start=bridge_start)
                 if not isinstance(status, int) or not 200 <= status <= 599:
                     raise ValueError("invalid route status")
-                if isinstance(payload, dict) and "error" in payload:
-                    # Only send fixed public error text across the HTTP boundary.
+                if isinstance(payload, dict) and "error" in payload and not self._route.with_error_detail:
+                    # Routes must opt in to returning their own public error messages.
                     message = self.responses.get(status, ("Request failed",))[0]
                     payload = {"error": message}
                 encoded = json.dumps(payload, allow_nan=False).encode("utf-8")

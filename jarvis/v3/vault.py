@@ -697,7 +697,8 @@ class Vault:
             return False
 
     def archive(self, name: str, replaced_by: str = "", *,
-                expected: tuple[Location, bytes | None] | None = None, write_scope=None):
+                expected: tuple[Location, bytes | None] | None = None,
+                replacement_expected: tuple[Location, bytes | None] | None = None, write_scope=None):
         if not isinstance(replaced_by, str):
             raise VaultError("Invalid replacement name.")
         with self._locked(write=True) as root:
@@ -709,7 +710,11 @@ class Vault:
                 raise VaultError("This fixed vault entry cannot be archived.")
             already_archived = entry.status == "archived"
             if not already_archived:
-                replacement = self._resolve(root, replaced_by, write=True).location if replaced_by else None
+                found = self._resolve(root, replaced_by, write=True) if replaced_by else None
+                if (replacement_expected is not None
+                        and (found is None or (found.location, found.revision) != replacement_expected)):
+                    raise VaultError("Memory entry changed after approval. Review it again before archiving.")
+                replacement = found.location if found else None
                 if replacement == location:
                     raise VaultError("Choose a different active replacement.")
                 entry = replace(entry, status="archived", updated=date.today().isoformat(),
