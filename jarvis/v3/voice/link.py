@@ -218,6 +218,7 @@ class _Peer:
             count = (samples + size - 1) // size
             if (self._audio_s + samples / rate > wire.MAX_QUEUED_AUDIO_S + 1e-12
                     or self._chunks + count > _MAX_CHUNKS):
+                LOG.warning("Voice link closed because its audio queue exceeded its limit.")
                 self.abort()
                 return
             sentence = self._sentences[ident]

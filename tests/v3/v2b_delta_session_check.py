@@ -1,5 +1,6 @@
 from threading import Event
 import unittest
+from unittest.mock import patch
 
 from v2b_review_admission_check import Fixture
 from voice_session_check import tone
@@ -134,6 +135,8 @@ class SessionDelta(unittest.TestCase):
         self.assertEqual(fixture.brain.inputs.rows, ["open the fixture folder."])
 
     def test_repeated_flush_ack_does_not_unmask_newly_flushed_audio(self):
+        # A link holding the whole 12 s: pacing normally keeps the hand-off within its lead.
+        self.enterContext(patch("jarvis.v3.voice.session.PLAYBACK_LEAD_S", 60))
         fixture = Fixture(self)
         fixture.voice.seconds = 12
 

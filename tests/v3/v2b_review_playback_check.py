@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -9,6 +10,8 @@ from voice_session_check import CANCELLED, tone
 
 class PlaybackReview(unittest.TestCase):
     def test_unacknowledged_flush_keeps_buffered_echo_out(self):
+        # A link holding the whole 12 s: pacing normally keeps the hand-off within its lead.
+        self.enterContext(patch("jarvis.v3.voice.session.PLAYBACK_LEAD_S", 60))
         f = Fixture(self)
         f.voice.seconds = 12
         f.utter("Jarvis, check the fixture.")

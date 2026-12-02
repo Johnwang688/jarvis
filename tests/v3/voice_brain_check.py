@@ -1076,5 +1076,24 @@ class VoiceBrainCheck(unittest.TestCase):
         self.assertEqual(brain.status()["state"], "closed")
 
 
+class SpokenReplyRulesCheck(unittest.TestCase):
+    """The reply rules the owner's voice log asked for (2026-12-01): short answers, names by sound."""
+
+    def test_spoken_reply_rules_are_in_the_voice_prompt(self):
+        rules = brain_module._VOICE_PROMPT.split("\n\n")[1]
+        for sentence in (
+            "Keep a reply to one or two sentences unless the owner asks for more.",
+            "Never read out more than three items of anything: say how many there are, name the closest "
+            "few, and ask which he means.",
+            "Match names to registered projects and threads and to what is on the screen, by sound and "
+            "not by spelling.",
+            "A name that sounds like one that is there is that name: act on it and say which one you took.",
+            "If one item's name is exactly what he said, that is the one, even when longer names contain it.",
+            "Ask a short question only when several fit equally.",
+            "Never say something was done unless a tool result says so.",
+        ):
+            self.assertIn(sentence, rules)
+
+
 if __name__ == "__main__":
     unittest.main()
