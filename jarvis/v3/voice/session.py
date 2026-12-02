@@ -1090,7 +1090,10 @@ class VoiceSession:
             seconds = len(pcm) / rate
             item.seconds_sent += seconds
             item.ends_at = max(now, previous) + seconds
-            item.deadline = max(item.ends_at, now + item.seconds_sent) + PLAYED_GRACE_S
+            # Paced hand-off spreads a sentence over its own playing time, so the estimate is the
+            # end: adding the whole duration to the last hand-off would nearly double the wait
+            # for a receipt that never comes.
+            item.deadline = item.ends_at + PLAYED_GRACE_S
             self._handed_audio[id] = False
             on_audio = self._on_audio
         if first:
