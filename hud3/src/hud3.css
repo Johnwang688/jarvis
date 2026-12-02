@@ -825,3 +825,157 @@
 }
 
 .chat-composer .chat-send:hover:not(:disabled) { background: var(--accent-hover); }
+
+/* Vault and Skills share the glass cards and independently scrolling columns. */
+.library-view {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  gap: clamp(8px, 1vw, 14px);
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.library-view[data-panel="vault"] {
+  grid-template-columns: clamp(114px, 13vw, 200px) minmax(0, min(35%, 360px)) minmax(0, 1fr);
+}
+
+.library-view[data-panel="skills"] {
+  grid-template-columns: minmax(0, min(43%, 360px)) minmax(0, 1fr);
+}
+
+.library-column {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-size: 13px;
+}
+
+.library-view .library-heading {
+  margin: 2px 0;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+.vault-kinds { gap: 2px; padding: 8px; }
+.vault-kinds .library-heading { padding: 4px 6px; }
+.vault-kinds button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+  min-height: 30px;
+  padding: 4px 6px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-2);
+  text-align: start;
+}
+
+.vault-count {
+  padding-inline: 4px;
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.vault-kinds [aria-pressed="true"] .vault-count { background: var(--raise-hi); color: inherit; }
+.library-list { padding: 10px; gap: 6px; }
+.library-list > input { margin-bottom: 2px; font-size: 12px; }
+
+.library-card {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 9px;
+  border: 1px solid var(--rim);
+  border-radius: var(--radius);
+  background: var(--raise);
+  text-align: start;
+}
+
+.library-view button[aria-pressed="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-hi);
+}
+
+.library-view :is(button, input, textarea, select):focus-visible {
+  outline: 2px solid var(--accent-hi);
+  outline-offset: -2px;
+}
+
+.library-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.library-tag {
+  justify-self: start;
+  padding-inline: 5px;
+  border: 1px solid var(--rim);
+  border-radius: 5px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.library-name { font-size: 13px; font-weight: 600; }
+.library-muted { color: var(--text-muted); font-size: 11px; }
+.library-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.library-detail { padding: clamp(10px, 1.6vw, 22px); gap: 12px; }
+.library-detail > h2 { margin: 0; font-size: 18px; }
+.library-detail > h2 + p { margin-top: -6px; }
+
+.vault-metadata {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 3px 12px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.vault-metadata dt { color: var(--text-muted); }
+.library-text {
+  color: var(--text-2);
+  font: inherit;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+}
+
+.library-text[data-skill-text] { font: 12px/1.55 var(--mono); }
+.library-detail textarea { min-height: 9rem; line-height: 1.55; }
+.vault-replacement { display: grid; gap: 6px; }
+.vault-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.vault-actions .vault-save { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent-hi); }
+.vault-actions .vault-archive { background: var(--amber-soft); border-color: var(--amber-line); color: var(--amber); }
+.library-detail .vault-error { color: var(--red); }
+
+.skill-uses { white-space: nowrap; }
+.library-card[data-status="stale"] { opacity: .75; }
+.skill-meter {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 5px;
+  border: 0;
+  border-radius: 3px;
+  background: var(--raise-hi);
+  overflow: hidden;
+}
+
+.skill-meter::-webkit-meter-bar { border: 0; height: 100%; background: transparent; }
+.skill-meter::-webkit-meter-optimum-value { background: var(--accent); }
+.skill-meter::-moz-meter-bar { background: var(--accent); }
