@@ -1,25 +1,23 @@
-// Orchestrator-owned acceptance tests for W3's work list.
+// Acceptance tests for the work snapshot and Work list, updated for F3 grouping and selection.
 // Contract: <App/>'s `[data-panel="work"]` (heading "Work", in the Work tab) lists the coding threads Jarvis started, from GET /v3/owner/work.
 //  Poll: one poller for the whole window. First request at mount, then 10 s after each poll settles; a poll is abandoned after 5 s
 //    (abort + treated as failed; a late answer is ignored). Becoming visible polls at once when none is in flight. Unmount stops it.
-//    fetch("/v3/owner/work", { cache: "no-store", redirect: "error", signal }) — a GET, nothing else is requested by the panel.
+//    fetch("/v3/owner/work", { cache: "no-store", redirect: "error", signal }) — a plain GET.
 //  Answer, validated whole before anything is shown (one bad item rejects the answer):
 //    an object; projects: array of at most 32 { name } with name matching /^[a-z0-9][a-z0-9-]{0,31}$/, no duplicates;
 //    threads: array of at most 50 { thread_id: string 1–256 units, project: a name as above, title: string 1–200 units,
 //    status: /^[a-z_]{1,32}$/, waiting_on_owner: boolean, started_at, updated_at: finite numbers }, no duplicate thread_id.
-//    Extra keys are ignored. Server order is kept (newest first).
+//    Extra keys are ignored.
 //  Messages (no rows with them):
 //    before the first answer "Checking…"; network failure, timeout or a non-2xx other than 503: "T3 threads are not reachable.";
 //    503, a 200 that is not JSON, or a rejected answer: "T3 threads could not be read."; a failed poll clears earlier rows.
 //    No projects and no threads: a line naming no registered project and the command `jarvis work add`. Projects, no threads: "No threads yet."
-//  Rows: grouped by project — one element [data-work-project="<name>"] per project that has threads, holding an <h3> with the name and
-//    one <li> per thread in server order. Group order: registered projects in the answer's order, then unregistered names by first appearance.
-//    Each <li> has data-state and three children: .work-title (the title with \p{Bidi_Control} removed), .work-status (the word),
-//    .work-when ("<span> ago", Status.tsx's units: "42 s", "10 min", "2 h 1 min", "1 d 2 h", from updated_at).
+//  Rows: grouped by status under Needs you, Running and Done, newest first within each group.
+//    Each <li> has data-state and a selection button with the title, project, status and age since updated_at.
 //    waiting_on_owner true or status "waiting" -> "waiting on you" / waiting (amber); started|queued|preparing|starting|running ->
 //    "running" / running (accent); failed|interrupted|cancelled -> the same word / error (red); completed|idle|exported -> the same word,
-//    rolled_back -> "rolled back" / done (muted); any other status -> "unknown" / unknown (muted).
-//  Text only: server text is never markup; rows offer no controls and nothing takes focus on load.
+//    rolled_back -> "rolled back" / done (green dot); any other status -> "unknown" / unknown (muted).
+//  Server text is plain text. Rows can be focused and selected, and nothing takes focus on load.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -61,26 +59,27 @@ const settle = async (ms = 0) => { await act(async () => { await vi.advanceTimer
 const mount = async () => { root = createRoot(box); await act(async () => { root.render(createElement(App)); }); await settle(); };
 const workPanel = () => box.querySelector<HTMLElement>('[data-panel="work"]')!;
 const items = () => [...workPanel().querySelectorAll<HTMLElement>("li")];
-const row = (li: HTMLElement) => [".work-title", ".work-status", ".work-when"].map((s) => li.querySelector(s)?.textContent);
+const row = (li: HTMLElement) => [".work-title", ".work-thread-project", ".work-status", ".work-when"].map((s) => li.querySelector(s)?.textContent);
 const workCalls = () => calls.filter((c) => c.url === WORK);
-const text = () => workPanel().querySelector(":scope > p")?.textContent;
+const text = () => workPanel().querySelector(".work-sidebar > p")?.textContent;
 
 describe("the Work panel", () => {
-  it("lists threads grouped by project with the title, status and when it last changed", async () => {
+  it("groups by status and sorts each group by update time, with the project on each row", async () => {
     answer({ projects: [{ name: "alpha" }, { name: "beta" }, { name: "idle-one" }], threads: [
-      thread("t-1", "alpha", 42), thread("t-2", "beta", 600, { waiting_on_owner: true }),
       thread("t-3", "alpha", 7260, { status: "completed" }), thread("t-4", "gone", 93_600, { status: "failed" }),
+      thread("t-1", "alpha", 42), thread("t-2", "beta", 600, { waiting_on_owner: true }),
+      thread("t-5", "beta", 15, { status: "failed" }),
     ] });
     await mount();
-    const groups = [...workPanel().querySelectorAll<HTMLElement>("[data-work-project]")];
-    expect(groups.map((g) => g.dataset.workProject)).toEqual(["alpha", "beta", "gone"]);
-    expect(groups.map((g) => g.querySelector("h3")?.textContent)).toEqual(["alpha", "beta", "gone"]);
+    const groups = [...workPanel().querySelectorAll<HTMLElement>(".work-group")];
+    expect(groups.map((g) => g.querySelector("h3")?.textContent)).toEqual(["Needs you", "Running", "Done"]);
     expect(groups.map((g) => [...g.querySelectorAll<HTMLElement>("li")].map(row))).toEqual([
-      [["Title t-1", "running", "42 s ago"], ["Title t-3", "completed", "2 h 1 min ago"]],
-      [["Title t-2", "waiting on you", "10 min ago"]],
-      [["Title t-4", "failed", "1 d 2 h ago"]],
+      [["Title t-2", "beta", "waiting on you", "10 min ago"]],
+      [["Title t-1", "alpha", "running", "42 s ago"]],
+      [["Title t-5", "beta", "failed", "15 s ago"], ["Title t-3", "alpha", "completed", "2 h 1 min ago"],
+        ["Title t-4", "gone", "failed", "1 d 2 h ago"]],
     ]);
-    expect(items().map((li) => li.dataset.state)).toEqual(["running", "done", "waiting", "error"]);
+    expect(items().map((li) => li.dataset.state)).toEqual(["waiting", "running", "error", "done", "error"]);
   });
 
   it.each([
@@ -101,7 +100,8 @@ describe("the Work panel", () => {
     const hostile = '<img src=x onerror="alert(1)"><b>bold</b><a href="http://example.invalid">x</a>';
     answer({ projects: [{ name: "alpha" }], threads: [thread("t-1", "alpha", 5, { title: hostile }), thread("t-2", "alpha", 6, { title: "safe‮gnp.exe⁦x⁩" })] });
     await mount();
-    expect(items().map((li) => li.querySelector(".work-title")?.textContent)).toEqual([hostile, "safegnp.exex"]);
+    expect(workPanel().querySelector('[data-thread-id="t-1"] .work-title')?.textContent).toBe(hostile);
+    expect(workPanel().querySelector('[data-thread-id="t-2"] .work-title')?.textContent).toBe("safegnp.exex");
     expect(workPanel().querySelector("img,b,a,script")).toBeNull();
   });
 
@@ -166,7 +166,7 @@ describe("the Work panel", () => {
     expect([items().length, text()]).toEqual([0, "No threads yet."]);
   });
 
-  it("is one poller that asks only for the work route, as a plain GET", async () => {
+  it("has one work snapshot poller using a plain GET", async () => {
     await mount();
     await settle(60_000);
     expect(workCalls().length).toBeGreaterThanOrEqual(6);
@@ -209,14 +209,19 @@ describe("the Work panel", () => {
     root = createRoot(box);
   });
 
-  it("offers no row controls and never takes the keyboard", async () => {
+  it("offers focusable selection buttons and never takes the keyboard on load or poll", async () => {
     answer({ projects: [{ name: "alpha" }], threads: [thread("t-1", "alpha", 5), thread("t-2", "alpha", 9, { waiting_on_owner: true })] });
     const field = document.createElement("input"); document.body.append(field); field.focus();
     await mount();
     await settle(30_000);
     expect(items()).toHaveLength(2);
-    expect(workPanel().querySelectorAll(".work-list :is(button,a,input,select,textarea,iframe,details,summary,[tabindex],[contenteditable])")).toHaveLength(0);
+    expect(workPanel().querySelectorAll(".work-list button[data-thread-id]")).toHaveLength(2);
     expect(document.activeElement).toBe(field);
+    const first = workPanel().querySelector<HTMLButtonElement>('button[data-thread-id="t-1"]')!;
+    first.focus();
+    expect(document.activeElement).toBe(first);
+    await act(async () => { first.click(); });
+    expect(first.getAttribute("aria-pressed")).toBe("true");
     field.remove();
   });
 });
@@ -225,9 +230,9 @@ describe("the panel's colours", () => {
   const css = (dir: string): string => readdirSync(dir, { withFileTypes: true }).map((e) =>
     e.isDirectory() ? css(join(dir, e.name)) : e.name.endsWith(".css") ? readFileSync(join(dir, e.name), "utf8") : "").join("\n");
   const all = css(join(__dirname, "..", "src")).replace(/\/\*[\s\S]*?\*\//g, "");
-  it.each([["running", "--accent"], ["waiting", "--amber"], ["error", "--red"], ["done", "--text-muted"]])(
+  it.each([["running", "--accent"], ["waiting", "--amber"], ["error", "--red"], ["done", "--green"]])(
     "state %s uses %s", (state, token) => {
-      const rule = new RegExp(`[^{}]*work[^{}]*\\[data-state="${state}"\\][^{}]*\\{[^}]*var\\(${token}`);
+      const rule = new RegExp(`[^{}]*work-group[^{}]*\\[data-state="${state}"\\][^{}]*\\{[^}]*--work-state-color: var\\(${token}\\)`);
       expect(all).toMatch(rule);
     });
 });

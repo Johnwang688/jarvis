@@ -7,16 +7,39 @@ export function WorkNotice({ work }: { work: Extract<WorkResult, string> | undef
   return <p>Checking…</p>;
 }
 
-export function WorkRow({ thread, state, label, age, showProject = false }: {
+export function workTitle(title: string) {
+  return title.replace(/\p{Bidi_Control}/gu, "");
+}
+
+export function WorkRow({ thread, state, label, age, showProject = false, selection }: {
   thread: WorkThread;
   state: string;
   label: string;
   age: number;
   showProject?: boolean;
+  selection?: { active: boolean; select(threadId: string): void };
 }) {
+  if (selection) {
+    return (
+      <li className="work-row" data-state={state}>
+        <button type="button" className="work-thread" data-thread-id={thread.thread_id}
+          aria-pressed={selection.active} onClick={() => selection.select(thread.thread_id)}>
+          <span className="work-thread-main">
+            <span className="work-dot" aria-hidden="true" />
+            <bdi className="work-title">{workTitle(thread.title)}</bdi>
+            <span className="work-when">{span(age)} ago</span>
+          </span>
+          <span className="work-thread-meta">
+            <span className="work-thread-project">{thread.project}</span>
+            <span className="work-status">{label}</span>
+          </span>
+        </button>
+      </li>
+    );
+  }
   return (
     <li className="work-row" data-state={state}>
-      <bdi className="work-title">{thread.title.replace(/\p{Bidi_Control}/gu, "")}</bdi>
+      <bdi className="work-title">{workTitle(thread.title)}</bdi>
       {showProject && <span className="work-thread-project">{thread.project}</span>}
       <span className="work-status">{label}</span>
       <span className="work-when">{span(age)} ago</span>

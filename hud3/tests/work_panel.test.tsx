@@ -16,7 +16,9 @@ let root: Root;
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubGlobal("fetch", fetchWork);
+  vi.stubGlobal("fetch", (url: string) => url === "/v3/owner/work"
+    ? fetchWork()
+    : Promise.resolve(Response.json({ error: "Fixture detail unavailable" }, { status: 503 })));
   vi.useFakeTimers();
   vi.setSystemTime(now);
   fetchWork.mockReset().mockImplementation(async () => Response.json(snapshot));
@@ -46,12 +48,14 @@ it("keeps project threads and excludes message threads from Work", async () => {
       title: "Evening wrap-up", status: "waiting" },
   ] }));
   await mount();
-  const groups = [...host.querySelectorAll(".work-project")];
-  expect(groups.map((group) => group.querySelector("h3")?.textContent)).toEqual(["alpha"]);
-  expect([...groups[0].querySelector("li")!.children].map((item) => item.textContent))
-    .toEqual([thread.title, "running", "5 s ago"]);
+  const groups = [...host.querySelectorAll(".work-group")];
+  expect(groups.map((group) => group.querySelector("h3")?.textContent)).toEqual(["Running"]);
+  const row = groups[0].querySelector("button[data-thread-id]")!;
+  expect([".work-title", ".work-thread-project", ".work-status", ".work-when"]
+    .map((selector) => row.querySelector(selector)?.textContent))
+    .toEqual([thread.title, "alpha", "running", "5 s ago"]);
+  expect(row.getAttribute("aria-pressed")).toBe("true");
   expect(host.textContent).not.toContain("Evening wrap-up");
-  expect(host.querySelector(".work-list :is(button, a, input)")).toBeNull();
 });
 
 it("coalesces visibility changes during a poll into one immediate recheck", async () => {
@@ -99,7 +103,7 @@ it("ignores extra keys in the snapshot and its rows", async () => {
     threads: [{ ...thread, branch: "fixture-hidden-thread" }],
   }));
   await mount();
-  expect(host.querySelector("h3")?.textContent).toBe("alpha");
+  expect(host.querySelector(".work-thread-project")?.textContent).toBe("alpha");
   expect(host.querySelector(".work-title")?.textContent).toBe(thread.title);
   expect(host.innerHTML).not.toContain("fixture-hidden");
 });

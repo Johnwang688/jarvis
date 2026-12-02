@@ -27,9 +27,16 @@ class WaitingMessages(window.Window):
             )
 
         self.start_daemon()
+        # F3 opens the selected thread's detail; this fixture has no T3 behind work/show.
+        self.page_routes = [(self.origin + "/v3/owner/work/show", lambda route: route.fulfill(json={
+            "thread_id": route.request.post_data_json["thread_id"], "project": "fixture",
+            "title": "Pending fixture-work", "status": "running", "waiting_on_owner": True,
+            "pending_requests": 1, "provider": "fake", "model": "fake", "run_count": 1,
+            "settled_at": None, "branch": None, "started_at": now, "drive": False, "messages": [],
+        }))]
         self.open_window()
         work = self.page.get_by_role("region", name="Work", exact=True)
-        reference = work.get_by_text("waiting on you", exact=True)
+        reference = work.locator(".work-list").get_by_text("waiting on you", exact=True)
         self.expect(reference).to_be_visible()
         read_label_and_color = "el => [el.textContent, getComputedStyle(el).color]"
         messages = self.feed_panel.get_by_role("region", name="Messages", exact=True)

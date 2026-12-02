@@ -7,7 +7,7 @@ export function needsOwner(thread: WorkThread) {
   return !thread.message && (thread.waiting_on_owner || thread.status === "waiting");
 }
 
-function statusLabel({ status, waiting_on_owner }: WorkThread) {
+export function statusLabel({ status, waiting_on_owner }: Pick<WorkThread, "status" | "waiting_on_owner">) {
   if (waiting_on_owner || status === "waiting") return { state: "waiting", label: "waiting on you" };
   switch (status) {
     case "started":
@@ -19,6 +19,7 @@ function statusLabel({ status, waiting_on_owner }: WorkThread) {
     case "failed":
     case "interrupted":
     case "cancelled":
+    case "gone":
       return { state: "error", label: status };
     case "completed":
     case "idle":
@@ -29,6 +30,53 @@ function statusLabel({ status, waiting_on_owner }: WorkThread) {
     default:
       return { state: "unknown", label: "unknown" };
   }
+}
+
+export function groupThreads(work: WorkResult | undefined, filter: WorkFilter) {
+  const groups: Record<"Needs you" | "Running" | "Done", WorkThread[]> = { "Needs you": [], Running: [], Done: [] };
+  if (!work || typeof work === "string") return groups;
+
+  const threads = work.threads.filter((thread) => !thread.message);
+  threads.sort((a, b) => b.updated_at - a.updated_at);
+  for (const thread of threads) {
+    const { state } = statusLabel(thread);
+    if (state === "waiting") groups["Needs you"].push(thread);
+    else if (filter === "all") groups[state === "running" ? "Running" : "Done"].push(thread);
+  }
+  return groups;
+}
+
+export function ThreadList({ work, filter, groups, selected, onSelect }: {
+  work: WorkResult | undefined;
+  filter: WorkFilter;
+  groups: ReturnType<typeof groupThreads>;
+  selected: string | undefined;
+  onSelect(threadId: string): void;
+}) {
+  if (!work || typeof work === "string") return <WorkNotice work={work} />;
+  if (!selected) {
+    if (!work.projects.length && !work.threads.some((thread) => !thread.message)) {
+      return <p>No projects registered. Use <code>jarvis work add</code>.</p>;
+    }
+    return <p>{filter === "needs-you" ? "No threads need you." : "No threads yet."}</p>;
+  }
+
+  const now = Date.now() / 1000;
+  return (
+    <div className="work-list">
+      {Object.entries(groups).map(([heading, threads]) => threads.length > 0 && (
+        <div key={heading} className="work-group">
+          <h3>{heading}</h3>
+          <ul>
+            {threads.map((thread) => (
+              <WorkRow key={thread.thread_id} thread={thread} {...statusLabel(thread)} age={now - thread.updated_at}
+                selection={{ active: thread.thread_id === selected, select: onSelect }} />
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 export function WorkList({ work, filter = "all" }: { work: WorkResult | undefined; filter?: WorkFilter }) {
