@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Orb } from "../Orb";
 import { Dashboard } from "./Dashboard";
 import { pair, readSession, signIn } from "./auth";
+import { useLiquidGlass } from "./useLiquidGlass";
 
 // The fragment is consumed by the entry point, before the first render or request.
 export function takePairingCode(place: Location, navigation: History): string | undefined {
@@ -12,9 +13,11 @@ export function takePairingCode(place: Location, navigation: History): string | 
 }
 
 function Gate({ heading, children }: { heading: string; children?: ReactNode }) {
+  const stage = useRef<HTMLElement>(null);
+  useLiquidGlass(stage);
   return (
-    <main className="phone-shell phone-gate">
-      <section className="agent-panel" aria-labelledby="phone-heading">
+    <main className="phone-shell phone-gate" ref={stage}>
+      <section className="agent-panel" data-glass="regular" data-glass-glint="0" aria-labelledby="phone-heading">
         <Orb />
         <h1 id="phone-heading">{heading}</h1>
         {children}
