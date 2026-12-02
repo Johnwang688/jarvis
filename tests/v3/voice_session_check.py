@@ -578,6 +578,8 @@ class VoiceSessionCheck(unittest.TestCase):
         self.input("A follow-up after the echo tail")
 
     def test_flush_timeout_covers_buffered_duration_after_echo_tail_budget(self):
+        # A link holding the whole 12 s: pacing normally keeps the hand-off within its lead.
+        self.enterContext(patch("jarvis.v3.voice.session.PLAYBACK_LEAD_S", 60))
         self.cpu.seconds = 12
         self.open(follow=0)
         self.begin_reply()
