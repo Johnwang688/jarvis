@@ -33,7 +33,11 @@ MAX_BODY = 64 * 1024
 FEED_LOCK_TIMEOUT = 2.0
 WORK_THREAD_CAP = 50
 WORK_SHOW_TIMEOUT = 8.0
+_WORK_SEND_MAX_BYTES = 8192
 _PROPOSAL_REF = re.compile(r"[0-9a-f]{32}:[0-9a-f]{64}")
+_VAULT_REVISION = re.compile(r"[0-9a-f]{64}")
+_VAULT_CHANGED = "Memory changed. Reload it before saving."
+_VAULT_NOT_FOUND = "Memory entry was not found."
 _MALFORMED_HEADERS = (
     header_errors.FirstHeaderLineIsContinuationDefect,
     header_errors.InvalidHeaderDefect,
@@ -46,6 +50,7 @@ _MALFORMED_HEADERS = (
 class Route:
     handler: Callable[..., tuple[int, object]]
     owner: bool = field(default=True, kw_only=True)
+    with_error_detail: bool = field(default=False, kw_only=True)
     with_feed: bool = field(default=False, kw_only=True)
     with_chat: bool = field(default=False, kw_only=True)
     with_data_dir: bool = field(default=False, kw_only=True)
@@ -194,6 +199,19 @@ def _string_field(body, key):
     return None
 
 
+def _work_thread(service, thread_id):
+    return next((thread for thread in service.threads() if thread.thread_id == thread_id), None)
+
+
+def _work_error(exc, unavailable):
+    from .t3_client import T3Error
+
+    # WorkService wraps T3Error in WorkError while retaining the exception context.
+    t3_error = exc if isinstance(exc, T3Error) else exc.__cause__ or exc.__context__
+    if isinstance(t3_error, T3Error) and t3_error.kind == "missing":
+        return 503, {"error": "T3 is unavailable."}
+    return 502, {"error": unavailable}
+
 
 def _work_show(body, get_work_service):
     from jarvis.untrusted import strip_invisible
@@ -206,16 +224,12 @@ def _work_show(body, get_work_service):
 
     try:
         service = get_work_service()
-        thread = next((thread for thread in service.threads() if thread.thread_id == thread_id), None)
+        thread = _work_thread(service, thread_id)
         if thread is None:
             return 404, {"error": "Work thread not found."}
         state = service.show(thread_id, messages=6)
     except (WorkError, T3Error) as exc:
-        # WorkService wraps T3Error in WorkError while retaining the exception context.
-        t3_error = exc if isinstance(exc, T3Error) else exc.__cause__ or exc.__context__
-        if isinstance(t3_error, T3Error) and t3_error.kind == "missing":
-            return 503, {"error": "T3 is unavailable."}
-        return 502, {"error": "Work detail is unavailable."}
+        return _work_error(exc, "Work detail is unavailable.")
 
     return 200, {
         "thread_id": state.thread_id,
@@ -235,6 +249,34 @@ def _work_show(body, get_work_service):
                       "text": strip_invisible(text)[:4096]}
                      for role, text in state.messages],
     }
+
+
+def _work_send(body, get_work_service):
+    from .t3_client import T3Error
+    from .work import WorkError
+
+    if (not isinstance(body, dict) or body.keys() != {"thread_id", "text"}
+            or not all(isinstance(value, str) for value in body.values())):
+        return 400, {"error": "Expected a thread ID and reply text."}
+    thread_id, text = body["thread_id"], body["text"]
+    try:
+        size = len(text.encode("utf-8"))
+    except UnicodeEncodeError:
+        return 400, {"error": "Reply text must be valid UTF-8."}
+    if not text.strip() or size > _WORK_SEND_MAX_BYTES:
+        return 400, {"error": "Reply text must contain content and be at most 8192 UTF-8 bytes."}
+
+    try:
+        service = get_work_service()
+        thread = _work_thread(service, thread_id)
+        if thread is None:
+            return 404, {"error": "Work thread not found."}
+        if thread.drive or thread.message:
+            return 409, {"error": "Replies are unavailable for drive and message threads."}
+        run = service.send(thread_id, text)
+    except (WorkError, T3Error) as exc:
+        return _work_error(exc, "Work reply could not be sent.")
+    return 200, {"status": run.status}
 
 
 def _vault_location(location):
@@ -280,8 +322,16 @@ def _vault_read(body, get_vault):
         return 404, {"error": "Vault entry not found."}
     except OSError:
         return 503, {"error": "Vault is unavailable."}
+    return 200, _vault_entry(entry)
 
-    return 200, dict(
+
+def _vault_revision(entry):
+    # A root entry synthesized by Vault.read has no on-disk revision.
+    return sha256(entry.revision or b"").hexdigest()
+
+
+def _vault_entry(entry):
+    return dict(
         _vault_location(entry.location),
         description=entry.description,
         source=entry.source,
@@ -289,9 +339,90 @@ def _vault_read(body, get_vault):
         status=entry.status,
         replaced_by=entry.replaced_by,
         body=entry.body,
-        # A root entry synthesized by Vault.read has no on-disk revision.
-        revision=sha256(entry.revision or b"").hexdigest(),
+        revision=_vault_revision(entry),
     )
+
+
+def _vault_write_error(exc):
+    # Cap errors append an inventory with entry descriptions. Return the cap message alone.
+    message = str(exc).partition("\n")[0]
+    if message.startswith("Memory entry changed "):
+        return 409, {"error": _VAULT_CHANGED}
+    if message.startswith("Memory scanner blocked content ("):
+        return 422, {"error": message}
+    return 400, {"error": message}
+
+
+def _vault_write(body, get_vault, *, archive):
+    from .vault import VaultError
+
+    fields = {"ref", "revision"} if archive else {"ref", "revision", "body"}
+    if (not isinstance(body, dict)
+            or (body.keys() != fields and not (archive and body.keys() == fields | {"replaced_by"}))
+            or not all(isinstance(value, str) for value in body.values())):
+        return 400, {"error": "Expected a vault reference, revision and valid write fields."}
+    ref, revision = body["ref"], body["revision"]
+    if not _VAULT_REVISION.fullmatch(revision):
+        return 400, {"error": "Expected a 64-character lowercase hexadecimal revision."}
+
+    try:
+        vault = get_vault()
+        entry = vault.read(ref)
+    except VaultError as exc:
+        if str(exc) == _VAULT_NOT_FOUND:
+            return 404, {"error": "Vault entry not found."}
+        return _vault_write_error(exc)
+    except (FileNotFoundError, UnicodeError):
+        return 404, {"error": "Vault entry not found."}
+    except OSError:
+        return 503, {"error": "Vault is unavailable."}
+
+    if revision != _vault_revision(entry):
+        return 409, {"error": _VAULT_CHANGED}
+    if archive and not entry.location.folder:
+        return 400, {"error": "This fixed vault entry cannot be archived."}
+    if archive and body.get("replaced_by"):
+        # Only an active entry in a folder can replace another: Vault.archive would accept a
+        # fixed root entry (USER, commitments) and write a replaced_by its parser then rejects.
+        try:
+            replacement = vault.read(body["replaced_by"])
+        except (VaultError, FileNotFoundError, UnicodeError):
+            return 400, {"error": "Choose an active memory entry as the replacement."}
+        except OSError:
+            return 503, {"error": "Vault is unavailable."}
+        # The vault stores only the replacement's name, so it must share the source's folder
+        # (same kind) or the reference becomes ambiguous.
+        if (replacement.location.folder != entry.location.folder or replacement.status != "active"
+                or replacement.location == entry.location):
+            return 400, {"error": "Choose an active memory entry of the same kind as the replacement."}
+
+    expected = (entry.location, entry.revision)
+    # Hand Vault.archive the replacement's full ref, not the bare name the owner sent: a bare
+    # name is looked up again in every folder under the lock and could match another folder's
+    # entry if writes land in between. A replacement that went away since is a 409 below.
+    # Its revision is checked under the lock too, so an entry archived and recreated at the same
+    # ref in between is a conflict rather than a silent link to different content.
+    chosen = archive and bool(body.get("replaced_by"))
+    replaced_by = replacement.location.ref if chosen else ""
+    replacement_expected = (replacement.location, replacement.revision) if chosen else None
+    try:
+        if archive:
+            vault.archive(entry.location.ref, replaced_by, expected=expected,
+                          replacement_expected=replacement_expected)
+            return 200, {"archived": ref}
+        if body["body"] != entry.body:
+            entry, _ = vault.patch(entry.location.ref, old=entry.body, new=body["body"],
+                                   reads={entry.location: entry.revision}, expected=expected)
+    except VaultError as exc:
+        if str(exc) == _VAULT_NOT_FOUND:
+            # The entry went away after the revision check (another tab saved or archived it).
+            return 409, {"error": _VAULT_CHANGED}
+        return _vault_write_error(exc)
+    except UnicodeError:
+        return 400, {"error": "Memory content must be valid UTF-8."}
+    except OSError:
+        return 503, {"error": "Vault is unavailable."}
+    return 200, _vault_entry(entry)
 
 
 def _skills_list(body, get_skills):
@@ -581,8 +712,11 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/v3/owner/computer/do"): Route(_computer_do, with_computer=True),
     ("GET", "/v3/owner/work"): Route(_work_snapshot, with_work=True),
     ("POST", "/v3/owner/work/show"): Route(_work_show, with_work_service=True),
+    ("POST", "/v3/owner/work/send"): Route(_work_send, with_work_service=True, with_error_detail=True),
     ("GET", "/v3/owner/vault"): Route(_vault_list, with_vault=True),
     ("POST", "/v3/owner/vault/read"): Route(_vault_read, with_vault=True),
+    ("POST", "/v3/owner/vault/edit"): Route(partial(_vault_write, archive=False), with_vault=True, with_error_detail=True),
+    ("POST", "/v3/owner/vault/archive"): Route(partial(_vault_write, archive=True), with_vault=True, with_error_detail=True),
     ("GET", "/v3/owner/skills"): Route(_skills_list, with_skills=True),
     ("POST", "/v3/owner/skills/read"): Route(_skills_read, with_skills=True),
     ("GET", "/v3/owner/feed"): Route(_feed_snapshot, with_feed=True),

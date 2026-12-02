@@ -4,6 +4,7 @@ Contract: an owner-only read of the coding threads Jarvis started, for the HUD's
   jarvis/v3/owner_routes.py
     ROUTES[("GET", "/v3/owner/work")]           a Route with owner=True. The snapshot path has no POST.
                                                  HUD rework B1 adds the owner-only POST /v3/owner/work/show detail route.
+                                                 HUD rework B2 adds the owner-only POST /v3/owner/work/send reply route.
   jarvis/v3/daemon.py
     Daemon(port=None, data_dir=None, hud_dir=None, *, jobs=None, chat=None, work=None)
        work: a zero-argument callable returning (registry, ledger), called once per request to the route and never at start-up.
@@ -243,8 +244,10 @@ class Owner(Base):
         route = owner_routes.ROUTES[("GET", WORK)]
         self.assertIs(route.owner, True)
         show = ("POST", WORK + "/show")
-        self.assertEqual({key for key in owner_routes.ROUTES if key[1].startswith(WORK)}, {("GET", WORK), show})
+        send = ("POST", WORK + "/send")
+        self.assertEqual({key for key in owner_routes.ROUTES if key[1].startswith(WORK)}, {("GET", WORK), show, send})
         self.assertIs(owner_routes.ROUTES[show].owner, True)
+        self.assertIs(owner_routes.ROUTES[send].owner, True)
         self.assertNotIn(("GET", WORK), owner_routes.PUBLIC)
         conn = http.client.HTTPConnection("127.0.0.1", self.d.port, timeout=10)
         conn.request("POST", WORK, body=b"{}", headers={"Host": self.host, "Origin": f"http://{self.host}", "Content-Type": "application/json"})
