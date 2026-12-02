@@ -1,5 +1,16 @@
 # Voice Face — preserved notes
 
+## v3 spoken reply pacing (2026-12-01)
+
+Fast synthesis could fill the helper's four-second playback queue and drop
+speech, or overrun the daemon's two-second send queue and disconnect the link.
+Speaking's delivery thread now waits until the audio already handed off has at
+most one second left on the session's playback estimate. The next chunk can
+add up to 200 ms. The session worker continues handling input and receipts
+during the wait. A flush or link stop wakes the delivery thread and discards
+the waiting chunk. Replies, approval prompts and spoken work notices use the
+same pacing.
+
 ## v3 Windows voice pop-up mute controls (2026-11-28 owner decision)
 
 The microphone and speaker buttons sit at the right edge of the resting pill
