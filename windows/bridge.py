@@ -52,7 +52,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from desktopwire import APPS, NAV_KEYS, launch_name, private_key, prove_windows, wire
 from desktopguard import (
     Guard, HUD_MARKER_NAME, HUD_REGION_NAME, KEY_NAMES, MaskedTree, Rect as ScreenRect, Refused, black_out,
-    FOCUS_TEXT_ERROR, own_image, require_expected_control, valid_focus_text,
+    FOCUS_TEXT_ERROR, PointOutsideControl, own_image, require_expected_control, valid_focus_text,
 )
 import windowpolicy as window_policy
 from voiceactions import Actions, exact_start_app
@@ -1321,7 +1321,7 @@ def _owned_window_control(node, hwnd):
     return False
 
 
-def _window_control(req, grant, selector, point=None):
+def _window_control(req, grant, selector, point=None, *, settle=False):
     backend = _window_backend(grant.hwnd)
     surface = grant.hwnd
     if selector == "ref":
@@ -1360,7 +1360,12 @@ def _window_control(req, grant, selector, point=None):
     bounds = ScreenRect(*info["rect"])
     if info["offscreen"]:
         raise Refused("The requested control is offscreen.")
-    grant.check_control(bounds, point)
+    try:
+        grant.check_control(bounds, point)
+    except Refused as exc:
+        if settle and isinstance(exc, PointOutsideControl) and not info["enabled"]:
+            raise Refused("The control is disabled.") from None
+        raise
     return node, info, bounds, surface
 
 
@@ -1374,12 +1379,15 @@ def op_window_probe(req):
     return {"name": info["name"], "role": info["role"], "rect": info["rect"]}
 
 
-def _window_input_control(req, grant, selector, point, *, keys=None, expected_focus=None):
+def _window_input_control(req, grant, selector, point, *, keys=None, expected_focus=None, settle=False):
     live = _window_grant(req)
     _same_window(grant, live)
-    node, info, bounds, surface = _window_control(req, live, selector, point)
+    if settle:
+        _no_new_masks(grant, live)
+    node, info, bounds, surface = _window_control(req, live, selector, point, settle=settle)
     if expected_focus is None:
-        require_expected_control(req.get("expect"), info)
+        if not settle:
+            require_expected_control(req.get("expect"), info)
     elif selector != "focus" or not auto.ControlsAreSame(expected_focus, node):
         raise Refused("The requested control lost focus.")
     if not info["enabled"]:
@@ -1397,15 +1405,74 @@ def _window_input_control(req, grant, selector, point, *, keys=None, expected_fo
     return node, info, point, surface
 
 
+_WINDOW_SETTLE_SECONDS = 0.3
+_WINDOW_SETTLE_PAUSE = 0.05
+_WINDOW_SETTLE_READS = 6
+_window_settle_sleep = time.sleep
+
+
+def _no_new_masks(grant, live):
+    # A mask that shrank or went away protects nothing new; one that reaches outside every
+    # earlier mask does.
+    def covered(mask):
+        return any(old.left <= mask.left and old.top <= mask.top
+                   and mask.right <= old.right and mask.bottom <= old.bottom for old in grant.masks)
+
+    if not all(covered(mask) for mask in live.masks):
+        raise Refused("The protected areas changed. Inspect the window again.")
+
+
+def _settled_window_input(req, grant, point, deadline, *, surface=None):
+    """Read the control at the point until it holds. `surface` is given after the pointer moved.
+
+    Every read applies every check. A protected area that appears during the wait, or a different
+    surface seen under the pointer on any read, refuses even if a later read looks clear again.
+    """
+    after_move = surface is not None
+    previous = None
+    for attempt in range(_WINDOW_SETTLE_READS):
+        try:
+            result = _window_input_control(req, grant, "point", point, settle=True)
+        except PointOutsideControl:
+            remaining = deadline - time.monotonic()
+            if after_move or attempt + 1 == _WINDOW_SETTLE_READS or remaining <= _WINDOW_SETTLE_PAUSE:
+                raise
+            # Stale bounds skipped the rest of that read; a protected area must not slip by with them.
+            _no_new_masks(grant, _window_grant(req))
+        else:
+            if not after_move:
+                return result
+            if result[3] != surface:
+                raise Refused("The pointer or control moved. Inspect the window again.")
+            info = result[1]
+            signature = info["name"], info["role"], tuple(info["rect"])
+            if (signature == previous or attempt + 1 == _WINDOW_SETTLE_READS
+                    or deadline - time.monotonic() <= _WINDOW_SETTLE_PAUSE):
+                return result
+            previous = signature
+        _window_settle_sleep(_WINDOW_SETTLE_PAUSE)
+
+
 def _window_mouse(req, *, amount=None):
-    selector = _window_selector(req)
+    settle = "settle" in req
+    selector = _window_selector(req, focus=settle)
+    if settle and (req["settle"] is not True or selector != "point"):
+        raise Refused("Settle is only for point clicks and scrolls.")
     grant = _window_grant(req)
     point = _window_point(req, grant) if selector == "point" else None
-    _, _, destination, surface = _window_input_control(req, grant, selector, point)
+    if settle:
+        deadline = time.monotonic() + _WINDOW_SETTLE_SECONDS
+        _, _, destination, surface = _settled_window_input(req, grant, point, deadline)
+    else:
+        _, _, destination, surface = _window_input_control(req, grant, selector, point)
     _WINDOW_DESKTOP.require_idle_input()
     _WINDOW_DESKTOP.move_pointer(destination)
     # Re-read after moving the pointer: hover can open or replace a control.
-    node, _, current, current_surface = _window_input_control(req, grant, selector, point)
+    if settle:
+        node, info, current, current_surface = _settled_window_input(
+            req, grant, point, deadline, surface=surface)
+    else:
+        node, info, current, current_surface = _window_input_control(req, grant, selector, point)
     if surface != current_surface or destination != current or not _WINDOW_DESKTOP.pointer_at(current):
         raise Refused("The pointer or control moved. Inspect the window again.")
     if selector == "ref":
@@ -1434,19 +1501,18 @@ def _window_mouse(req, *, amount=None):
         if amount is None and sent == 1:
             backend.user32.SendInput(1, ctypes.byref(events[1]), ctypes.sizeof(backend.INPUT))
         raise Refused("Windows could not send the complete mouse input.")
+    return {"control": {key: info[key] for key in ("name", "role")}} if settle else {}
 
 
 def op_window_click(req):
-    _window_mouse(req)
-    return {"clicked": True}
+    return {"clicked": True, **_window_mouse(req)}
 
 
 def op_window_scroll(req):
     amount = req.get("amount")
     if type(amount) is not int or not 0 < abs(amount) <= 100:
         raise Refused("Use a signed scroll amount of 1 to 100 wheel detents.")
-    _window_mouse(req, amount=amount)
-    return {"scrolled": amount}
+    return {"scrolled": amount, **_window_mouse(req, amount=amount)}
 
 
 _WINDOW_MODIFIER_CODES = {
@@ -1639,6 +1705,8 @@ def _scoped_window_op(op, req, paired):
         raise Refused("Window operations need the paired, non-elevated Windows bridge.")
     if not isinstance(req.get("scope"), str) or not req["scope"].strip():
         raise Refused("Window operations need a scope.")
+    if "settle" in req and op not in ("window_click", "window_scroll"):
+        raise Refused("Settle is only for point clicks and scrolls.")
     previous = _WINDOW_DESKTOP.set_dpi_context(-4)  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
     try:
         return _WINDOW_OPS[op](req)
