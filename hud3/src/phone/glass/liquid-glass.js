@@ -5,7 +5,8 @@
 //   - data-glass-glint="0..1" scales the glint on a shape's face (the rim keeps its own)
 //   - destroy() releases the WebGL context, and a context lost after destroy() is ignored
 //   - the frame loop stops once the scene has settled and wakes on pointer, layout, DOM,
-//     transition, scroll and visibility events (it still runs while the light orbits)
+//     transition, scroll, font and visibility events, and when a glass element changes size
+//     (it still runs while the light orbits); changes inside a [hidden] subtree are ignored
 //   - option fallback: false tears the engine down on WebGL context loss instead of
 //     switching to the CSS fallback, so the page's own styles return
 /* liquid-glass.js: real Liquid Glass (refraction, rim, reflection) for any page. No dependencies.
@@ -368,12 +369,12 @@
       stage.classList.add('lg-css');
       resize(true);
     }
-    if (R) {
-      canvas.addEventListener('webglcontextlost', function (e) {  // LOCAL: guard, fallback option
-        e.preventDefault();
-        if (destroyed) return;
-        if (p.fallback === false) api.destroy(); else goCss('WebGL context lost');
-      });
+    // LOCAL: the context-loss handler is registered once api exists (see the end of mount).
+    var lostCanvas = null;
+    function onContextLost(e) {
+      e.preventDefault();
+      if (destroyed) return;
+      if (p.fallback === false) api.destroy(); else goCss('WebGL context lost');
     }
 
     // ---- background
@@ -436,8 +437,23 @@
 
     // ---- glass elements (re-scanned automatically when the DOM changes)
     var els = [], lift = new WeakMap();
-    function scan() { els = Array.prototype.slice.call(stage.querySelectorAll('[data-glass]')); }
-    var mo = new MutationObserver(function () { scan(); wake(); });  // LOCAL: wake on any change
+    var sizeRo = 'ResizeObserver' in global ? new ResizeObserver(function () { wake(); }) : null;  // LOCAL
+    function scan() {
+      var next = Array.prototype.slice.call(stage.querySelectorAll('[data-glass]'));
+      // LOCAL: re-observe sizes only when the set changes; a fresh observe reports once and wakes.
+      var same = next.length === els.length && next.every(function (el, i) { return el === els[i]; });
+      els = next;
+      if (sizeRo && !same) { sizeRo.disconnect(); els.forEach(function (el) { sizeRo.observe(el); }); }
+    }
+    // LOCAL: wake on any change, except one inside a [hidden] subtree (a ticking countdown in a
+    // hidden tab moves no glass); showing or hiding a panel still wakes.
+    var mo = new MutationObserver(function (records) {
+      scan();
+      for (var mi = 0; mi < records.length; mi++) {
+        var rec = records[mi], node = rec.target.nodeType === 1 ? rec.target : rec.target.parentElement;
+        if (rec.attributeName === 'hidden' || !node || !node.closest('[hidden]')) { wake(); return; }
+      }
+    });
     mo.observe(stage, { childList: true, subtree: true, attributes: true, characterData: true });
     scan();
 
@@ -609,6 +625,7 @@
     stage.addEventListener('animationstart', wake, true);
     stage.addEventListener('scroll', wake, { capture: true, passive: true });
     document.addEventListener('visibilitychange', onVisibility);
+    if (document.fonts && document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', wake);
 
     // ---- start
     bgSpec = resolveBackground(p.background);
@@ -640,6 +657,9 @@
         stage.removeEventListener('animationstart', wake, true);
         stage.removeEventListener('scroll', wake, true);
         document.removeEventListener('visibilitychange', onVisibility);
+        if (document.fonts && document.fonts.removeEventListener) document.fonts.removeEventListener('loadingdone', wake);
+        if (sizeRo) sizeRo.disconnect();
+        if (lostCanvas) lostCanvas.removeEventListener('webglcontextlost', onContextLost);
         mo.disconnect(); if (ro) ro.disconnect(); if (io) io.disconnect();
         global.removeEventListener('resize', resize);
         pointerTarget.removeEventListener('pointermove', onPointerMove);
@@ -652,6 +672,7 @@
         if (R) { var lose = R.gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext(); R = null; }
       }
     };
+    if (R) { lostCanvas = canvas; lostCanvas.addEventListener('webglcontextlost', onContextLost); }  // LOCAL
     return api;
   }
 
