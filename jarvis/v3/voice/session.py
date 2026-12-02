@@ -29,6 +29,7 @@ WAKE_DECODE_LAG_S = 2
 FOLLOW_UP_S = config.V3_FOLLOW_UP_S
 FOLLOW_LEVEL_DB = config.V3_FOLLOW_LEVEL_DB
 ECHO_TAIL_S = 0.3
+PLAYBACK_LEAD_S = 1.0
 PLAYED_GRACE_S = 2
 SILENT_REPLY_S = 7
 APPROVAL_POLL_S = 0.1
@@ -151,8 +152,9 @@ class _CaptureMode:
 class VoiceSession:
     """One link at a time. A worker orders events and audio at the link boundary.
 
-    The input lock protects capture and the worker's published status. Only the
-    worker calls the link callbacks, including when a callback reenters the session.
+    The condition protects capture, status and the playback estimate shared with
+    Speaking. Only the worker calls the link callbacks, including when a callback
+    reenters the session.
     """
 
     def __init__(self, turns, *, transcriber, voices, names, on_event=None, on_audio=None,
@@ -197,6 +199,7 @@ class VoiceSession:
         self._counters = Counter(ignored=0, heard=0, played=0, playback_timeouts=0, errors=0,
                                  announced=0, announced_quietly=0, announcements_dropped=0, voice_fallbacks=0)
         # Input and acknowledgement handlers share these under _changed.
+        self._playback = {}  # The worker writes estimates that the delivery thread reads.
         self._handed_audio = {}  # Sentence ID to whether its last chunk was handed out.
         self._flushed = {}  # Sentence ID to its playback deadline.
         self._flush_number = 0
@@ -213,7 +216,6 @@ class VoiceSession:
         self._exchange = self._key_down = False
         self._capture = None
         self._woken = set()
-        self._playback = {}
         self._wake_from = self._wake_until = self._follow_from = self._follow_until = 0
         self._answer_finished = None
         self._may_follow = False
@@ -542,14 +544,23 @@ class VoiceSession:
                 self._queue(generation, "hearing", kind, capture, fields)
 
     def _handoff(self, id, pcm, rate, first, last):
-        # Keep Speaking's backpressure without invoking the link under its lock.
+        # Wait on Speaking's delivery thread so the worker can still process input,
+        # receipts and flushes. It will timestamp the chunk when it hands it over.
         done = Event()
         with self._changed:
-            if not self._active:
-                return
             generation = self._generation
-            self._queue(generation, "audio", id, pcm, rate, first, last, done)
-            self._changed.wait_for(lambda: done.is_set() or not self._active or generation != self._generation)
+            item = self._playback.get(id)
+            while (self._active and generation == self._generation == self._running_generation
+                   and item is not None and self._playback.get(id) is item):
+                now = self._clock()
+                delay = self._playback_end(now) - now - PLAYBACK_LEAD_S
+                if delay <= 1e-12:
+                    self._queue(generation, "audio", id, pcm, rate, first, last, done)
+                    self._changed.wait_for(lambda: done.is_set() or not self._active
+                                           or generation != self._generation
+                                           or self._playback.get(id) is not item)
+                    return
+                self._changed.wait(delay)
 
     def _post(self, action, *args):
         with self._changed:
@@ -1054,10 +1065,14 @@ class VoiceSession:
                 self._event("say", id=id, text=text, silent=True)
                 self._turns.spoken(id, played=False)
             return
-        self._playback[id] = _Playback(approval_id, notice=notice, turn_id=turn_id)
+        with self._changed:
+            self._playback[id] = _Playback(approval_id, notice=notice, turn_id=turn_id)
         self._publish_state()
         self._event("say", id=id, text=text)
         self._speaking.say(id, text)
+
+    def _playback_end(self, now):
+        return max((row.ends_at or now for row in self._playback.values()), default=now)
 
     def _send_audio(self, id, pcm, rate, first, last):
         item = self._playback.get(id)
@@ -1067,15 +1082,18 @@ class VoiceSession:
                 self._turns.is_asking(item.approval_id) if item.approval_id is not None
                 else self._turns.has_audio(id)):
             return
-        now = self._clock()
-        previous = max((row.ends_at or now for row in self._playback.values()), default=now)
-        seconds = len(pcm) / rate
-        item.seconds_sent += seconds
-        item.ends_at = max(now, previous) + seconds
-        item.deadline = max(item.ends_at, now + item.seconds_sent) + PLAYED_GRACE_S
         with self._changed:
             if not self._active or self._running_generation != self._generation:
                 return
+            now = self._clock()
+            previous = self._playback_end(now)
+            seconds = len(pcm) / rate
+            item.seconds_sent += seconds
+            item.ends_at = max(now, previous) + seconds
+            # Paced hand-off spreads a sentence over its own playing time, so the estimate is the
+            # end: adding the whole duration to the last hand-off would nearly double the wait
+            # for a receipt that never comes.
+            item.deadline = item.ends_at + PLAYED_GRACE_S
             self._handed_audio[id] = False
             on_audio = self._on_audio
         if first:
@@ -1101,6 +1119,7 @@ class VoiceSession:
             item = self._playback.pop(id, None)
             if item is None:
                 return
+            self._changed.notify_all()
             if id in self._handed_audio:
                 del self._handed_audio[id]
                 if failed:
@@ -1183,7 +1202,8 @@ class VoiceSession:
                 self._handed_audio.clear()
                 self._flush_number += 1
                 self._pending_flush = self._flush_number
-            self._playback.clear()
+                self._playback.clear()
+                self._changed.notify_all()
             self._speaking.stop(wait=False)
             self._answer_finished = None
             self._publish_state()
