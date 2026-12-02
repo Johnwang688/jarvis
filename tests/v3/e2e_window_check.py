@@ -203,6 +203,9 @@ class Window(unittest.TestCase):
             }, true);
         })()""")
         self.page = context.new_page()
+        # Tests may fake a route before the first load: (glob, handler) pairs.
+        for pattern, handler in getattr(self, "page_routes", ()):
+            self.page.route(pattern, handler)
         if pause_clock:
             self.page.clock.install(time=datetime(2030, 1, 1, tzinfo=timezone.utc))
         self.approval_answers = []

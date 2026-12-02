@@ -219,6 +219,11 @@ class Layout(window.Window):
         self.page.route(self.origin + "/v3/owner/work", lambda route: route.fulfill(json={
             "projects": [{"name": name} for name in names], "threads": threads,
         }))
+        by_id = {thread["thread_id"]: thread for thread in threads}
+        self.page.route(self.origin + "/v3/owner/work/show", lambda route: route.fulfill(json={
+            **by_id[route.request.post_data_json["thread_id"]], "pending_requests": 0, "provider": "fake",
+            "model": "fake", "run_count": 1, "settled_at": None, "branch": None, "drive": False, "messages": [],
+        }))
         self.page.reload(wait_until="load")
         panel = self.page.get_by_role("region", name="Work", exact=True)
         self.expect(panel.locator("li")).to_have_count(47, timeout=window.WAIT_MS)
@@ -232,7 +237,8 @@ class Layout(window.Window):
                 scroll, client = scroll_list.evaluate("el => [el.scrollHeight, el.clientHeight]")
                 self.assertGreater(client, 0, "the list has no room")
                 self.assertGreater(scroll, client, "the list should scroll inside the Work panel")
-                self.assertEqual(scroll_list.locator(controls).count(), 0)
+                # Each row is one focusable control (F3), with nothing focusable nested inside it.
+                self.assertEqual(scroll_list.locator("[data-thread-id]").locator(controls).count(), 0)
 
     def test_an_approval_card_stays_on_screen(self):
         self.request_vault_add("The note was saved.")
