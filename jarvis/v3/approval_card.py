@@ -26,6 +26,7 @@ _TITLES = {
     "app_open": "Open an app",
     "folder_open": "Open a folder",
     "link_open": "Open a link",
+    "group_post": "Post to the group",
     "browser_open": "Open a browser address",
     "browser_read": "Read the browser page",
     "browser_follow": "Follow a link on the browser page",
@@ -41,7 +42,7 @@ _TARGETS = {
     "vault_add": "Entry", "vault_patch": "Entry", "vault_archive": "Entry",
     "calendar_create": "Title", "calendar_update": "Event", "calendar_delete": "Event",
     "work_start": "Project", "work_send": "Thread", "delegate": "Project", "screen_task": "Project",
-    "app_open": "App", "link_open": "URL",
+    "app_open": "App", "link_open": "URL", "group_post": "Message",
 }
 
 
@@ -152,6 +153,9 @@ def _browser_action_rows(tool, args, preview):
 
 
 def build_card(tool, args, preview):
+    if tool == "group_post":
+        # The desk already redacted this preview. Show the exact text the bot will post.
+        return {"title": _TITLES[tool], "rows": [{"label": "Message", "value": preview["text"]}]}
     if tool.startswith("calendar_"):
         from .tools.calendar import DESCRIPTION_LIMIT
 

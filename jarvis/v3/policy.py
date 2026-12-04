@@ -41,6 +41,8 @@ TAINT_EXEMPT = frozenset({
     "mail.file", "mail.label", "mail.archive", "mail.draft",
     # Reading sends no new input, following uses the page's link, and sign-in uses a saved origin and login.
     "browser.read", "browser.follow", "browser.sign_in",
+    # Owner decision (2026-12-04): the post reaches only the one channel the owner set.
+    "group.post",
 })
 _CALENDAR_EDITS = frozenset({
     "calendar.block_move", "calendar.event_change", "calendar.event_delete",
@@ -57,6 +59,7 @@ DEFAULTS: dict[str, Level] = {
     "app.open": "L0",
     "folder.open": "L0",
     "link.open": "L1",
+    "group.post": "L0",
     "browser.read": "L0",
     "browser.follow": "L0",
     "browser.open": "L0",

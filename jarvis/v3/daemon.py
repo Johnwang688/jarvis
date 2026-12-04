@@ -393,7 +393,9 @@ class Daemon:
                  hud_dir: Path | None = None, *, jobs=None, chat=None, work=None, proposals=None,
                  work_service=None, vault=None, skills=None,
                  phone_port: int | None = None, phone_host=_CONFIGURED_PHONE_HOST, voice_link_port=None,
-                 browser: BrowserService | None = None, desktop_port: int | None = None):
+                 browser: BrowserService | None = None, desktop_port: int | None = None, group_desk=None):
+        # Only the real entry point passes a group desk, so tests never read the owner's group setting.
+        self._group_desk = group_desk
         self._requested_port = config.V3_API_PORT if port is None else port
         self._phone_host = config.remote_host() if phone_host is _CONFIGURED_PHONE_HOST else phone_host
         self._requested_phone_port = phone_port
@@ -581,7 +583,7 @@ class Daemon:
         return ChatService(self._chats_root, approvals=ApprovalBroker(log=self._data_dir / "approvals.jsonl"),
                            work=WorkService(registry=Registry(root / "projects.json"),
                                             ledger=Ledger(root / "threads.jsonl")), browser_desk=desk,
-                           computer=self.computer)
+                           computer=self.computer, group_desk=self._group_desk)
 
     def _post_browser_feed(self, *, actor, **fields):
         return self._get_feed().post(fields, actor=actor)
@@ -601,7 +603,8 @@ class Daemon:
         from .voice.voice_log import VoiceLog
 
         brain = ClaudeVoiceBrain(self._data_dir, approvals=self._chat.approvals, work=self._chat.work,
-                                 calendar=self._chat._calendar, computer=self.computer)
+                                 calendar=self._chat._calendar, computer=self.computer,
+                                 group_desk=getattr(self._chat, "_group_desk", None))
         discard = lambda *_args, **_fields: None
         work = self._chat.work
         names = lambda: () if work is None else (project.name for project in work.projects())

@@ -204,7 +204,8 @@ class PCCheck(Base):
     def test_existing_policy_grid_matches_origin_main_with_bt3c_exemptions(self):
         main = baseline_policy(self)
         new_kinds = {case[2] for case in CASES}
-        excluded = new_kinds | BT3_KINDS | BT4_KINDS
+        # The group channel acceptance suite compares its own policy delta.
+        excluded = new_kinds | BT3_KINDS | BT4_KINDS | {"group.post"}
         self.assertEqual(policy.DEFAULTS.keys() - excluded, main.DEFAULTS.keys() - excluded)
         self.assertEqual(policy.OWNER_REQUEST, main.OWNER_REQUEST)
         kinds = (main.DEFAULTS.keys() | main.OTHER_PEOPLE | {"garden.water", "share.doc"}) - excluded

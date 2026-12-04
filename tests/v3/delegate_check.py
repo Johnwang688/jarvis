@@ -216,7 +216,9 @@ class Delegation(Base):
         # The browser kinds have their own table. Compare the rest whether or
         # not the baseline already has them.
         def legacy(defaults):
-            return {kind: level for kind, level in defaults.items() if kind not in BT3_KINDS | BT4_KINDS}
+            # The group kind has its own acceptance grid (group_chat_check).
+            return {kind: level for kind, level in defaults.items()
+                    if kind not in BT3_KINDS | BT4_KINDS | {"group.post"}}
 
         self.assertEqual((legacy(policy.DEFAULTS), policy.OWNER_REQUEST, policy.NEVER),
                          (legacy(main.DEFAULTS), main.OWNER_REQUEST, main.NEVER))
