@@ -17,6 +17,8 @@ Current rules for Jarvis in the owner's Discord group channel. Owner decisions o
 - A post pings nobody (`allowed_mentions` is empty), is split at Discord's 2,000
   characters, carries at most 6,000 characters and is redacted like feed text before
   it is shown or sent.
+- When a later part of a long post fails, the error says how many parts were already
+  posted. A setting file that is a link is refused.
 - `group_read` returns the channel's last 30 messages as fenced outside text. Reading
   it marks the chat as having read outside text.
 - Both tools are offered only while a channel is set. The tool is not named
@@ -48,7 +50,8 @@ Current rules for Jarvis in the owner's Discord group channel. Owner decisions o
 ## Tests
 
 `tests/v3/group_chat_check.py`, `tests/v3/group_listener_check.py` (acceptance),
-`tests/v3/group_chat_build_check.py`, `tests/v3/group_listener_build_check.py` and
+`tests/v3/group_chat_build_check.py`, `tests/v3/group_listener_build_check.py`,
+`tests/v3/group_review_setting_delivery_check.py` (review) and
 `hud3/tests/group_post_card.test.tsx`. They use a fake Discord and a temporary home.
 The policy check compares every other kind's verdict with `origin/main`
 (`P1_MAIN_FILES`).

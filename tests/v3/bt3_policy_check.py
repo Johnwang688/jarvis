@@ -76,9 +76,11 @@ class BrowserPolicyCheck(unittest.TestCase):
 
     def test_before_and_after(self):
         kinds = [kind for _, _, group in BEFORE for kind in group]
-        self.assertCountEqual(kinds, (policy.DEFAULTS.keys() - BT4_KINDS) | policy.OTHER_PEOPLE |
+        # The group kind has its own acceptance grid (group_chat_check).
+        self.assertCountEqual(kinds, (policy.DEFAULTS.keys() - BT4_KINDS - {"group.post"}) | policy.OTHER_PEOPLE |
                               {"fixture.unknown", "browser.future", "share.doc"})
-        self.assertEqual(policy.TAINT_EXEMPT, NEW_EXEMPT | {"browser.read", "browser.follow", "browser.sign_in"})
+        self.assertEqual(policy.TAINT_EXEMPT - {"group.post"},
+                         NEW_EXEMPT | {"browser.read", "browser.follow", "browser.sign_in"})
         changes = clean_cells = cells = 0
         for outside, clean, group in BEFORE:
             for index, values in enumerate(product(*OTHER_FACTS.values())):
