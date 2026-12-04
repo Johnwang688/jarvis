@@ -40,6 +40,18 @@ it("offers approval for a group post and shows the whole message", async () => {
   expect(Array.from(host.querySelectorAll("dd")).some((row) => row.textContent === TEXT)).toBe(true);
 });
 
+it("offers approval when the message holds a redaction marker", async () => {
+  const text = "The key was [withheld: GitHub token], rotate it.";
+  await mount("group_post", "Post to the group", [{ label: "Message", value: text }]);
+  expect(host.querySelector<HTMLButtonElement>(".approval-approve")?.disabled).toBe(false);
+  expect(Array.from(host.querySelectorAll("dd")).some((row) => row.textContent === text)).toBe(true);
+});
+
+it("withholds approval when the message hides characters", async () => {
+  await mount("group_post", "Post to the group", [{ label: "Message", value: "meet at\u200b noon\u202e" }]);
+  expect(host.querySelector(".approval-approve")).toBeNull();
+});
+
 it.each([
   ["no message row", "Post to the group", []],
   ["another title", "Post somewhere else", [{ label: "Message", value: TEXT }]],

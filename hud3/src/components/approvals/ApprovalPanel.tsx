@@ -191,7 +191,11 @@ function ApprovalCard({ shown, ready, busy, answer }: {
     { label: "Policy level", value: request.level },
     { label: "Why asked", value: request.why },
   ];
-  const safe = (browserRead || (!!target && card?.title === action?.title && safeIdentity(target.value)))
+  // A group message is free text: it may hold a redaction marker, like a browser field's text.
+  const targetSafe = !!target && (tool === "group_post"
+    ? !!comparableText(target.value) && target.value === visibleText(target.value)
+    : safeIdentity(target.value));
+  const safe = (browserRead || (targetSafe && card?.title === action?.title))
     && (action?.required ?? []).every((label) => {
       const matches = rows.filter((row) => labelKey(row.label) === labelKey(label));
       return matches.length === 1 && matches[0].label === label

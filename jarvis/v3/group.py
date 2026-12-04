@@ -74,8 +74,8 @@ def _unique_object(pairs):
 
 def load(path=None) -> Setting | None:
     try:
-        # A damaged setting must not block tool discovery on a FIFO.
-        fd = os.open(_setting_path(path), os.O_RDONLY | os.O_NONBLOCK)
+        # A damaged setting must not block tool discovery on a FIFO, and a link is not the owner's file.
+        fd = os.open(_setting_path(path), os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         with os.fdopen(fd, encoding="utf-8") as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 raise GroupError(_BAD_SETTING)
@@ -181,9 +181,15 @@ class Client:
 
     def post(self, text: str) -> int:
         parts = split_message(text)
-        for part in parts:
-            self._call("POST", f"{self._channel}/messages",
-                       json={"content": part, "allowed_mentions": {"parse": []}})
+        for sent, part in enumerate(parts):
+            try:
+                self._call("POST", f"{self._channel}/messages",
+                           json={"content": part, "allowed_mentions": {"parse": []}})
+            except GroupError as exc:
+                if not sent:
+                    raise
+                # Say what already reached the channel, so a retry does not repeat it unknowingly.
+                raise GroupError(f"{exc} {sent} of {len(parts)} parts were posted before that.") from None
         return len(parts)
 
     def recent(self, limit: int = READ_COUNT) -> list[Message]:
