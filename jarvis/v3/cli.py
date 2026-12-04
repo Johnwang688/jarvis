@@ -27,9 +27,10 @@ from .daemon import Daemon, SERVICE_NAME
 
 
 def run_daemon(_args) -> int:
-    from . import group
+    from . import group, group_listener
 
-    daemon = Daemon(group_desk=group.Desk())
+    daemon = Daemon(group_desk=group.Desk(),
+                    group_listener=group_listener.Listener(group_listener.Responder()))
     stopping = False
 
     def request_stop(_signum, _frame):

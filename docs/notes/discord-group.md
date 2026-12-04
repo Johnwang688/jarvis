@@ -24,9 +24,31 @@ Current rules for Jarvis in the owner's Discord group channel. Owner decisions o
 - One module reads the bot token (`jarvis/tools/discord.py`). `jarvis/v3/group.py`
   calls through it and holds no token.
 
+## Answering when named
+
+- Jarvis replies to a person who directly @mentions the bot in a normal message
+  or reply in the configured server and channel. There must be text left after
+  removing the mention. Bots, webhooks, direct messages, role mentions and
+  @everyone alone do not trigger replies.
+- The responder has no tools. It sees the question and up to the channel's last
+  30 messages, with no access to the owner's data. Jarvis stores no channel
+  messages on disk.
+- Replies are capped at 30 per sliding hour and 200 per sliding day by default.
+  Set `JARVIS_GROUP_REPLIES_PER_HOUR` and `JARVIS_GROUP_REPLIES_PER_DAY` to adjust
+  those limits. At the cap Jarvis gives one notice and then stays quiet until
+  it can answer again.
+- The daemon keeps one gateway connection while a channel is set. The
+  `group` field in daemon status shows whether a channel is set, whether the
+  bot is connected and any problem that stopped the listener.
+- If Discord refuses the login, the listener stops and reports “Discord refused
+  the bot login. Run jarvis auth discord again.” If Discord refuses the intents,
+  it reports “Discord does not let the bot read message text. Turn on Message
+  Content Intent for the bot, then restart Jarvis.”
+
 ## Tests
 
-`tests/v3/group_chat_check.py` (acceptance), `tests/v3/group_chat_build_check.py` and
+`tests/v3/group_chat_check.py`, `tests/v3/group_listener_check.py` (acceptance),
+`tests/v3/group_chat_build_check.py`, `tests/v3/group_listener_build_check.py` and
 `hud3/tests/group_post_card.test.tsx`. They use a fake Discord and a temporary home.
 The policy check compares every other kind's verdict with `origin/main`
 (`P1_MAIN_FILES`).

@@ -186,6 +186,18 @@ class Client:
                        json={"content": part, "allowed_mentions": {"parse": []}})
         return len(parts)
 
+    def reply(self, message_id: str, text: str) -> None:
+        if len(text) > MESSAGE_LIMIT:
+            raise GroupError(f"Discord replies may contain at most {MESSAGE_LIMIT:,} characters.")
+        self._call("POST", f"{self._channel}/messages", json={
+            "content": text,
+            "allowed_mentions": {"parse": [], "replied_user": False},
+            "message_reference": {"message_id": message_id, "fail_if_not_exists": False},
+        })
+
+    def typing(self) -> None:
+        self._call("POST", f"{self._channel}/typing")
+
     def recent(self, limit: int = READ_COUNT) -> list[Message]:
         response = self._call("GET", f"{self._channel}/messages", params={"limit": limit})
         try:
@@ -207,9 +219,23 @@ class Client:
         return messages
 
 
-def _one_line(text, limit):
+def one_line(text: str, limit: int | None = None) -> str:
     spaced = _LINE_SPACES.sub(" ", text)
     return _LINE_SPACES.sub(" ", untrusted.strip_invisible(spaced))[:limit]
+
+
+def format_author(name: str) -> str:
+    return one_line(name, _AUTHOR_LIMIT)
+
+
+def fence_history(messages: list[Message]) -> str:
+    lines = []
+    for message in messages:
+        author = format_author(message.author)
+        bot = " (bot)" if message.bot else ""
+        text = one_line(message.text, _READ_TEXT_LIMIT)
+        lines.append(f"{author}{bot}: {text}")
+    return untrusted.fence_chat("\n".join(lines), "the group channel", _READ_LIMIT)
 
 
 class Desk:
@@ -253,10 +279,4 @@ class Desk:
         messages = self._client().recent()
         if not messages:
             return "The group channel has no recent messages."
-        lines = []
-        for message in messages:
-            author = _one_line(message.author, _AUTHOR_LIMIT)
-            bot = " (bot)" if message.bot else ""
-            text = _one_line(message.text, _READ_TEXT_LIMIT)
-            lines.append(f"{author}{bot}: {text}")
-        return untrusted.fence_chat("\n".join(lines), "the group channel", _READ_LIMIT)
+        return fence_history(messages)

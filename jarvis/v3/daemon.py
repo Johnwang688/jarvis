@@ -112,7 +112,7 @@ def _status_handler(data_dir: Path, hud_dir: Path | None = None,
                     work_service=None, vault=None, skills=None,
                     phone_status=None, get_feed=None, voice_status=None,
                     voice_helper=None, voice_panel=None, browser_status=None,
-                    computer=None, bridge_start=None) -> type[BaseHTTPRequestHandler]:
+                    computer=None, bridge_start=None, group_status=None) -> type[BaseHTTPRequestHandler]:
     started_at = datetime.now(timezone.utc).isoformat()
     started_tick = time.monotonic()
     pid = os.getpid()
@@ -174,6 +174,7 @@ def _status_handler(data_dir: Path, hud_dir: Path | None = None,
             "phone": {"bound": False, "host_configured": False} if phone_status is None else phone_status(),
             "voice": {"brain": "claude", "state": "resting", "turns": 0} if voice_status is None else voice_status(),
             "browser": {"chrome": "closed", "edge": "closed"} if browser_status is None else browser_status(),
+            "group": {"set": False, "connected": False, "problem": None} if group_status is None else group_status(),
         }
 
     class Handler(BaseHTTPRequestHandler):
@@ -393,9 +394,11 @@ class Daemon:
                  hud_dir: Path | None = None, *, jobs=None, chat=None, work=None, proposals=None,
                  work_service=None, vault=None, skills=None,
                  phone_port: int | None = None, phone_host=_CONFIGURED_PHONE_HOST, voice_link_port=None,
-                 browser: BrowserService | None = None, desktop_port: int | None = None, group_desk=None):
-        # Only the real entry point passes a group desk, so tests never read the owner's group setting.
+                 browser: BrowserService | None = None, desktop_port: int | None = None,
+                 group_desk=None, group_listener=None):
+        # Production opts into the group channel at the daemon entry point.
         self._group_desk = group_desk
+        self._group_listener = group_listener
         self._requested_port = config.V3_API_PORT if port is None else port
         self._phone_host = config.remote_host() if phone_host is _CONFIGURED_PHONE_HOST else phone_host
         self._requested_phone_port = phone_port
@@ -841,7 +844,8 @@ class Daemon:
                                       get_feed=self._get_feed, voice_status=self._voice_status,
                                       voice_helper=self._voice_helper, voice_panel=self._voice_panel,
                                       browser_status=self.browser.status, computer=self.computer,
-                                      bridge_start=self._bridge_start)
+                                      bridge_start=self._bridge_start,
+                                      group_status=None if self._group_listener is None else self._group_listener.status)
             try:
                 server = ThreadingHTTPServer(("127.0.0.1", self._requested_port), handler)
             except OSError as exc:
@@ -876,9 +880,13 @@ class Daemon:
                 except OSError:
                     LOG.warning("Could not start the Windows desktop bridge listener.")
             self._computer_online = True
+            if self._group_listener is not None:
+                self._group_listener.start()
 
     def stop(self) -> None:
         with self._lock:
+            if self._server is not None and self._group_listener is not None:
+                self._group_listener.stop()
             with self._bridge_lock:
                 self._computer_online = False
                 self.computer.stop("daemon shutdown")
