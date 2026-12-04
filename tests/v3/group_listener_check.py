@@ -116,7 +116,7 @@ class Recorder:
     def __init__(self):
         self.calls = []
 
-    def answer(self, message, bot_id):
+    def respond(self, message, bot_id):
         self.calls.append((message["id"], bot_id))
         return "replied"
 
@@ -188,7 +188,7 @@ class ResponderCheck(Base):
                                         cap=group_listener.ReplyCap(per_hour, per_day, clock=self.cap_clock))
 
     def test_a_named_question_gets_one_short_reply(self):
-        self.assertEqual(self.responder().answer(mention(), BOT), "replied")
+        self.assertEqual(self.responder().respond(mention(), BOT), "replied")
         self.assertEqual(self.client.replies, [("900000000000000001", "Noon, by the fountain.")])
         (model, messages, kwargs), = self.completion.calls
         self.assertTrue(model)
@@ -208,37 +208,37 @@ class ResponderCheck(Base):
 
     def test_a_long_or_empty_answer(self):
         self.completion.steps = [Answer("z" * 5000), Answer("   "), Answer(None)]
-        self.assertEqual(self.responder().answer(mention(), BOT), "replied")
+        self.assertEqual(self.responder().respond(mention(), BOT), "replied")
         (_, text), = self.client.replies
         self.assertEqual(len(text), group_listener.REPLY_LIMIT)
         self.client.replies.clear()
         for _ in range(2):
-            self.assertEqual(self.responder().answer(mention(), BOT), "failed")
+            self.assertEqual(self.responder().respond(mention(), BOT), "failed")
         self.assertEqual(self.client.replies, [])
 
     def test_a_model_failure_says_sorry_and_a_discord_failure_is_swallowed(self):
         self.completion.steps = [RuntimeError("fixture-detail")]
-        self.assertEqual(self.responder().answer(mention(), BOT), "failed")
+        self.assertEqual(self.responder().respond(mention(), BOT), "failed")
         self.assertEqual(self.client.replies, [("900000000000000001", SORRY)])
         self.client.replies.clear()
         self.client.fail_reply = True
-        self.assertEqual(self.responder().answer(mention(), BOT), "failed")
+        self.assertEqual(self.responder().respond(mention(), BOT), "failed")
         self.assertEqual(self.client.replies, [])
 
     def test_at_the_cap_the_model_is_not_called(self):
         responder = self.responder(per_hour=1)
-        self.assertEqual([responder.answer(mention(id=f"90000000000000000{n}"), BOT) for n in range(4)],
+        self.assertEqual([responder.respond(mention(id=f"90000000000000000{n}"), BOT) for n in range(4)],
                          ["replied", "notice", "quiet", "quiet"])
         self.assertEqual(len(self.completion.calls), 1)
         self.assertEqual([text for _, text in self.client.replies], ["Noon, by the fountain.", RESTING])
 
     def test_without_a_set_channel_nothing_happens(self):
         group.clear()
-        self.assertEqual(self.responder().answer(mention(), BOT), "ignored")
+        self.assertEqual(self.responder().respond(mention(), BOT), "ignored")
         self.assertEqual((self.completion.calls, self.client.replies), ([], []))
 
     def test_a_message_that_should_not_get_a_reply_is_ignored(self):
-        self.assertEqual(self.responder().answer(mention(channel=OTHER_CHANNEL), BOT), "ignored")
+        self.assertEqual(self.responder().respond(mention(channel=OTHER_CHANNEL), BOT), "ignored")
         self.assertEqual((self.completion.calls, self.client.replies), ([], []))
 
 
@@ -362,7 +362,7 @@ class ListenerCheck(Base):
         calls = []
 
         class Slow:
-            def answer(_self, message, bot_id):
+            def respond(_self, message, bot_id):
                 calls.append(message["id"])
                 entered.set()
                 gate.wait(5)

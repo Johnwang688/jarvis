@@ -124,7 +124,7 @@ class Responder:
         )
         self._path = path
 
-    def answer(self, message: dict, bot_id: str) -> str:
+    def respond(self, message: dict, bot_id: str) -> str:
         try:
             setting = _load_setting(self._path)
             if setting is None or not should_reply(message, bot_id, setting):
@@ -136,6 +136,14 @@ class Responder:
             if decision == "quiet":
                 return "quiet"
             client = self._client_factory(setting)
+
+            def deliver(text):
+                # The owner may have turned the channel off or changed it while the model answered.
+                if _load_setting(self._path) != setting:
+                    return False
+                client.reply(message_id, text)
+                return True
+
             if decision == "notice":
                 client.reply(message_id, _GUARD_NOTICE)
                 return "notice"
@@ -162,13 +170,12 @@ class Responder:
                 reply = completion(models.tier("orchestrator"), messages, max_tokens=700, cache=False)
             except Exception:
                 LOG.warning("Group completion failed.")
-                client.reply(message_id, _FAILED_ANSWER)
+                deliver(_FAILED_ANSWER)
                 return "failed"
             text = getattr(reply, "text", None)
             if not isinstance(text, str) or not (text := untrusted.strip_invisible(text).strip()):
                 return "failed"
-            client.reply(message_id, text[:REPLY_LIMIT])
-            return "replied"
+            return "replied" if deliver(text[:REPLY_LIMIT]) else "ignored"
         except Exception:
             LOG.warning("Group answer failed.")
             return "failed"
@@ -332,6 +339,7 @@ class Listener:
         bot_id = ""
         seq = None
         heartbeat_every = None
+        acked = True
         deadline = time.monotonic() + _SOCKET_TIMEOUT
         next_poll = time.monotonic() + self._poll_s
         while not self._stop.is_set():
@@ -343,7 +351,11 @@ class Listener:
             if now >= deadline:
                 if heartbeat_every is None:
                     raise TimeoutError("Discord gateway did not send HELLO.")
+                if not acked:
+                    # Discord answers every heartbeat. Silence means the connection is dead.
+                    raise ConnectionError("Discord gateway missed a heartbeat acknowledgement.")
                 conn.send_json({"op": 1, "d": seq})
+                acked = False
                 deadline = now + heartbeat_every
             frame = conn.recv_json(min(deadline, next_poll, now + 1) - now)
             if frame is None:
@@ -351,7 +363,11 @@ class Listener:
             if frame.get("s") is not None:
                 seq = frame["s"]
             op, kind, data = frame.get("op"), frame.get("t"), frame.get("d")
-            if heartbeat_every is None:
+            if type(op) is not int:
+                raise ValueError("Invalid Discord gateway opcode.")
+            if op == 11:
+                acked = True
+            elif heartbeat_every is None:
                 if op != 10:
                     raise ValueError("Expected Discord gateway HELLO.")
                 heartbeat_every = data["heartbeat_interval"] / 1000
@@ -398,7 +414,7 @@ class Listener:
                     return
                 message, bot_id = self._questions.popleft()
             try:
-                self._responder.answer(message, bot_id)
+                self._responder.respond(message, bot_id)
             except Exception:
                 LOG.warning("Group answer worker failed.")
             finally:

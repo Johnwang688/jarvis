@@ -42,6 +42,10 @@ Current rules for Jarvis in the owner's Discord group channel. Owner decisions o
 - The daemon keeps one gateway connection while a channel is set. The
   `group` field in daemon status shows whether a channel is set, whether the
   bot is connected and any problem that stopped the listener.
+- A connection whose heartbeats go unanswered is dropped and reconnected. A reply
+  is not posted when the channel was turned off or changed while the model answered.
+- The reply cap counts answers. The model client may retry a failed request, so one
+  answer can make up to three requests.
 - If Discord refuses the login, the listener stops and reports “Discord refused
   the bot login. Run jarvis auth discord again.” If Discord refuses the intents,
   it reports “Discord does not let the bot read message text. Turn on Message
@@ -51,7 +55,8 @@ Current rules for Jarvis in the owner's Discord group channel. Owner decisions o
 
 `tests/v3/group_chat_check.py`, `tests/v3/group_listener_check.py` (acceptance),
 `tests/v3/group_chat_build_check.py`, `tests/v3/group_listener_build_check.py`,
-`tests/v3/group_review_setting_delivery_check.py` (review) and
+`tests/v3/group_review_setting_delivery_check.py`,
+`tests/v3/group_review_lifecycle_check.py` (review) and
 `hud3/tests/group_post_card.test.tsx`. They use a fake Discord and a temporary home.
 The policy check compares every other kind's verdict with `origin/main`
 (`P1_MAIN_FILES`).
