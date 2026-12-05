@@ -297,7 +297,7 @@ comparisons. The [old validation list](docs/notes/live-validation.md) is history
 | v2 providers, steering, accounting | [Runtime](docs/notes/providers-runtime.md), [design](docs/jarvis-v2-design.md) |
 | Gates, owner routes, session MCP | [Control plane](docs/notes/control-plane.md), [MCP decisions](docs/plans/2026-10-10-terminal-read-mcp-decisions.md) |
 | Permissions, secrets, runners, Git | [Safety](docs/notes/safety-permissions.md), [env rule](docs/plans/2026-10-11-env-files.md) |
-| Discord commands/channels/reports | [Discord](docs/notes/discord.md), [plan](docs/plans/2026-10-07-discord-plan.md) |
+| Discord commands/channels/reports | [Discord](docs/notes/discord.md), [plan](docs/plans/2026-10-07-discord-plan.md), [group channel](docs/notes/discord-group.md) |
 | HUD chats/layout/installed app | [Workspace](docs/notes/hud-workspace.md), [decisions](docs/plans/2026-10-09-hud-workspace-decisions.md) |
 | Files, editor, diffs and settings | [Editor](docs/notes/editor.md), [decisions](docs/plans/2026-10-09-hud-editor-decisions.md) |
 | Browser, preview, auto-open and looks | [Browser](docs/notes/browser.md), [decisions](docs/plans/2026-10-10-hud-browser-decisions.md), [amendment 2](docs/plans/2026-10-12-hud-browser-plan-amendment-2.md) |

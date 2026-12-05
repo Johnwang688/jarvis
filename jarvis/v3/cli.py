@@ -27,7 +27,9 @@ from .daemon import Daemon, SERVICE_NAME
 
 
 def run_daemon(_args) -> int:
-    daemon = Daemon()
+    from . import group
+
+    daemon = Daemon(group_desk=group.Desk())
     stopping = False
 
     def request_stop(_signum, _frame):
@@ -353,6 +355,31 @@ def login_command(args) -> int:
     except LoginError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
+    return 0
+
+
+def group_command(args) -> int:
+    from . import group
+
+    try:
+        if args.action == "set":
+            setting = group.parse_channel(args.channel)
+            group.Client(setting).check()
+            group.save(setting)
+            print("Group channel set.")
+        elif args.action == "off":
+            print("Group channel turned off." if group.clear() else "No group channel is set.")
+        else:
+            setting = group.load()
+            if setting is None:
+                print("No group channel is set.")
+            else:
+                print("A group channel is set.")
+                group.Client(setting).check()
+                print("The bot can see it.")
+    except group.GroupError as exc:
+        print(exc)
+        return 0 if args.action == "status" else 1
     return 0
 
 
@@ -830,6 +857,13 @@ def add_commands(sub, *, voice=True):
     add.add_argument("--base")
     add.add_argument("--no-t3", action="store_true", help="skip registering the folder with T3")
     work_sub.add_parser("remove", help="remove a registered project").add_argument("name")
+
+    group = sub.add_parser("group", help="manage the Discord group channel")
+    group.set_defaults(func=group_command)
+    group_sub = group.add_subparsers(dest="action", required=True)
+    group_sub.add_parser("set", help="set the group channel").add_argument("channel")
+    group_sub.add_parser("status", help="show whether the bot can see the group channel")
+    group_sub.add_parser("off", help="turn off the group channel")
 
     login = sub.add_parser("login", help="manage saved web logins")
     login.set_defaults(func=login_command)

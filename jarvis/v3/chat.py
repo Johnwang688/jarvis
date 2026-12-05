@@ -38,6 +38,8 @@ SCREEN_TOOLS = frozenset({
 })
 WORK_GATED = frozenset({"work_start", "work_send"}) | HANDOFF_TOOLS
 PC_GATED = frozenset({"app_open", "folder_open", "link_open"})
+GROUP_READS = frozenset({"group_read"})
+GROUP_GATED = frozenset({"group_post"})
 BROWSER_ACTIONS = frozenset({"browser_press", "browser_fill"})
 BROWSER_GATED = BROWSER_ACTIONS | {"browser_open", "browser_read", "browser_follow", "browser_sign_in"}
 BROWSER_PAGE_TOOLS = BROWSER_GATED - {"browser_sign_in"}
@@ -45,7 +47,7 @@ BROWSER_PAGE_TOOLS = BROWSER_GATED - {"browser_sign_in"}
 # skill names can come from an earlier session that read outside text, so they are not here.
 CLEAN_RESULT_TOOLS = frozenset({
     "get_datetime", "calendar_free", "work_projects", "brief_post",
-}) | GATED_TOOLS | WORK_GATED | PC_GATED | {"browser_sign_in"}
+}) | GATED_TOOLS | WORK_GATED | PC_GATED | GROUP_GATED | {"browser_sign_in"}
 TOOL_NAMES = frozenset({
     "get_datetime", "vault_list", "vault_read", "vault_search", "index_search",
     "skill_view", "skill_names", "brief_post", *CALENDAR_TOOLS,
@@ -86,11 +88,17 @@ def _work_available(work):
         return False
 
 
-def available_tools(names=TOOL_NAMES, *, gated=False, work=None, browser_desk=None, phone=False, screen=False):
+def available_tools(names=TOOL_NAMES, *, gated=False, work=None, browser_desk=None, group_desk=None,
+                    phone=False, screen=False):
     if gated:
         names = names | GATED_TOOLS | PC_GATED
         if browser_desk is not None and browser_desk.available():
             names = names | BROWSER_GATED
+    names = names - GROUP_READS - GROUP_GATED
+    if group_desk is not None and group_desk.available():
+        names = names | GROUP_READS
+        if gated:
+            names = names | GROUP_GATED
     work_available = _work_available(work)
     if work_available:
         names = names | WORK_TOOLS
@@ -202,7 +210,7 @@ _BAD_SESSION = (ChatStorageError, OSError, ValueError, TypeError, KeyError, Recu
 
 class ChatService:
     def __init__(self, root, *, completion=None, clock=time.time, feed_root=None,
-                 approvals=None, calendar=None, work=None, browser_desk=None, computer=None):
+                 approvals=None, calendar=None, work=None, browser_desk=None, computer=None, group_desk=None):
         self.root = Path(root).expanduser().absolute()
         self._feed_root = self.root.parent / "feed" if feed_root is None else Path(feed_root)
         self._completion = completion
@@ -211,6 +219,7 @@ class ChatService:
         self._calendar = calendar
         self.work = work
         self._browser_desk = browser_desk
+        self._group_desk = group_desk
         self._computer = computer
         self._lock = threading.Lock()
         self._closed = threading.Event()
@@ -386,7 +395,8 @@ class ChatService:
                     raise ChatStorageError("Chat session is unavailable.") from None
             return {"state": self._state, "session_id": self._session_id, "seq": self._seq,
                     "draft": self._draft, "tools": available_tools(
-                        gated=self.approvals is not None, work=self.work, browser_desk=self._browser_desk),
+                        gated=self.approvals is not None, work=self.work, browser_desk=self._browser_desk,
+                        group_desk=self._group_desk),
                     "history": history, "last_error": self._last_error, "outside_text": self._outside_text,
                     "replay": self._replay(history),
                     "approvals": self._approval_count()}
@@ -601,7 +611,7 @@ class ChatService:
                         phone_input=lambda: self._phone_input,
                         turn_id=self._turn_id,
                         approvals=self.approvals, calendar=self._calendar, work=self.work,
-                        browser_desk=self._browser_desk, computer=self._computer,
+                        browser_desk=self._browser_desk, computer=self._computer, group_desk=self._group_desk,
                     )
                     with self._lock:
                         if self._closed.is_set():

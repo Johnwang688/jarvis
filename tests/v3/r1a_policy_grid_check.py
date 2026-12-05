@@ -53,7 +53,9 @@ class PolicyGrid(unittest.TestCase):
         path = Path(self.enterContext(TemporaryDirectory())) / "policy.json"
         before, after = main.Policy(path), policy.Policy(path)
         pc_kinds = {"app.open", "folder.open", "link.open"}
-        kinds = sorted(((policy.DEFAULTS.keys() - pc_kinds - BT3_KINDS) | main.DEFAULTS.keys() | policy.NEVER | {
+        # The new group kind has its own acceptance grid.
+        legacy_kinds = policy.DEFAULTS.keys() - pc_kinds - BT3_KINDS - {"group.post"}
+        kinds = sorted((legacy_kinds | main.DEFAULTS.keys() | policy.NEVER | {
             "garden.water", "mail.forward", "share.doc",
         }) - BT4_KINDS)
         owner_levels = {"thread.start": "L1", "thread.send": "L1", "calendar.event_change": "L1"}

@@ -34,6 +34,8 @@ const browserActions = new Map<string, { title: string; target: string; required
   ["browser_follow", browserFollow],
   ["browser_sign_in", { title: "Sign in to a saved site", target: "Saved login", required: ["Site", "Browser"] }],
 ]);
+// The card names its target by the exact message the bot will post.
+const groupPost = { title: "Post to the group", target: "Message" };
 const identityLabels = new Set(["entry", "event", "title", "target", "tool", "action", "project", "thread"]);
 
 function safeIdentity(value: string) {
@@ -180,15 +182,20 @@ function ApprovalCard({ shown, ready, busy, answer }: {
       : browserActions.get(tool);
   // Reading the current page takes no arguments and has no target row.
   const browserRead = tool === "browser_read" && card?.title === "Read the browser page" && rows.length === 0;
-  const action = browserAction ?? actions.get(tool);
+  const named = browserAction ?? (tool === "group_post" ? groupPost : undefined);
+  const action = named ?? actions.get(tool);
   const targets = rows.filter((row) => identityLabels.has(labelKey(row.label))
-    || (browserAction && labelKey(row.label) === labelKey(browserAction.target)));
+    || (named && labelKey(row.label) === labelKey(named.target)));
   const target = targets.length === 1 && targets[0].label === action?.target ? targets[0] : undefined;
   const policy = [
     { label: "Policy level", value: request.level },
     { label: "Why asked", value: request.why },
   ];
-  const safe = (browserRead || (!!target && card?.title === action?.title && safeIdentity(target.value)))
+  // A group message is free text: it may hold a redaction marker, like a browser field's text.
+  const targetSafe = !!target && (tool === "group_post"
+    ? !!comparableText(target.value) && target.value === visibleText(target.value)
+    : safeIdentity(target.value));
+  const safe = (browserRead || (targetSafe && card?.title === action?.title))
     && (action?.required ?? []).every((label) => {
       const matches = rows.filter((row) => labelKey(row.label) === labelKey(label));
       return matches.length === 1 && matches[0].label === label

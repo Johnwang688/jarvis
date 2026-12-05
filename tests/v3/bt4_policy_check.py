@@ -28,7 +28,8 @@ class ActionPolicy(unittest.TestCase):
         main = baseline_policy(self)
         kinds = (main.DEFAULTS.keys() | main.OTHER_PEOPLE | {"browser.future", "share.doc", "fixture.unknown"}
                  ) - BT4_KINDS
-        self.assertEqual(main.DEFAULTS.keys() - BT4_KINDS, policy.DEFAULTS.keys() - BT4_KINDS)
+        # The group kind has its own acceptance grid (group_chat_check).
+        self.assertEqual(main.DEFAULTS.keys() - BT4_KINDS, policy.DEFAULTS.keys() - BT4_KINDS - {"group.post"})
         for kind, level in [("browser.follow", "L3"), ("browser.open", "L1"), ("mail.send", "L2")]:
             policy.set_rule(self.path, kind, level)
         after_file = self.after._snapshot()
