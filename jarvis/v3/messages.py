@@ -2,6 +2,10 @@
 
 On 2026-11-25 the owner decided that message threads need no approval.
 The directive at the start of each thread is his wording.
+
+On 2026-12-06 (D1) he decided that thread starts and sends need no approval
+either; `started_message` tells him afterwards what the planner did. Those
+notices are outside the daily message cap.
 """
 
 from dataclasses import dataclass
@@ -18,7 +22,7 @@ from jarvis import untrusted
 
 from .feed import _parse_time
 from .planner import _safe, _scrub
-from .work import Thread, WorkError
+from .work import _T3_ID, Thread, WorkError
 
 
 _DIRECTIVE = "***ONLY NOTIFY THE OWNER. DO NOT TAKE ANY ACTIONS UNTIL OWNER RESPONDS***"
@@ -188,7 +192,13 @@ class MessageService:
         self._clock = clock
         self._cap_per_day = cap_per_day
 
-    def send(self, message: Message, *, notice_key=None, fallback=None) -> Result:
+    def send(self, message: Message, *, notice_key=None, fallback=None, uncapped=False) -> Result:
+        """Send a message thread. `uncapped` (D1 "started" notices) neither
+        counts toward nor is refused by the daily cap; the notice key still
+        makes delivery idempotent."""
+        if uncapped is True:
+            return self._send(self._work.start_message, message, notice_key=notice_key, fallback=fallback,
+                              uncapped=True, capped=False)
         return self._send(self._work.start_message, message, notice_key=notice_key, fallback=fallback)
 
     def send_proposal(self, message: Message, plan, *, notice_key) -> Result:
@@ -208,21 +218,22 @@ class MessageService:
                 continue
             if notice_key is not None and thread.notice_key == notice_key:
                 return thread, False
-            sent_today += datetime.fromtimestamp(thread.started_at, _CHICAGO).date() == day
+            if not thread.uncapped:
+                sent_today += datetime.fromtimestamp(thread.started_at, _CHICAGO).date() == day
         return None, sent_today < self._cap_per_day
 
     def can_send_new(self, notice_key) -> bool:
         """Check room before preparing optional content. Delivery rechecks under lock."""
         return self._delivery_state(self._clock(), notice_key)[1]
 
-    def _send(self, start, *args, notice_key, **kwargs) -> Result:
+    def _send(self, start, *args, notice_key, capped=True, **kwargs) -> Result:
         try:
             with self._work.message_delivery():
                 now = self._clock()
                 existing, available = self._delivery_state(now, notice_key)
                 if existing is not None:
                     return Result("sent", existing)
-                if not available:
+                if capped and not available:
                     return Result("refused", reason="The daily Jarvis message limit was reached.")
                 thread = start(*args, at=now, notice_key=notice_key, **kwargs)
                 return Result("sent", thread)
@@ -389,6 +400,21 @@ def _proposal_notice(subject, opening, reasons, closing, project, tainted, sourc
     return message
 
 
+def _with_excerpt(message, closing, text, label):
+    """Quote the start of an untainted brief or message before the closing."""
+    try:
+        # Validate the opening before clipping so a cut cannot hide markup or an ID.
+        _proposal_source(text[:500], multiline=True)
+        cleaned = _scrub_message(text).strip()
+        quote = _proposal_source(_clip_words(cleaned, 500), multiline=True)
+        excerpt = f"{label}:\n“{quote}{'…' if len(cleaned) > 500 else ''}”"
+        ending = "\n\n".join(closing)
+        opening = message.body.removesuffix(ending)
+        return Message(message.subject, opening + excerpt + "\n\n" + ending, message.project)
+    except ValueError:
+        return message
+
+
 def proposal_message(*, project, title, why_now, because, tainted, brief,
                      sources=None, now=None, summarize=None) -> Message:
     project, title = _proposal_source(project), _proposal_source(title)
@@ -403,18 +429,66 @@ def proposal_message(*, project, title, why_now, because, tainted, brief,
     ]
     message = _proposal_notice(subject, [opening], reasons, closing, project, tainted, sources, now, summarize)
     if not tainted:
-        try:
-            # Validate the opening before clipping so a cut cannot hide markup or an ID.
-            _proposal_source(brief[:500], multiline=True)
-            cleaned = _scrub_message(brief).strip()
-            quote = _proposal_source(_clip_words(cleaned, 500), multiline=True)
-            excerpt = f"The brief begins:\n“{quote}{'…' if len(cleaned) > 500 else ''}”"
-            ending = "\n\n".join(closing)
-            opening = message.body.removesuffix(ending)
-            message = Message(subject, opening + excerpt + "\n\n" + ending, project)
-        except ValueError:
-            pass
+        message = _with_excerpt(message, closing, brief, "The brief begins")
     return message
+
+
+_STARTED_CLOSING = "Reply in the work thread to change or stop it."
+
+
+def _started_reference(kind, thread_id):
+    # The thread id comes from T3 through the ledger's identifier check. Show
+    # it only where the message rules allow it.
+    shown = (isinstance(thread_id, str) and _T3_ID.fullmatch(thread_id) is not None
+             and not _ID.search(thread_id))
+    if kind == "thread.start":
+        where = f"in work thread {thread_id}" if shown else "in its own work thread"
+        return f"The work is running now {where}. Nothing needs your approval."
+    where = f"Work thread {thread_id}" if shown else "The work thread"
+    return f"{where} is working on it now. Nothing needs your approval."
+
+
+def started_message(*, kind, project, title, why_now, because, tainted, text, thread_id,
+                    sources=None, now=None, summarize=None) -> Message:
+    """Tell the owner about a thread the planner started or messaged under D1.
+
+    The model-written fields get proposal_message's checks: source fencing,
+    the tainted wording and scrubbing. The caller refuses copied spans.
+    """
+    project, title = _proposal_source(project), _proposal_source(title)
+    if kind == "thread.start":
+        subject = "Started: " + _clip_words(title, 71)
+        opening = f"I started work in {project}: {title}"
+        label = "The brief begins"
+    elif kind == "thread.send":
+        subject = "Sent: " + _clip_words(title, 74)
+        opening = f"I sent a message to the work thread “{title}” in {project}"
+        label = "The message begins"
+    else:
+        raise ValueError("Invalid started notice kind.")
+    if not opening.endswith((".", "!", "?", "…")):
+        opening += "."
+    reasons = _proposal_reasons(why_now, because)
+    closing = [_started_reference(kind, thread_id), _STARTED_CLOSING]
+    message = _proposal_notice(subject, [opening], reasons, closing, project, tainted, sources, now, summarize)
+    if not tainted:
+        message = _with_excerpt(message, closing, text, label)
+    return message
+
+
+def started_fallback(*, kind, project, thread_id) -> Message:
+    """A notice with no model-written text, for when the full one cannot be shown."""
+    project = _proposal_source(project)
+    if kind == "thread.start":
+        subject, opening = f"Started work in {project}", f"I started work in {project} on my own."
+    elif kind == "thread.send":
+        subject, opening = (f"Sent a message in {project}",
+                            f"I sent a message to a work thread in {project} on my own.")
+    else:
+        raise ValueError("Invalid started notice kind.")
+    body = "\n\n".join([opening, "I could not show the details here safely. The work thread has them.",
+                         _started_reference(kind, thread_id), _STARTED_CLOSING])
+    return Message(subject, body, project)
 
 
 def ask_message(*, ask, why_now, because, tainted, project,
