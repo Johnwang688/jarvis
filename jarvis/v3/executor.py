@@ -1,4 +1,10 @@
-"""Carry out the exact proposal bound to an owner's durable feed answer."""
+"""Carry out the exact proposal bound to an owner's durable feed answer.
+
+Owner decision D1 (2026-12-06): thread.start and thread.send proposals at L0
+or L1 with automatic running on need no answer. The planner hands them to
+`Executor.autorun`, which runs them through the same action code, terminal
+states, audit rows and news as an approved proposal.
+"""
 
 from collections import Counter
 from dataclasses import dataclass
@@ -288,6 +294,10 @@ class Executor(Worker):
             self._authorize(current, self._feed_reader().get(brief["id"]), approved_at)
             self._check_stop()
 
+        return self._run_action(proposal, guard)
+
+    def _run_action(self, proposal, guard):
+        action = proposal["action"]
         tool = action["tool"]
         if _TOOLS.get(proposal["kind"]) != tool:
             raise _Refused("binding")
@@ -333,13 +343,49 @@ class Executor(Worker):
             return self._finish(directory, proposal, "failed", reason=reason)
         return self._finish(directory, proposal, "done", result)
 
+    def autorun(self, proposal, directory) -> Outcome:
+        """Run a thread proposal the store recorded already claimed (D1).
+
+        The caller holds the proposal directory lock that `sweep` takes, so no
+        sweep recovers this claim while it runs. A crash after the claim
+        leaves a running row; the next sweep's `_recover` settles it and
+        never starts it again.
+        """
+        from .proposals import AUTO_KINDS, action_sha256, auto_claimed, auto_runs
+
+        def guard():
+            # Called last before T3 is asked: the claim must still be ours and
+            # policy must still allow running without approval.
+            current = self._store.get(proposal["id"])
+            if (current is None or current["state"] != "running" or not auto_claimed(current)
+                    or current["action_sha256"] != proposal["action_sha256"]
+                    or action_sha256(current) != current["action_sha256"]):
+                raise _Refused("binding")
+            if not auto_runs(current["kind"], current["tainted"], policy=self._policy):
+                raise _Refused("policy")
+
+        reason = None
+        try:
+            if (proposal["kind"] not in AUTO_KINDS or proposal["action"] is None
+                    or not auto_claimed(proposal)):
+                raise _Refused("binding")
+            result = self._run_action(proposal, guard)
+        except _Refused as exc:
+            reason = str(exc)
+        except Exception:
+            reason = "failed"
+        if reason is not None:
+            return self._finish(directory, proposal, "failed", reason=reason)
+        return self._finish(directory, proposal, "done", result)
+
     def _recover(self, proposal, brief, directory):
+        from .proposals import auto_claimed
         from .work import _message
 
         if proposal["kind"] == "thread.start" and proposal["action"] is not None:
             try:
                 matches = []
-                if self._approved_by_owner(brief) and self._bound(proposal, brief):
+                if auto_claimed(proposal) or (self._approved_by_owner(brief) and self._bound(proposal, brief)):
                     plan = proposal["action"]["preview"]
                     claim = self._store.transition_at(proposal["id"]).timestamp()
                     digest = hashlib.sha256(_message(plan["brief"])).hexdigest()

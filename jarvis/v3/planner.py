@@ -1,4 +1,10 @@
-"""Turn bounded source snapshots into proposals for owner review."""
+"""Turn bounded source snapshots into proposals for owner review.
+
+Proposals require approval at execution under H10, with one exception: on the
+owner's 2026-12-06 decision (D1), a thread.start or thread.send proposal at L0
+or L1 with automatic running on starts at once, outside every proposal and
+message cap, and the owner is told afterwards in a "Started" message thread.
+"""
 
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -23,7 +29,7 @@ from . import content_scan, signals, triggers, vault as vault_store
 from ._paths import open_directory
 from .feed import _fields, _parse_time
 from .policy import LEVELS, NEVER, Policy
-from .proposals import CAPS, Action, Draft, ProposalError
+from .proposals import CAPS, Action, Draft, ProposalError, auto_claimed, auto_runs
 from .work import Project, Thread, WorkError, WorkService, _message
 from .work_watch import _FINISHED
 
@@ -637,6 +643,12 @@ def _notice_key(pid):
     return hashlib.sha256(f"proposal:{pid}".encode("ascii")).hexdigest()
 
 
+def _started_key(pid):
+    # Distinct from the proposal notice key: a paused proposal thread and a
+    # started notice for the same proposal must never be mistaken for each other.
+    return hashlib.sha256(f"started:{pid}".encode("ascii")).hexdigest()
+
+
 def _summary_has_secret(text, mail):
     # A price such as $129.99 is ordinary notice content, not a code.
     normalized = _DIGIT_SEPARATOR.sub("", _SUMMARY_AMOUNT.sub("an amount", text))
@@ -773,6 +785,86 @@ def _send_proposal(store, messages, proposal, copied, inputs, budget, run_job, c
     return True
 
 
+def _send_started(messages, proposal, thread_id, copied, inputs, budget, run_job, clock):
+    """Tell the owner once what the planner started or sent under D1."""
+    from .messages import started_fallback, started_message
+
+    kind, action, fields = proposal["kind"], proposal["action"], proposal["brief"]
+    preview = action["preview"]
+    common = dict(kind=kind, project=proposal["project"], title=preview["title"],
+                  why_now=fields["why_now"], because=fields["recommend"]["because"],
+                  tainted=proposal["tainted"], thread_id=thread_id,
+                  text=preview["brief"] if kind == "thread.start" else action["args"]["message"])
+    sources = [source.notice for ref in proposal["basis"]
+               if (source := inputs.sources.get((ref["type"], ref["id"]))) is not None and source.notice]
+    notice_key = _started_key(proposal["id"])
+
+    def summarize(source):
+        try:
+            if messages.find(notice_key) is None:
+                return _summarize_mail(source, budget, run_job, clock)
+        except Exception:
+            pass
+        return ""
+
+    try:
+        message = started_message(**common)
+        if any(span in copied for value in (message.subject, message.body) for span in _spans(value)):
+            raise ValueError("The notice repeats outside text.")
+    except ValueError:
+        # The owner is told even when the model's words cannot be shown.
+        message = started_fallback(kind=kind, project=proposal["project"], thread_id=thread_id)
+    else:
+        if sources:
+            try:
+                message = started_message(**common, sources=sources, now=clock(), summarize=summarize)
+            except ValueError:
+                pass  # The source details are optional; send the plain notice.
+    return messages.send(message, notice_key=notice_key, uncapped=True).outcome == "sent"
+
+
+def _post_auto(store, feed, drafts, inputs, messages, budget, run_job, clock, copied, *,
+               run_id, work, directory, skip):
+    """Start or send the D1 thread drafts at once and tell the owner.
+
+    Nothing here counts toward CAPS, _PROPOSAL_MESSAGE_CAP or the message
+    service's daily cap. The store's dedupe hold still applies.
+    """
+    from .executor import Executor
+    from .policy import Policy
+
+    posted = 0
+    now = datetime.fromtimestamp(clock(), UTC)
+    # Retry the notice for a recent automatic run whose notice never went out
+    # (a failed delivery, or a crash the executor's recovery settled).
+    for row in store.proposals("done"):
+        if (auto_claimed(row) and type(row["result"]) is str
+                and now - _parse_time(row["created"]) < timedelta(hours=72)
+                and messages.find(_started_key(row["id"])) is None):
+            _send_started(messages, row, row["result"], copied, inputs, budget, run_job, clock)
+    if not drafts:
+        return posted
+    executor = Executor(store, feed, work, Policy())
+    for draft in drafts:
+        if draft.dedupe_key in skip:
+            continue
+        proposal = store.add(draft, run=run_id, auto=True)
+        if proposal is None:
+            continue
+        posted += 1
+        # Concurrency: the record and its running claim were appended together
+        # under the proposal log's flock, so a second planner run sees the
+        # dedupe key held. This run holds the proposal directory flock, which
+        # Executor.sweep also takes, so no sweep recovers or runs this claim
+        # meanwhile. A chat work_start can run at the same time; it shares only
+        # the work ledger, which has its own lock. The notice goes through
+        # MessageService under work.message_delivery() and its notice key.
+        outcome = executor.autorun(proposal, directory)
+        if outcome.outcome == "done":
+            _send_started(messages, proposal, outcome.result, copied, inputs, budget, run_job, clock)
+    return posted
+
+
 def _groups(kind, project, basis, sources):
     origins = {project} if project is not None else {
         source.group for ref in basis if (source := sources.get((ref["type"], ref["id"]))) is not None
@@ -780,13 +872,29 @@ def _groups(kind, project, basis, sources):
     return {(kind, origin) for origin in origins}
 
 
-def _post(store, feed, drafts, inputs, now, messages, budget, run_job, clock):
+def _post(store, feed, drafts, inputs, now, messages, budget, run_job, clock, *, work=None, directory=None):
     run_id = uuid4().hex
+    copied = {span for value in inputs.untrusted_text for span in _spans(value)}
+    # Owner decision D1 (2026-12-06): thread kinds that policy runs without
+    # approval skip the capped path below. Without a work service and the
+    # held directory lock nothing can start, so every draft stays capped.
+    auto = ([draft for draft in drafts if auto_runs(draft.kind, draft.tainted)]
+            if work is not None and directory is not None else [])
+    capped = [draft for draft in drafts if not any(draft is item for item in auto)]
+    pending = set()
+    posted = _post_capped(store, feed, capped, inputs, now, messages, budget, run_job, clock,
+                          copied, run_id, pending)
+    if work is not None and directory is not None:
+        posted += _post_auto(store, feed, auto, inputs, messages, budget, run_job, clock, copied,
+                             run_id=run_id, work=work, directory=directory, skip=pending)
+    return posted
+
+
+def _post_capped(store, feed, drafts, inputs, now, messages, budget, run_job, clock, copied, run_id, pending):
     grouped = set()
     posted = 0
     # Recover a proposal whose add committed before delivery was recorded.
     now = datetime.fromtimestamp(now, UTC)
-    pending = set()
     for row in store.proposals("new"):
         if row["run"] is None or row["revision_of"] is not None:
             continue
@@ -815,7 +923,6 @@ def _post(store, feed, drafts, inputs, now, messages, budget, run_job, clock):
         if posted >= CAPS["run"]:
             return posted
 
-    copied = {span for value in inputs.untrusted_text for span in _spans(value)}
     for draft in drafts:
         groups = _groups(draft.kind, draft.project, draft.basis, inputs.sources)
         if groups & grouped or draft.dedupe_key in pending:
@@ -876,7 +983,7 @@ def run(*, store, feed, budget, work, now=None, run_job=_run_job, messages=None)
 
                     messages = MessageService(work, clock=clock)
                 result = replace(result, posted=_post(store, feed, drafts, inputs, clock(), messages,
-                                                      budget, run_job, clock))
+                                                      budget, run_job, clock, work=work, directory=directory))
             _save(directory, dict(state, last_run=now, cursor=cursor, statuses=statuses))
             return result
     except (OSError, ValueError, RuntimeError, ProposalError, WorkError, RecursionError):

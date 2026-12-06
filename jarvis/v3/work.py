@@ -129,6 +129,8 @@ class Thread:
     origin: str | None = None
     noticed_categories: frozenset[str] = frozenset()
     drive: bool = False
+    # A message thread outside the daily message cap (D1 "started" notices).
+    uncapped: bool = False
 
 
 def _checked(call, *args, **kwargs):
@@ -430,7 +432,7 @@ def _event(row):
         raise WorkError("Invalid work ledger time.")
     _checked(t3_client._arg, row.get("thread_id"))
     if (kind == "start" and _START_FIELDS <= row.keys() <= _START_FIELDS | {
-        "message", "notice_key", "fallback", "relay_sha256", "delegated", "origin", "drive",
+        "message", "notice_key", "fallback", "relay_sha256", "delegated", "origin", "drive", "uncapped",
     }):
         _checked(t3_client._arg, row["run_id"])
         _name(row["project"])
@@ -442,6 +444,8 @@ def _event(row):
             origin = row.get("origin")
             if row.get("delegated") is not True or message or not isinstance(origin, str) or origin not in _DELEGATE_ORIGINS:
                 raise WorkError("Invalid delegation in work ledger.")
+        if "uncapped" in row and (row["uncapped"] is not True or message is not True):
+            raise WorkError("Invalid uncapped message in work ledger.")
         if "drive" in row and (
             row["drive"] is not True or row.get("delegated") is not True
             or row["origin"] not in _DRIVE_ORIGINS or row["project"] != _WORKSPACE_PROJECT
@@ -487,7 +491,7 @@ def _fold(lines):
                 row.get("message", False), row.get("notice_key"),
                 fallback=row.get("fallback"), relay_sha256=row.get("relay_sha256"),
                 delegated=row.get("delegated", False), origin=row.get("origin"),
-                drive=row.get("drive", False),
+                drive=row.get("drive", False), uncapped=row.get("uncapped", False),
             ))
         elif thread_id in threads:
             thread = threads[thread_id]
@@ -782,7 +786,7 @@ class WorkService:
         return target
 
     @staticmethod
-    def _message_mark(message, notice_key):
+    def _message_mark(message, notice_key, uncapped=False):
         from .messages import relay_sha256
 
         if notice_key is not None and not (isinstance(notice_key, str) and _SHA256.fullmatch(notice_key)):
@@ -790,6 +794,8 @@ class WorkService:
         mark = {"message": True, "relay_sha256": relay_sha256(f"Subject: {message.subject}\n\n{message.body}")}
         if notice_key is not None:
             mark["notice_key"] = notice_key
+        if uncapped is True:
+            mark["uncapped"] = True
         return mark
 
     def start_proposal(self, message, plan, *, at, notice_key) -> Thread:
@@ -800,16 +806,16 @@ class WorkService:
         return self._start_plan(plan, self.current_project(plan["project"]), proposal=message,
                                 at=at, mark=self._message_mark(message, notice_key))
 
-    def start_message(self, message, *, at, notice_key=None, fallback=None) -> Thread:
+    def start_message(self, message, *, at, notice_key=None, fallback=None, uncapped=False) -> Thread:
         from .messages import Message, thread_prompt
 
-        mark = self._message_mark(message, notice_key)
+        mark = self._message_mark(message, notice_key, uncapped)
         project, builtin = self._registry.message_project(message.project)
         target = None if builtin else self._message_target(project)
         if target is None and not builtin:
             if message.project == project.name:
                 message = Message(message.subject, f"About {project.name}:\n\n{message.body}")
-                mark = self._message_mark(message, notice_key)
+                mark = self._message_mark(message, notice_key, uncapped)
             if project.name != _GENERAL_PROJECT:
                 project, builtin = self._registry.message_project(None)
                 target = None if builtin else self._message_target(project)

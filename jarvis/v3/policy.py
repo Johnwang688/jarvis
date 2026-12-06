@@ -1,4 +1,6 @@
-"""Classify v3 actions. Proposals require approval at execution under H10.
+"""Classify v3 actions. Proposals require approval at execution under H10, except
+thread.start and thread.send at L0 or L1 with automatic running on, which the
+planner runs at once on the owner's 2026-12-06 decision (D1).
 
 Owner chat can run L0 and L1 automatically when enabled, subject to the hard rules.
 """

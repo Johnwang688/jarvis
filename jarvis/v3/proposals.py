@@ -1,4 +1,10 @@
-"""Private proposal records and durable state transitions."""
+"""Private proposal records and durable state transitions.
+
+Owner decision D1 (2026-12-06): a thread.start or thread.send proposal at L0
+or L1 with automatic running on needs no approval and no cap. It is added
+together with its running claim (`add(..., auto=True)`), so it never waits
+in "new" and is never briefed or messaged as a proposal.
+"""
 
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -23,6 +29,9 @@ from .policy import LEVELS, Level, Policy
 
 
 CAPS = {"day": 10, "run": 3, "project": 3}
+# Kinds the planner runs without approval or caps under D1 when policy allows.
+AUTO_KINDS = frozenset({"thread.start", "thread.send"})
+_AUTO_CLAIM = {"auto": True}
 _CHICAGO = ZoneInfo("America/Chicago")
 _DISMISSED_HOLD = timedelta(days=30)
 _LIFETIME = timedelta(hours=72)
@@ -40,7 +49,8 @@ _TOOLS = {
     "vault.update": "vault_add",
 }
 _TRANSITIONS = {
-    "new": ("briefed", "messaged"),
+    # new -> running is only the D1 auto claim, checked in _Snapshot.apply.
+    "new": ("briefed", "messaged", "running"),
     "briefed": ("approved", "dismissed", "edited", "expired"),
     "approved": ("running",),
     "running": ("done", "failed", "unknown", "approved"),
@@ -106,6 +116,29 @@ def action_sha256(proposal: Proposal) -> str:
         return hashlib.sha256(canonical.encode("ascii")).hexdigest()
     except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
         raise ProposalError("The proposal action cannot be hashed.") from None
+
+
+def auto_runs(kind, tainted, *, policy=None) -> bool:
+    """Whether a proposal of this kind runs at once under the owner's D1 decision.
+
+    Only thread kinds qualify, and only while the current policy puts them at
+    L0 or L1 with automatic running on. An owner rule at L2, a malformed policy
+    file or auto off keeps the approval path.
+    """
+    if kind not in AUTO_KINDS or type(tainted) is not bool:
+        return False
+    decision, enabled = (policy or Policy()).explain_with_auto({"kind": kind, "tainted": tainted})
+    return enabled and decision["level"] in ("L0", "L1")
+
+
+def auto_claimed(proposal) -> bool:
+    """A row that ran on the D1 decision rather than an owner's approval.
+
+    "new" leads only to briefed (which sets brief_id), messaged (terminal) or
+    the auto claim, so an unbriefed row that is running or finished from
+    running was claimed automatically.
+    """
+    return proposal["brief_id"] is None and proposal["state"] in ("running", "done", "failed", "unknown")
 
 
 def _valid_id(value):
@@ -245,13 +278,22 @@ class _Snapshot:
             if type(result) is not dict or result.keys() != {"thread_id"} or not _valid_thread_id(result["thread_id"]):
                 raise ProposalError("Invalid proposal message result.")
             self.messaged_at[pid] = at
-        if state in ("dismissed", "messaged"):
+        if state == "running" and row["state"] == "new":
+            # The D1 auto claim: a thread action, never a revision or an ask.
+            result = record["result"]
+            if (type(result) is not dict or result.keys() != _AUTO_CLAIM.keys() or result["auto"] is not True
+                    or row["kind"] not in AUTO_KINDS
+                    or row["action"] is None or row["revision_of"] is not None):
+                raise ProposalError("Invalid automatic proposal claim.")
+        if state in ("dismissed", "messaged") or (state == "running" and row["state"] == "new"):
+            # An automatic start holds its dedupe key like a delivered proposal.
             key = row["dedupe_key"]
             self.held_at[key] = max(at, self.held_at.get(key, at))
         if state == "approved":
             if row["state"] == "briefed":
                 self.approved_at[pid] = at
-            elif at != self.approved_at[pid] or record["result"] is not None:
+            elif (pid not in self.approved_at or at != self.approved_at[pid]
+                  or record["result"] is not None):
                 raise ProposalError("Invalid released proposal claim.")
         self.transitioned_at[pid] = at
         row.update(state=state, result=record["result"])
@@ -297,8 +339,9 @@ def _read(fd):
     return snapshot
 
 
-def _append(directory, fd, record):
-    raw = _encode(record)
+def _append(directory, fd, *records):
+    # Several records go in one write, so a reader sees all of them or none.
+    raw = b"".join(map(_encode, records))
     size = os.fstat(fd).st_size
     if size and os.pread(fd, 1, size - 1) != b"\n":
         # Mark the torn line invalid even if its JSON was complete.
@@ -351,28 +394,48 @@ class ProposalStore:
         except OSError:
             raise ProposalError("The proposal store could not be read safely.") from None
 
-    def add(self, draft: Draft, *, run: str | None = None) -> Proposal | None:
+    def add(self, draft: Draft, *, run: str | None = None, auto: bool = False) -> Proposal | None:
+        """Record a draft. With `auto`, record it already claimed for running.
+
+        An auto add (D1) is refused unless `auto_runs` allows the draft now.
+        It skips the day, run and project caps; the dedupe hold still applies.
+        """
         facts = {"kind": draft.kind, "tainted": draft.tainted}
         if draft.kind == "calendar.block":
             # The only calendar action in this version creates a fresh block
             # with no attendees, like the chat's calendar_create.
             facts.update(attendees=0, owner_event=False)
-        decision = Policy().explain(facts)
+        policy = Policy()
+        decision = policy.explain(facts)
         if decision["level"] == "L3":
+            return None
+        if auto and (draft.revision_of is not None or draft.action is None
+                     or not auto_runs(draft.kind, draft.tainted, policy=policy)):
             return None
         try:
             with self._locked(write=True, create=True) as (directory, fd, snapshot):
                 now = self._now()
                 if draft.revision_of is None:
-                    if snapshot.held(draft.dedupe_key, now) or snapshot.full(draft.project, now):
+                    if snapshot.held(draft.dedupe_key, now):
                         return None
-                    if run is not None and sum(
-                        row["run"] == run and row["revision_of"] is None for row in snapshot.rows.values()
+                    if not auto and snapshot.full(draft.project, now):
+                        return None
+                    if not auto and run is not None and sum(
+                        row["run"] == run and row["revision_of"] is None and not auto_claimed(row)
+                        for row in snapshot.rows.values()
                     ) >= CAPS["run"]:
                         return None
                 proposal = _draft_record(draft, run, now, decision)
-                _append(directory, fd, proposal)
-                return proposal
+                if not auto:
+                    _append(directory, fd, proposal)
+                    return proposal
+                # The record and its claim are durable together, before any
+                # start: a crash leaves a running row that the executor
+                # recovers and never starts again.
+                claim = dict(id=proposal["id"], state="running", at=now.isoformat(),
+                             brief_id=None, result=dict(_AUTO_CLAIM))
+                _append(directory, fd, proposal, claim)
+                return dict(proposal, state="running", result=dict(_AUTO_CLAIM))
         except OSError:
             raise ProposalError("The proposal store could not be updated safely.") from None
 
@@ -462,7 +525,8 @@ class ProposalStore:
         try:
             with self._locked(write=True) as (directory, fd, snapshot):
                 row = snapshot.row(pid)
-                if row["state"] != "running":
+                if row["state"] != "running" or pid not in snapshot.approved_at:
+                    # An automatic (D1) claim had no approval to restore.
                     raise ProposalError("Only a running proposal claim can be released.")
                 self._transition(directory, fd, row, "approved", snapshot.approved_at[pid])
         except FileNotFoundError:
