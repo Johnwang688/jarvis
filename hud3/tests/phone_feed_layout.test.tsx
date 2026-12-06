@@ -39,12 +39,12 @@ const feedTab = () => phone.box.querySelector<HTMLElement>("#phone-feed")!;
 const headings = (root: Element) => [...root.querySelectorAll(".phone-feed > section > h3, .phone-feed > details > summary")]
   .map((el) => el.textContent?.trim());
 
-it("puts open notices and digests, then running threads, then messages, and folds settled ones last", async () => {
+it("puts threads that need you first, then notices and digests, threads in progress, messages, and settled last", async () => {
   serve([brief, notice, digest], [settledNotice, answeredDecision]);
   await phone.mount();
   const feed = feedTab();
   expect(headings(feed)).toEqual(
-    ["Notices and digests", "Running", "Messages", "Settled 1"]);
+    ["Needs you", "Notices and digests", "In progress", "Messages", "Settled 1"]);
   const active = feed.querySelector("[aria-labelledby=feed-active]")!;
   expect(active.textContent).toContain("Fixture notice");
   expect(active.textContent).toContain("Fixture digest");
@@ -54,8 +54,9 @@ it("puts open notices and digests, then running threads, then messages, and fold
   expect(feed.textContent).not.toContain("Answered decision");
   expect(feed.querySelector(".feed-filters")).toBeNull();
 
-  const running = feed.querySelector(".phone-feed-running")!;
-  expect([...running.querySelectorAll(".work-title")].map((el) => el.textContent)).toEqual(["Thread wait", "Thread run"]);
+  const titles = (selector: string) => [...feed.querySelectorAll(`${selector} .work-title`)].map((el) => el.textContent);
+  expect(titles(".phone-feed-waiting")).toEqual(["Thread wait"]);
+  expect(titles(".phone-feed-running")).toEqual(["Thread run"]);
 
   const settled = feed.querySelector<HTMLDetailsElement>(".phone-feed-settled")!;
   expect(settled.open).toBe(false);
@@ -77,7 +78,9 @@ it("shows decisions as closed one-line rows in Chat and counts them on the Chat 
   await phone.mount();
   const badge = phone.box.querySelector("#tab-chat .phone-badge")!;
   expect(badge.textContent).toBe("2");
-  expect(badge.getAttribute("aria-label")).toBe("1 pending approval, 1 open decision");
+  // The number is decoration; the tab's name carries the words.
+  expect(badge.getAttribute("aria-hidden")).toBe("true");
+  expect(phone.box.querySelector("#tab-chat .phone-sr-only")?.textContent).toBe("1 pending approval, 1 open decision");
 
   await phone.selectTab("Chat");
   const decisions = phone.box.querySelector("#phone-chat .phone-decisions")!;
@@ -96,7 +99,7 @@ it("leaves no decisions section in Chat when none are open", async () => {
   await phone.mount();
   await phone.selectTab("Chat");
   expect(phone.box.querySelector(".phone-decisions")).toBeNull();
-  expect(phone.box.querySelector("#tab-chat .phone-badge")?.getAttribute("aria-label")).toBe("1 pending approval");
+  expect(phone.box.querySelector("#tab-chat .phone-sr-only")?.textContent).toBe("1 pending approval");
 });
 
 it("closes an opened decision and gives the whole tab to it while open", async () => {
