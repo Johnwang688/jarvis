@@ -146,6 +146,47 @@ html, body, #root {
 .phone-shell textarea { font-size: 16px; }
 .phone-shell summary { align-content: center; }
 
+/* ---- Feed tab: what needs a look on top, settled briefs folded at the bottom. */
+.phone-feed { align-content: start; }
+.phone-feed-group { min-width: 0; display: grid; gap: 6px; }
+.phone-feed-group > h3, .phone-feed-settled > summary { color: var(--text-2); font-size: 12px; }
+.phone-feed-group > p { font-size: 12px; color: var(--text-muted); }
+.phone-feed-running { font-size: 12px; }
+.phone-feed-running ul { list-style: none; }
+.phone-feed-running .work-row:last-child { border-bottom: 0; }
+.phone-feed .feed-messages { margin-block: 0; border-bottom: 0; }
+
+.phone-feed-settled {
+  display: grid;
+  gap: 6px;
+  border-top: 1px solid var(--rim);
+  padding-top: 4px;
+}
+
+.phone-feed-settled > summary { width: fit-content; cursor: pointer; }
+
+.phone-feed-count {
+  margin-inline-start: 4px;
+  color: var(--text-muted);
+  font: 11px/1.4 var(--mono);
+  font-weight: 400;
+}
+
+/* ---- Chat tab: open decisions as one-line rows above the conversation. */
+.phone-chat { display: flex; flex-direction: column; gap: var(--phone-gap); }
+.phone-chat > .agent-chat { flex: 1; min-height: 0; }
+.phone-content .phone-decisions { flex: none; height: auto; max-height: 38%; padding: 8px 10px; gap: 4px; }
+/* An opened decision needs room for its answers; the chat keeps the rest. */
+.phone-content .phone-decisions:has(.feed-card:not([data-collapsed])) { max-height: 60%; }
+.phone-decisions > h2 { font-size: 13px; }
+.phone-decisions .feed-list { gap: 4px; }
+
+.feed-compact[data-collapsed] { grid-template-columns: minmax(0, 1fr) auto; padding-block: 2px; row-gap: 0; }
+.feed-compact[data-collapsed] .feed-ask :is(h3, h4) { grid-column: 1; }
+.feed-compact[data-collapsed] .feed-chips { grid-column: 2; grid-row: 1; }
+.feed-compact[data-collapsed] .feed-chips > span:first-child,
+.feed-compact[data-collapsed] > .feed-why { display: none; }
+
 /* ---- Liquid glass (useLiquidGlass). The engine draws the glass on a canvas behind the
    stage, so a [data-glass] box must stay transparent. Without WebGL, or with reduced
    transparency or more contrast, the stage never gets .lg-stage and the theme panes stay. */
