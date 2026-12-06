@@ -37,6 +37,7 @@ export function Dashboard({ initialSeconds, onSignedOut }: { initialSeconds: num
   const operation = useRef<AbortController>();
   const sessionRead = useRef<AbortController>();
   const stage = useRef<HTMLElement>(null);
+  const workTab = useRef<HTMLButtonElement>(null);
   useLiquidGlass(stage);
   const remaining = Math.max(0, deadline - performance.now());
   const minutes = Math.ceil(remaining / MINUTE_MS);
@@ -106,6 +107,11 @@ export function Dashboard({ initialSeconds, onSignedOut }: { initialSeconds: num
     }
   }
 
+  function openWork() {
+    setTab("Work");
+    workTab.current?.focus();
+  }
+
   function moveTab(event: KeyboardEvent<HTMLDivElement>) {
     const index = TABS.indexOf(tab);
     const next = event.key === "ArrowRight" ? (index + 1) % TABS.length
@@ -134,7 +140,7 @@ export function Dashboard({ initialSeconds, onSignedOut }: { initialSeconds: num
         </header>
         <div className="phone-content">
           <div role="tabpanel" id="phone-feed" aria-labelledby="tab-feed" hidden={tab !== "Feed"}>
-            <PhoneFeed feed={feed} work={work} />
+            <PhoneFeed feed={feed} work={work} onOpenWork={openWork} />
           </div>
           <div role="tabpanel" id="phone-chat" aria-labelledby="tab-chat" hidden={tab !== "Chat"} className="phone-chat">
             <PhoneDecisions feed={feed} onCountChange={setDecisions} />
@@ -154,10 +160,14 @@ export function Dashboard({ initialSeconds, onSignedOut }: { initialSeconds: num
             const id = name.toLowerCase();
             return (
               <button type="button" role="tab" key={name} id={`tab-${id}`} aria-controls={`phone-${id}`}
+                ref={name === "Work" ? workTab : undefined}
                 aria-selected={name === tab} tabIndex={name === tab ? 0 : -1} onClick={() => setTab(name)}>
                 {name}
                 {name === "Chat" && approvals + decisions > 0 && (
-                  <span className="phone-badge" aria-label={waitingLabel(approvals, decisions)}>{approvals + decisions}</span>
+                  <>
+                    <span className="phone-badge" aria-hidden="true">{approvals + decisions}</span>
+                    <span className="phone-sr-only">{waitingLabel(approvals, decisions)}</span>
+                  </>
                 )}
               </button>
             );

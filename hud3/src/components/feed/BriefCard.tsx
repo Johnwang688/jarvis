@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
+import { useId, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { surface } from "../../api";
 import { useUnlock } from "../UnlockContext";
 import { proposalConflict, readProposal, type Brief, type FeedWrite, type ProposalDetails } from "./feedApi";
@@ -130,6 +130,7 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
   const editor = draft?.action;
   const text = draft?.text ?? "";
   const headingId = useId();
+  const toggle = useRef<HTMLButtonElement>(null);
   const moreId = useId();
   const answersId = useId();
   const open = !missing && brief.state === "open";
@@ -233,7 +234,7 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
       aria-labelledby={headingId} data-collapsed={!expanded || undefined} onKeyDown={onKeyDown} onClick={onRowClick}>
       <header className="feed-ask">
         <Heading id={headingId}>
-          <button type="button" className="feed-toggle" aria-expanded={expanded} aria-controls={open && decision ? `${answersId} ${moreId}` : moreId}
+          <button type="button" className="feed-toggle" ref={toggle} aria-expanded={expanded} aria-controls={open && decision ? `${answersId} ${moreId}` : moreId}
             onClick={() => {
               setChosen(!expanded);
               if (expanded && !draft) setOpenProposal(undefined);
@@ -241,12 +242,19 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
         </Heading>
         <div className="feed-chips">
           <span>{(surface() === "phone" ? phoneKindLabels : kindLabels)[brief.kind]}</span>
-          {brief.due !== null && <span>Due <bdi>{timeLabel(brief.due, expanded ? dateFormat : dayFormat)}</bdi></span>}
+          {brief.due !== null && <span className="feed-due">Due <bdi>{timeLabel(brief.due, expanded ? dateFormat : dayFormat)}</bdi></span>}
           <span className={urgent && decision ? "feed-rank feed-waiting" : "feed-rank"}>Rank {brief.rank}</span>
           {brief.state !== "open" && (
             <span>{brief.state === "dismissed" && decision ? "Not now" : resolutionLabels[brief.state]}</span>
           )}
         </div>
+        {compact && expanded && !draft && (
+          <button type="button" className="feed-close" onClick={() => {
+            setChosen(false);
+            setOpenProposal(undefined);
+            toggle.current?.focus();
+          }}>Close</button>
+        )}
       </header>
       {open && (
         <div className="feed-actions" id={answersId} hidden={decision && !expanded}>
@@ -265,12 +273,6 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
             </>
           ) : <button type="button" disabled={busy} onClick={(event) => pressed(event, { id, action: "not_now" })}>Got it</button>}
         </div>
-      )}
-      {compact && expanded && !draft && (
-        <button type="button" className="feed-close" onClick={() => {
-          setChosen(false);
-          setOpenProposal(undefined);
-        }}>Close</button>
       )}
       {draft && (
         <form className="feed-editor" onSubmit={submit}>

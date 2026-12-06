@@ -135,8 +135,20 @@ html, body, #root {
   color: var(--amber);
   border: 1px solid var(--amber-line);
   border-radius: 99px;
-  font: 11px/1.4 var(--mono);
+  font: 0.6875rem/1.4 var(--mono);
   overflow-wrap: anywhere;
+}
+
+.phone-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
 .phone-shell button { min-width: 44px; }
@@ -147,21 +159,42 @@ html, body, #root {
 .phone-shell summary { align-content: center; }
 
 /* ---- Feed tab: what needs a look on top, settled briefs folded at the bottom. */
-.phone-feed { align-content: start; }
+.phone-feed { gap: 16px; }
+.phone-feed > h2 { font-size: 0.875rem; }
 .phone-feed-group { min-width: 0; display: grid; gap: 6px; }
-.phone-feed-group > h3, .phone-feed-settled > summary { color: var(--text-2); font-size: 12px; }
-.phone-feed-group > p { font-size: 12px; color: var(--text-muted); }
-.phone-feed-running { font-size: 12px; }
-.phone-feed-running ul { list-style: none; }
-.phone-feed-running .work-row:last-child { border-bottom: 0; }
-.phone-feed .feed-messages { margin-block: 0; border-bottom: 0; }
+.phone-feed-group > h3,
+.phone-feed .feed-messages h3,
+.phone-feed-settled > summary { color: var(--text-2); font-size: 0.75rem; }
+.phone-feed-group > p,
+.phone-feed .feed-messages { font-size: 0.75rem; color: var(--text-muted); }
 
-.phone-feed-settled {
+.phone-feed-threads { display: grid; gap: 6px; list-style: none; }
+.phone-feed-threads .work-row { display: block; padding: 0; border: 0; }
+.phone-feed-thread {
   display: grid;
-  gap: 6px;
-  border-top: 1px solid var(--rim);
-  padding-top: 4px;
+  width: 100%;
+  min-height: 44px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 8px;
+  padding: 4px 8px;
+  font-size: 0.75rem;
+  text-align: start;
 }
+
+.phone-feed-thread .work-thread-project { grid-column: 1; font-size: 0.6875rem; }
+.phone-feed .work-status {
+  padding: 2px 5px;
+  border-radius: var(--radius-btn);
+  font: 0.6875rem/1.4 var(--mono);
+}
+.phone-feed-thread .work-status { grid-area: 1 / 2 / 3; }
+.phone-feed .work-row[data-state="waiting"] :is(.phone-feed-thread, .work-status) { border-color: var(--amber-line); }
+
+.phone-feed .feed-messages { margin-block: 0; border-bottom: 0; }
+.phone-feed .feed-messages > h3 { margin-bottom: 4px; }
+.phone-feed .feed-messages > h3 + p { margin-bottom: 6px; }
+.phone-feed-settled[open] > summary { margin-bottom: 6px; }
 
 .phone-feed-settled > summary { width: fit-content; cursor: pointer; }
 .phone-feed-settled > summary > h3 { display: inline; font: inherit; color: inherit; }
@@ -169,7 +202,7 @@ html, body, #root {
 .phone-feed-count {
   margin-inline-start: 4px;
   color: var(--text-muted);
-  font: 11px/1.4 var(--mono);
+  font: 0.6875rem/1.4 var(--mono);
   font-weight: 400;
 }
 
@@ -181,10 +214,9 @@ html, body, #root {
    stay in view above the keyboard. The chat stays mounted underneath; Close returns to it. */
 .phone-content .phone-decisions:has(.feed-card:not([data-collapsed])) { flex: 1; max-height: none; }
 .phone-chat:has(.phone-decisions .feed-card:not([data-collapsed])) > .agent-chat { display: none; }
-.feed-card .feed-close { justify-self: start; }
 /* Scrolling the answer box into view above the keyboard brings its Submit row too. */
 .phone-decisions .feed-editor textarea { scroll-margin-bottom: 64px; }
-.phone-decisions > h2 { font-size: 13px; }
+.phone-decisions > h2 { font-size: 0.8125rem; }
 .phone-decisions .feed-list { gap: 4px; }
 
 .feed-compact[data-collapsed] { grid-template-columns: minmax(0, 1fr) auto; padding-block: 2px; row-gap: 0; }
@@ -192,6 +224,35 @@ html, body, #root {
 .feed-compact[data-collapsed] .feed-chips { grid-column: 2; grid-row: 1; }
 .feed-compact[data-collapsed] .feed-chips > span:first-child,
 .feed-compact[data-collapsed] > .feed-why { display: none; }
+
+.feed-compact .feed-ask:has(> .feed-close) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.feed-compact .feed-close { grid-area: 1 / 2; }
+.feed-compact .feed-ask:has(> .feed-close) .feed-chips { grid-column: 1 / -1; }
+.phone-decisions .feed-card > .feed-actions:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.phone-feed .feed-ask :is(h3, h4) { font-size: 0.8125rem; font-weight: 600; }
+.phone-feed .feed-compact[data-collapsed] { grid-template-columns: minmax(0, 1fr); }
+.phone-feed .feed-compact[data-collapsed]:has(> .feed-actions) {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.phone-feed .feed-compact[data-collapsed] > .feed-ask {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.phone-feed .feed-compact[data-collapsed] .feed-ask h4 { flex: 1; }
+.phone-feed .feed-compact[data-collapsed] .feed-chips:has(.feed-due) { max-width: 50%; }
+.phone-feed .feed-compact[data-collapsed] .feed-chips:not(:has(.feed-due)),
+.phone-feed .feed-compact[data-collapsed] .feed-chips > :not(.feed-due) { display: none; }
+.phone-feed .feed-compact[data-collapsed] > .feed-actions { grid-area: 1 / 2; }
+.phone-feed .feed-compact[data-collapsed] > .feed-actions button { font-size: 0.6875rem; }
+.phone-feed .feed-compact[data-collapsed] > .feed-error { grid-row: 2; }
 
 /* ---- Liquid glass (useLiquidGlass). The engine draws the glass on a canvas behind the
    stage, so a [data-glass] box must stay transparent. Without WebGL, or with reduced
