@@ -608,7 +608,7 @@
   box-shadow: var(--glass-shadow);
 }
 
-.feed-card:focus-within { outline: 1px solid var(--accent); outline-offset: 2px; }
+.feed-card:focus-visible, .feed-card:has(:focus-visible) { outline: 1px solid var(--accent); outline-offset: 2px; }
 
 .feed-ask { display: grid; gap: 6px; }
 .feed-ask :is(h3, h4) { min-width: 0; font-size: 13px; line-height: 1.35; }

@@ -1668,8 +1668,17 @@ V3_MESSAGES_PARAGRAPH = (
     "thread, tell him to use T3. Never claim to open the thread."
 )
 
+V3_MANAGER_PARAGRAPH = (
+    "The initiative board tracks each piece of coding work the owner asks for. Use `initiatives` "
+    "and `initiative_show` to find existing work, `initiative_start` to record new work in the owner's "
+    "words, and `initiative_update` to link its threads and record progress. Use `initiative_ask` "
+    "and `initiative_answer` to record open questions and the owner's answers so you only ask once."
+)
+
 PROMPT_TOOL_PARAGRAPHS: dict[str, tuple[tuple[tuple[str, ...], str | None], ...]] = {
     "When the owner asks about messages": ((("message_list", "message_read"), None),),
+    "The initiative board tracks": ((("initiatives", "initiative_show", "initiative_start", "initiative_update",
+                                      "initiative_ask", "initiative_answer"), None),),
     "You can hand a task to a stronger agent": ((("delegate",), None),),
     "For anything on the desk PC's screen": ((("screen_task",), None),),
     "To see or act on the desk PC's screen": (
@@ -1792,7 +1801,7 @@ def _original_prompt_rules() -> dict:
     paragraphs.extend((WORKFLOW_GIT_PARAGRAPH, FAST_DRIVE_PARAGRAPH, FAST_LIMITS_PARAGRAPH,
                        FAST_DIRECT_PARAGRAPH, FAST_PROPOSE_PARAGRAPH, FAST_CHATS_PARAGRAPH,
                        V3_PC_PARAGRAPH, V3_GROUP_PARAGRAPH, V3_DELEGATE_PARAGRAPH, V3_SCREEN_PARAGRAPH,
-                       V3_SCREEN_DIRECT_PARAGRAPH, V3_MESSAGES_PARAGRAPH))
+                       V3_SCREEN_DIRECT_PARAGRAPH, V3_MESSAGES_PARAGRAPH, V3_MANAGER_PARAGRAPH))
     result = {}
     for opening, versions in PROMPT_TOOL_PARAGRAPHS.items():
         matches = [p for p in paragraphs if p.startswith(opening)]

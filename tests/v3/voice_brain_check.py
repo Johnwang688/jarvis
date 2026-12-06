@@ -759,6 +759,13 @@ class VoiceBrainCheck(unittest.TestCase):
             "calendar_update": {"event_id": "e1", "title": "New event title"},
             "get_datetime": {},
             "index_search": {},
+            # EM-1 board tools: error and empty cases keep typed and voice results identical.
+            "initiatives": {},
+            "initiative_show": {"initiative_id": "000000000000"},
+            "initiative_start": {"title": "Example", "project": "no-such-project", "request": "Example request."},
+            "initiative_update": {"initiative_id": "000000000000", "note": "Example note."},
+            "initiative_ask": {"initiative_id": "000000000000", "question": "Example question?"},
+            "initiative_answer": {"initiative_id": "000000000000", "question_id": "q1", "answer": "Example."},
             "message_list": {},
             "message_read": {"number": 1},
             "skill_names": {},
