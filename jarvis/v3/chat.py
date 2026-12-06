@@ -32,6 +32,8 @@ CALENDAR_TOOLS = frozenset({"calendar_list", "calendar_free"})
 CALENDAR_WRITES = frozenset({"calendar_create", "calendar_update", "calendar_delete"})
 GATED_TOOLS = frozenset({"vault_add", "vault_patch", "vault_archive"}) | CALENDAR_WRITES
 WORK_TOOLS = frozenset({"work_projects", "work_threads", "work_show", "message_list", "message_read"})
+MANAGER_WRITES = frozenset({"initiative_start", "initiative_update", "initiative_ask", "initiative_answer"})
+MANAGER_TOOLS = MANAGER_WRITES | {"initiatives", "initiative_show"}
 HANDOFF_TOOLS = frozenset({"delegate", "screen_task"})
 SCREEN_TOOLS = frozenset({
     "screen_look", "screen_click", "screen_scroll", "screen_type", "screen_key", "screen_windows", "screen_front",
@@ -47,7 +49,7 @@ BROWSER_PAGE_TOOLS = BROWSER_GATED - {"browser_sign_in"}
 # skill names can come from an earlier session that read outside text, so they are not here.
 CLEAN_RESULT_TOOLS = frozenset({
     "get_datetime", "calendar_free", "work_projects", "brief_post",
-}) | GATED_TOOLS | WORK_GATED | PC_GATED | GROUP_GATED | {"browser_sign_in"}
+}) | GATED_TOOLS | WORK_GATED | PC_GATED | GROUP_GATED | MANAGER_WRITES | {"browser_sign_in"}
 TOOL_NAMES = frozenset({
     "get_datetime", "vault_list", "vault_read", "vault_search", "index_search",
     "skill_view", "skill_names", "brief_post", *CALENDAR_TOOLS,
@@ -101,7 +103,7 @@ def available_tools(names=TOOL_NAMES, *, gated=False, work=None, browser_desk=No
             names = names | GROUP_GATED
     work_available = _work_available(work)
     if work_available:
-        names = names | WORK_TOOLS
+        names = names | WORK_TOOLS | MANAGER_TOOLS
         if gated:
             names = names | (WORK_GATED - HANDOFF_TOOLS)
     if gated:
