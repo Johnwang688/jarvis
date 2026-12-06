@@ -4,23 +4,32 @@ import { Orb } from "../Orb";
 import { Jobs, useDaemonStatus } from "../Status";
 import { UnlockContext } from "../components/UnlockContext";
 import { ChatPanel } from "../components/chat/ChatPanel";
-import { FeedPanel } from "../components/feed/FeedPanel";
+import { useFeed } from "../components/feed/useFeed";
 import { WorkPanel } from "../components/work/WorkPanel";
 import { useWork } from "../components/work/useWork";
 import { postAuth, readSession, unlockPhone } from "./auth";
+import { PhoneDecisions } from "./PhoneDecisions";
+import { PhoneFeed } from "./PhoneFeed";
 import { useLiquidGlass } from "./useLiquidGlass";
 
 const TABS = ["Feed", "Chat", "Work"] as const;
 type Tab = typeof TABS[number];
 const SESSION_POLL_MS = 15_000;
 const MINUTE_MS = 60_000;
+const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+const waitingLabel = (approvals: number, decisions: number) => [
+  approvals > 0 && plural(approvals, "pending approval"),
+  decisions > 0 && plural(decisions, "open decision"),
+].filter(Boolean).join(", ");
 const endsAt = (seconds: number) => seconds ? performance.now() + seconds * 1000 : 0;
 
 export function Dashboard({ initialSeconds, onSignedOut }: { initialSeconds: number; onSignedOut: () => void }) {
   const status = useDaemonStatus();
   const work = useWork();
+  const feed = useFeed();
   const [tab, setTab] = useState<Tab>("Feed");
   const [approvals, setApprovals] = useState(0);
+  const [decisions, setDecisions] = useState(0);
   const [deadline, setDeadline] = useState(() => endsAt(initialSeconds));
   const [, tick] = useState(0);
   const [notice, setNotice] = useState("");
@@ -28,6 +37,7 @@ export function Dashboard({ initialSeconds, onSignedOut }: { initialSeconds: num
   const operation = useRef<AbortController>();
   const sessionRead = useRef<AbortController>();
   const stage = useRef<HTMLElement>(null);
+  const workTab = useRef<HTMLButtonElement>(null);
   useLiquidGlass(stage);
   const remaining = Math.max(0, deadline - performance.now());
   const minutes = Math.ceil(remaining / MINUTE_MS);
@@ -97,6 +107,11 @@ export function Dashboard({ initialSeconds, onSignedOut }: { initialSeconds: num
     }
   }
 
+  function openWork() {
+    setTab("Work");
+    workTab.current?.focus();
+  }
+
   function moveTab(event: KeyboardEvent<HTMLDivElement>) {
     const index = TABS.indexOf(tab);
     const next = event.key === "ArrowRight" ? (index + 1) % TABS.length
@@ -125,9 +140,10 @@ export function Dashboard({ initialSeconds, onSignedOut }: { initialSeconds: num
         </header>
         <div className="phone-content">
           <div role="tabpanel" id="phone-feed" aria-labelledby="tab-feed" hidden={tab !== "Feed"}>
-            <FeedPanel work={work} />
+            <PhoneFeed feed={feed} work={work} onOpenWork={openWork} />
           </div>
-          <div role="tabpanel" id="phone-chat" aria-labelledby="tab-chat" hidden={tab !== "Chat"}>
+          <div role="tabpanel" id="phone-chat" aria-labelledby="tab-chat" hidden={tab !== "Chat"} className="phone-chat">
+            <PhoneDecisions feed={feed} onCountChange={setDecisions} />
             <ChatPanel onApprovalsChange={setApprovals} />
           </div>
           <div role="tabpanel" id="phone-work" aria-labelledby="tab-work" hidden={tab !== "Work"} className="phone-work">
@@ -144,10 +160,14 @@ export function Dashboard({ initialSeconds, onSignedOut }: { initialSeconds: num
             const id = name.toLowerCase();
             return (
               <button type="button" role="tab" key={name} id={`tab-${id}`} aria-controls={`phone-${id}`}
+                ref={name === "Work" ? workTab : undefined}
                 aria-selected={name === tab} tabIndex={name === tab ? 0 : -1} onClick={() => setTab(name)}>
                 {name}
-                {name === "Chat" && approvals > 0 && (
-                  <span className="phone-badge" aria-label={`${approvals} pending approvals`}>{approvals}</span>
+                {name === "Chat" && approvals + decisions > 0 && (
+                  <>
+                    <span className="phone-badge" aria-hidden="true">{approvals + decisions}</span>
+                    <span className="phone-sr-only">{waitingLabel(approvals, decisions)}</span>
+                  </>
                 )}
               </button>
             );

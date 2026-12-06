@@ -222,7 +222,8 @@ describe("feed proposal details", () => {
           <PhoneFeed />
         </UnlockContext.Provider>);
       await click(button(title));
-      expect(button("Unlock to approve").disabled).toBe(true);
+      // Details come first, so the locked label says what is missing.
+      expect(button("Read the details first").disabled).toBe(true);
       await toggleDetails();
       expect(callsTo("/proposal")).toEqual([["/m/api/proposal", expect.objectContaining({
         method: "POST", body: JSON.stringify({ id: brief.id }),

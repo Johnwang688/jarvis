@@ -156,3 +156,5 @@ export function useFeed() {
 
   return { snapshot, error, pending, writeErrors, write };
 }
+
+export type FeedState = ReturnType<typeof useFeed>;
