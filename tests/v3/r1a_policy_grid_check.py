@@ -54,11 +54,12 @@ class PolicyGrid(unittest.TestCase):
         before, after = main.Policy(path), policy.Policy(path)
         pc_kinds = {"app.open", "folder.open", "link.open"}
         # The new group kind has its own acceptance grid.
-        legacy_kinds = policy.DEFAULTS.keys() - pc_kinds - BT3_KINDS - {"group.post"}
-        kinds = sorted((legacy_kinds | main.DEFAULTS.keys() | policy.NEVER | {
+        # The thread kinds have their own grid since 2026-12-06 (em0a_thread_policy_check).
+        legacy_kinds = policy.DEFAULTS.keys() - pc_kinds - BT3_KINDS - {"group.post", "thread.start", "thread.send"}
+        kinds = sorted((legacy_kinds | (main.DEFAULTS.keys() - {"thread.start", "thread.send"}) | policy.NEVER | {
             "garden.water", "mail.forward", "share.doc",
         }) - BT4_KINDS)
-        owner_levels = {"thread.start": "L1", "thread.send": "L1", "calendar.event_change": "L1"}
+        owner_levels = {"calendar.event_change": "L1"}
         self.assertEqual(policy.OWNER_REQUEST, owner_levels)
         if hasattr(main, "OWNER_REQUEST"):
             # The baseline already carries the owner-request change.

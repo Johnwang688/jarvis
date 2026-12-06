@@ -39,8 +39,8 @@ BEFORE = (
      ("calendar.block_move",)),
     ("222222222222222222222222222", "222222222222222222222222222",
      ("calendar.event_change", "calendar.event_delete", "calendar.invite", "calendar.respond",
-      "mail.reply", "mail.send", "money.spend", "pr.merge", "thread.send", "thread.start",
-      "vault.archive",)),
+      "mail.reply", "mail.send", "money.spend", "pr.merge",
+      "vault.archive",)),  # thread.send and thread.start moved to em0a_thread_policy_check (2026-12-06).
     ("NNNNNNNNNNNNNNNNNNNNNNNNNNN", "NNNNNNNNNNNNNNNNNNNNNNNNNNN",
      ("credential.read", "credential.write", "data.delete_others", "gate.change", "policy.write",
       "school.submit",)),
@@ -61,6 +61,7 @@ NEW_EXEMPT = frozenset({
     "mail.file", "mail.label", "mail.archive", "mail.draft",
 })
 BT4_KINDS = {"browser.click", "browser.submit", "browser.type"}
+THREAD_KINDS = {"thread.start", "thread.send"}
 ADDRESS_KINDS = frozenset({"browser.open", "link.open"})
 
 
@@ -77,9 +78,11 @@ class BrowserPolicyCheck(unittest.TestCase):
     def test_before_and_after(self):
         kinds = [kind for _, _, group in BEFORE for kind in group]
         # The group kind has its own acceptance grid (group_chat_check).
-        self.assertCountEqual(kinds, (policy.DEFAULTS.keys() - BT4_KINDS - {"group.post"}) | policy.OTHER_PEOPLE |
+        self.assertCountEqual(kinds, (policy.DEFAULTS.keys() - BT4_KINDS - THREAD_KINDS - {"group.post"})
+                              | policy.OTHER_PEOPLE |
                               {"fixture.unknown", "browser.future", "share.doc"})
-        self.assertEqual(policy.TAINT_EXEMPT - {"group.post"},
+        # The thread kinds (owner decision 2026-12-06, D1) have their own grid (em0a_thread_policy_check).
+        self.assertEqual(policy.TAINT_EXEMPT - {"group.post", "thread.start", "thread.send"},
                          NEW_EXEMPT | {"browser.read", "browser.follow", "browser.sign_in"})
         changes = clean_cells = cells = 0
         for outside, clean, group in BEFORE:

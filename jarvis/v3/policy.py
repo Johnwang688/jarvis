@@ -43,6 +43,9 @@ TAINT_EXEMPT = frozenset({
     "browser.read", "browser.follow", "browser.sign_in",
     # Owner decision (2026-12-04): the post reaches only the one channel the owner set.
     "group.post",
+    # Owner decision (2026-12-06, D1): starting or messaging a coding thread needs no card,
+    # including after outside text. Jarvis tells the owner what he started instead.
+    "thread.start", "thread.send",
 })
 _CALENDAR_EDITS = frozenset({
     "calendar.block_move", "calendar.event_change", "calendar.event_delete",
@@ -80,12 +83,13 @@ DEFAULTS: dict[str, Level] = {
     "vault.archive": "L2",
     "money.spend": "L2",
     "pr.merge": "L2",
-    "thread.start": "L2",
-    "thread.send": "L2",
+    "thread.start": "L1",
+    "thread.send": "L1",
     **dict.fromkeys(NEVER, "L3"),
 }
+# The thread kinds left this table on 2026-12-06 (D1): their default is L1 for every request.
 OWNER_REQUEST: dict[str, Level] = {
-    "thread.start": "L1", "thread.send": "L1", "calendar.event_change": "L1",
+    "calendar.event_change": "L1",
 }
 _KIND = re.compile(r"[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*")
 _FACT_TYPES = {"tainted": bool, "attendees": int, "owner_event": bool, "money": bool, "owner_address": bool}
