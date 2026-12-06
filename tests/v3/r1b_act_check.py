@@ -54,13 +54,15 @@ class Act(Base):
     def expected(self, name, tainted, setting, origin, flagged, level, why):
         if setting == "malformed":
             return "card", "L2", "malformed-file"
-        if tainted and name != "calendar_create":
+        # Owner decision 2026-12-06 (D1): both thread tools can run after outside text and on the phone.
+        thread_tool = name in {"work_start", "work_send"}
+        if tainted and name != "calendar_create" and not thread_tool:
             return "card", "L2", "hard:tainted"
         if level == "L2":
             return "card", level, why
         if setting != "on":
             return "card", level, "auto-off"
-        if origin != "desk":
+        if origin != "desk" and not thread_tool:
             return "card", level, "phone"
         if flagged:
             return "card", level, "flagged"
@@ -398,7 +400,9 @@ class Act(Base):
 
     def test_a_queued_phone_message_marks_only_its_turn(self):
         started, release = Event(), Event()
-        action = reply(calls=[("work_send", SEND)])
+        # Owner decision 2026-12-06 (D1): sending a thread message runs on either surface.
+        # The calendar card still distinguishes the queued phone turn from the desk turns.
+        action = reply(calls=[("work_send", SEND), ("calendar_create", CREATE)])
 
         def first(_messages):
             started.set()
@@ -415,14 +419,18 @@ class Act(Base):
         finally:
             release.set()
         item = self.next_card()
-        self.assertEqual((item["level"], item["why"]), ("L1", "phone"))
-        self.assertEqual(self.states(None), ["auto", "pending"])
+        self.assertEqual((item["tool"], item["level"], item["why"]), ("calendar_create", "L0", "phone"))
+        self.assertEqual(self.states(None), ["auto", "auto", "auto", "pending"])
         self.broker.answer(item["id"], item["digest"], "deny")
         self.assertEqual(self.wait_idle(svc), "idle")
         svc.send("Send another desk fixture.")
         self.assertEqual(self.wait_idle(svc), "idle")
-        self.assertEqual(self.states(None), ["auto", "pending", "denied", "auto"])
-        self.assertEqual(len(self.work.t3), 2)
+        self.assertEqual(self.states(None), ["auto", "auto", "auto", "pending", "denied", "auto", "auto"])
+        self.assertEqual(self.broker.pending(), [])
+        self.assertEqual([event["tool"] for event in svc.events(0)["events"] if event["kind"] == "auto"],
+                         ["work_send", "calendar_create", "work_send", "work_send", "calendar_create"])
+        self.assertEqual(len(self.work.t3), 3)
+        self.assertEqual(self.cal.writes(), ["POST", "POST"])
 
 
 if __name__ == "__main__":

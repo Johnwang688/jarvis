@@ -313,9 +313,10 @@ class ProposalChecks(unittest.TestCase):
         self.assertEqual(self.store.proposals(), [])
         self.assertFalse(self.store.root.exists())
 
-    def test_12_thread_send_has_an_explicit_l2_default(self):
+    def test_12_thread_send_has_an_explicit_l1_default(self):
+        # Owner decision 2026-12-06 (D1): thread.send defaults to L1.
         facts = {"kind": "thread.send", "tainted": False}
-        self.assertEqual(Policy().level_for(facts), "L2")
+        self.assertEqual(Policy().level_for(facts), "L1")
         self.assertEqual(Policy().explain(facts)["why"], "default:thread.send")
 
     def test_ask_only_is_a_news_brief(self):

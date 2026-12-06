@@ -67,8 +67,10 @@ class ProposalRouteCheck(unittest.TestCase):
         proposal, bid = self.post()
         status, payload = self.details(bid)
         self.assertEqual(status, 200)
+        # Owner decision 2026-12-06 (D1): outside text leaves thread.start at its L1 default.
+        self.assertEqual(proposal["why"], "default:thread.start")
         self.assertEqual(payload, {"proposal": {
-            "kind": "thread.start", "level": "L2", "why": proposal["why"], "tainted": True,
+            "kind": "thread.start", "level": "L1", "why": proposal["why"], "tainted": True,
             "basis": [{"type": "thread", "id": "fixture-thread"}], "state": "briefed",
             "action": {"tool": "work_start", "card": {
                 "title": "Start a coding thread",
