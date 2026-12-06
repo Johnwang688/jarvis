@@ -7,7 +7,7 @@ const decision = ({ kind }: Brief) => kind === "decision";
 
 /** Open decisions as one-line rows above the chat. A tap opens the full brief. */
 export function PhoneDecisions({ feed, onCountChange }: { feed: FeedState; onCountChange?(count: number): void }) {
-  const { snapshot, pending, writeErrors, write } = feed;
+  const { snapshot, error, pending, writeErrors, write } = feed;
   const [drafts, setDrafts] = useState<ReadonlyMap<string, BriefDraft>>(new Map());
   const open = snapshot?.briefs.filter(decision) ?? [];
   const openIds = new Set(open.map(({ id }) => id));
@@ -32,10 +32,12 @@ export function PhoneDecisions({ feed, onCountChange }: { feed: FeedState; onCou
       write={write} draft={drafts.get(brief.id)} setDraft={setDraft} missing={missing} compact />
   );
 
-  if (!open.length && !closedDrafts.length) return null;
+  // A feed that cannot be read says so here too, rather than looking like no decisions.
+  if (!open.length && !closedDrafts.length && !error) return null;
   return (
     <section className="agent-panel agent-feed phone-decisions" aria-labelledby="phone-decisions">
       <h2 id="phone-decisions">Decisions <span className="phone-feed-count">{open.length}</span></h2>
+      {error && <p className="feed-error" role="status">{error}</p>}
       <div className="feed-list">
         {open.map((brief) => card(brief))}
         {closedDrafts.map(({ brief }) => {

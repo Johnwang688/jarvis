@@ -164,6 +164,7 @@ html, body, #root {
 }
 
 .phone-feed-settled > summary { width: fit-content; cursor: pointer; }
+.phone-feed-settled > summary > h3 { display: inline; font: inherit; color: inherit; }
 
 .phone-feed-count {
   margin-inline-start: 4px;
@@ -175,9 +176,14 @@ html, body, #root {
 /* ---- Chat tab: open decisions as one-line rows above the conversation. */
 .phone-chat { display: flex; flex-direction: column; gap: var(--phone-gap); }
 .phone-chat > .agent-chat { flex: 1; min-height: 0; }
-.phone-content .phone-decisions { flex: none; height: auto; max-height: 38%; padding: 8px 10px; gap: 4px; }
-/* An opened decision needs room for its answers; the chat keeps the rest. */
-.phone-content .phone-decisions:has(.feed-card:not([data-collapsed])) { max-height: 60%; }
+.phone-content .phone-decisions { flex: none; height: auto; max-height: 30%; padding: 8px 10px; gap: 4px; }
+/* An opened decision takes the whole tab, so its answers and an answer being typed
+   stay in view above the keyboard. The chat stays mounted underneath; Close returns to it. */
+.phone-content .phone-decisions:has(.feed-card:not([data-collapsed])) { flex: 1; max-height: none; }
+.phone-chat:has(.phone-decisions .feed-card:not([data-collapsed])) > .agent-chat { display: none; }
+.feed-card .feed-close { justify-self: start; }
+/* Scrolling the answer box into view above the keyboard brings its Submit row too. */
+.phone-decisions .feed-editor textarea { scroll-margin-bottom: 64px; }
 .phone-decisions > h2 { font-size: 13px; }
 .phone-decisions .feed-list { gap: 4px; }
 

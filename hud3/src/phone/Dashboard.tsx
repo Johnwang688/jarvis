@@ -18,7 +18,7 @@ const SESSION_POLL_MS = 15_000;
 const MINUTE_MS = 60_000;
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 const waitingLabel = (approvals: number, decisions: number) => [
-  approvals > 0 && `${approvals} pending approvals`,
+  approvals > 0 && plural(approvals, "pending approval"),
   decisions > 0 && plural(decisions, "open decision"),
 ].filter(Boolean).join(", ");
 const endsAt = (seconds: number) => seconds ? performance.now() + seconds * 1000 : 0;

@@ -77,7 +77,7 @@ it("shows decisions as closed one-line rows in Chat and counts them on the Chat 
   await phone.mount();
   const badge = phone.box.querySelector("#tab-chat .phone-badge")!;
   expect(badge.textContent).toBe("2");
-  expect(badge.getAttribute("aria-label")).toBe("1 pending approvals, 1 open decision");
+  expect(badge.getAttribute("aria-label")).toBe("1 pending approval, 1 open decision");
 
   await phone.selectTab("Chat");
   const decisions = phone.box.querySelector("#phone-chat .phone-decisions")!;
@@ -96,5 +96,63 @@ it("leaves no decisions section in Chat when none are open", async () => {
   await phone.mount();
   await phone.selectTab("Chat");
   expect(phone.box.querySelector(".phone-decisions")).toBeNull();
-  expect(phone.box.querySelector("#tab-chat .phone-badge")?.getAttribute("aria-label")).toBe("1 pending approvals");
+  expect(phone.box.querySelector("#tab-chat .phone-badge")?.getAttribute("aria-label")).toBe("1 pending approval");
+});
+
+it("closes an opened decision and gives the whole tab to it while open", async () => {
+  serve([brief]);
+  await phone.mount();
+  await phone.openDecision();
+  const decisions = phone.box.querySelector<HTMLElement>("#phone-chat .phone-decisions")!;
+  const card = decisions.querySelector<HTMLElement>(".feed-card")!;
+  expect(card.hasAttribute("data-collapsed")).toBe(false);
+  // The chat stays mounted under an opened decision.
+  expect(phone.box.querySelector("#phone-chat .agent-chat")).not.toBeNull();
+  await phone.click("Close", decisions as HTMLDivElement);
+  expect(card.hasAttribute("data-collapsed")).toBe(true);
+  expect([...decisions.querySelectorAll("button")].some((item) => item.textContent === "Close")).toBe(false);
+});
+
+it("offers no Close while an answer is being written", async () => {
+  serve([brief]);
+  await phone.mount();
+  await phone.openDecision();
+  const decisions = phone.box.querySelector<HTMLDivElement>("#phone-chat .phone-decisions")!;
+  await phone.click("Other…", decisions);
+  expect(decisions.querySelector(".feed-editor")).not.toBeNull();
+  expect([...decisions.querySelectorAll("button")].some((item) => item.textContent === "Close")).toBe(false);
+});
+
+it("says to read the details first on a locked decision with a proposal", async () => {
+  serve([{ ...brief, proposal_id: "proposal-fixture" }]);
+  await phone.mount();
+  await phone.openDecision();
+  const decisions = phone.box.querySelector<HTMLDivElement>("#phone-chat .phone-decisions")!;
+  expect(phone.box.querySelector(".phone-lock")?.textContent).toBe("Locked");
+  expect(phone.button("Read the details first", decisions).disabled).toBe(true);
+  expect(phone.button("Unlock to edit", decisions).disabled).toBe(true);
+});
+
+it("shows a feed that cannot be read in the Feed group and in Chat", async () => {
+  phone.reply((path) => path === "/m/api/feed" ? json({ error: "fixture" }, 500) : undefined);
+  await phone.mount();
+  const active = feedTab().querySelector("[aria-labelledby=feed-active]")!;
+  expect(active.querySelector(".feed-error")?.textContent).toBe("Feed unavailable. Retrying…");
+  expect(feedTab().querySelector(":scope > .phone-feed > .feed-error")).toBeNull();
+  const decisions = phone.box.querySelector("#phone-chat .phone-decisions")!;
+  expect(decisions.querySelector("[role=status]")?.textContent).toBe("Feed unavailable. Retrying…");
+});
+
+it("nests brief headings under their section headings", async () => {
+  serve([brief, notice], [settledNotice]);
+  await phone.mount();
+  const active = feedTab().querySelector("[aria-labelledby=feed-active]")!;
+  expect(active.querySelector(":scope > h3")?.textContent).toBe("Notices and digests");
+  expect([...active.querySelectorAll(".feed-card .feed-ask > *:first-child")].map((el) => el.tagName)).toEqual(["H4"]);
+  const settled = feedTab().querySelector(".phone-feed-settled")!;
+  expect(settled.querySelector(":scope > summary > h3")?.textContent).toBe("Settled 1");
+  expect([...settled.querySelectorAll(".feed-card .feed-ask > *:first-child")].map((el) => el.tagName)).toEqual(["H4"]);
+  const decisions = phone.box.querySelector("#phone-chat .phone-decisions")!;
+  expect(decisions.querySelector(":scope > h2")).not.toBeNull();
+  expect(decisions.querySelector(".feed-card .feed-ask > *:first-child")?.tagName).toBe("H3");
 });

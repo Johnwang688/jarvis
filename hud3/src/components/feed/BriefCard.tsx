@@ -113,7 +113,7 @@ function DefaultOutcome({ fallback, kind }: { fallback: NonNullable<Brief["defau
 
 export type BriefDraft = { action: "edit" | "other"; text: string; brief: Brief };
 
-export function BriefCard({ brief, busy, error, write, draft, setDraft, missing, compact = false }: {
+export function BriefCard({ brief, busy, error, write, draft, setDraft, missing, compact = false, heading }: {
   brief: Brief;
   busy: boolean;
   error?: string;
@@ -123,6 +123,8 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
   missing: boolean;
   /** A one-line row that opens only when the owner taps it, even when urgent. */
   compact?: boolean;
+  /** The heading level, when the surrounding page needs another one. */
+  heading?: "h3" | "h4";
 }) {
   const { locked, busy: unlocking, unlock } = useUnlock();
   const editor = draft?.action;
@@ -137,7 +139,7 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
   // starts open, and a brief with an answer being written stays open.
   const [chosen, setChosen] = useState<boolean | null>(null);
   const expanded = !!draft || (chosen ?? (urgent && decision && !compact));
-  const Heading = open ? "h3" : "h4";
+  const Heading = heading ?? (open ? "h3" : "h4");
   const { id, proposal_id: proposalId } = brief;
   const [openProposal, setOpenProposal] = useState<string>();
   const [proposalLoad, setProposalLoad] = useState<ProposalLoad>();
@@ -252,7 +254,7 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
             <>
               <button type="button" className="feed-primary" aria-keyshortcuts="A" disabled={busy || unlocking || needsDetails}
                 onClick={(event) => pressed(event, { id, action: "approve" })}>
-                {locked ? "Unlock to approve" : needsDetails ? "Read the details first" : "Approve"}
+                {needsDetails ? "Read the details first" : locked ? "Unlock to approve" : "Approve"}
               </button>
               <button type="button" aria-keyshortcuts="E" aria-expanded={editor === "edit"} disabled={busy || unlocking || needsDetails}
                 onClick={(event) => { if (surface() === "window" || event.detail <= 1) startEditor("edit"); }}>
@@ -263,6 +265,12 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
             </>
           ) : <button type="button" disabled={busy} onClick={(event) => pressed(event, { id, action: "not_now" })}>Got it</button>}
         </div>
+      )}
+      {compact && expanded && !draft && (
+        <button type="button" className="feed-close" onClick={() => {
+          setChosen(false);
+          setOpenProposal(undefined);
+        }}>Close</button>
       )}
       {draft && (
         <form className="feed-editor" onSubmit={submit}>
