@@ -216,12 +216,16 @@ class Delegation(Base):
         # The browser kinds have their own table. Compare the rest whether or
         # not the baseline already has them.
         def legacy(defaults):
-            # The group kind has its own acceptance grid (group_chat_check).
+            # The group kind has its own acceptance grid (group_chat_check), and so do the
+            # thread kinds since 2026-12-06 (em0a_thread_policy_check).
             return {kind: level for kind, level in defaults.items()
-                    if kind not in BT3_KINDS | BT4_KINDS | {"group.post"}}
+                    if kind not in BT3_KINDS | BT4_KINDS | {"group.post", "thread.start", "thread.send"}}
 
-        self.assertEqual((legacy(policy.DEFAULTS), policy.OWNER_REQUEST, policy.NEVER),
-                         (legacy(main.DEFAULTS), main.OWNER_REQUEST, main.NEVER))
+        def owner_request(table):
+            return {kind: level for kind, level in table.items() if kind not in ("thread.start", "thread.send")}
+
+        self.assertEqual((legacy(policy.DEFAULTS), owner_request(policy.OWNER_REQUEST), policy.NEVER),
+                         (legacy(main.DEFAULTS), owner_request(main.OWNER_REQUEST), main.NEVER))
         current, before = policy.Policy(self.policy_file), main.Policy(self.policy_file)
         for auto in (False, True):
             policy.set_auto(self.policy_file, auto)
@@ -230,7 +234,7 @@ class Delegation(Base):
                 self.assertEqual(current.explain_with_auto(facts),
                                  before.explain_with_auto(bt3c_baseline_facts(facts)), facts)
 
-    def test_desk_auto_and_cards_for_taint_auto_off_and_phone(self):
+    def test_desk_taint_and_phone_run_automatically_and_auto_off_asks(self):
         self.register()
         task = "Write the fixture tests\n" + "Full task detail. " * 200
         args = dict(NAMED, task=task)
@@ -238,9 +242,10 @@ class Delegation(Base):
                          source="fixture")
         for reason, auto, before_call, phone, approve in (
             ("auto", True, [], False, True),
-            ("hard:tainted", True, [("vault_read", {"name": "fixture"})], False, False),
+            # Owner decision (2026-12-06, D1): outside text and the phone no longer ask.
+            ("auto after outside text", True, [("vault_read", {"name": "fixture"})], False, True),
             ("auto-off", False, [], False, False),
-            ("phone", True, [], True, True),
+            ("auto on the phone", True, [], True, True),
         ):
             with self.subTest(reason=reason):
                 policy.set_auto(self.policy_file, auto)
@@ -249,7 +254,8 @@ class Delegation(Base):
                 svc = self.desk(reply(calls=[*before_call, ("delegate", args)]), reply("Done."))
                 svc.new_session()
                 svc.send("Hand off the fixture.", phone=phone)
-                if reason != "auto":
+                automatic = reason.startswith("auto ") or reason == "auto"
+                if not automatic:
                     item = self.next_card()
                     self.assertEqual((item["tool"], item["why"]), ("delegate", reason))
                     self.assertEqual(item["card"], {"title": "Hand off to Sol", "rows": [
@@ -263,14 +269,14 @@ class Delegation(Base):
                                                             "delegate", args, expected))
                     self.broker.answer(item["id"], item["digest"], "approve" if approve else "deny")
                 self.finish(svc)
-                if reason == "auto":
+                if automatic:
                     self.assertEqual([event["target"] for event in svc.events(0)["events"]
                                       if event["kind"] == "auto"], ["fixture"])
-                states = ["auto"] if reason == "auto" else ["pending", "approved" if approve else "denied"]
+                states = ["auto"] if automatic else ["pending", "approved" if approve else "denied"]
                 self.assertEqual(self.states(None)[logged:], states)
                 self.assertEqual(self.t3.start.call_count, starts + approve)
         rows = [json.loads(line) for line in self.ledger.path.read_text().splitlines()]
-        self.assertEqual([(row["delegated"], row["origin"]) for row in rows], [(True, "desk"), (True, "phone")])
+        self.assertEqual([(row["delegated"], row["origin"]) for row in rows], [(True, "desk"), (True, "desk"), (True, "phone")])
 
     def test_grants_cannot_be_used_with_changed_task_project_or_model(self):
         self.register()

@@ -51,7 +51,8 @@ class ChatTaint(Base):
             ("calendar_create", CREATE, "L0", "auto-off"),
             ("vault_add", ADD, "L2", "hard:tainted"),
             ("link_open", {"url": url + "?added=1"}, "L2", "hard:tainted"),
-            ("work_start", START, "L2", "hard:tainted"),
+            # Owner decision (2026-12-06, D1): coding threads start without a card after outside text.
+            ("work_start", START, "L1", "auto-off"),
             ("link_open", {"url": url}, "L1", "auto-off"),
         )
         model, work = Model(), FakeWork()
@@ -81,7 +82,7 @@ class ChatTaint(Base):
                     self.assertEqual(self.broker.answer(card["id"], card["digest"], "deny"), "denied")
             self.assertEqual(self.wait_idle(svc), "idle")
             auto_tools = [e["tool"] for e in svc.events(0)["events"] if e["kind"] == "auto"]
-            expected_tools = ["app_open", "folder_open", "calendar_create", "link_open"] if auto else []
+            expected_tools = ["app_open", "folder_open", "calendar_create", "work_start", "link_open"] if auto else []
             self.assertEqual(auto_tools, expected_tools)
             self.assertEqual(launch.call_count, 3 if auto else 0)
             self.assertEqual(self.cal.writes(), ["POST"] if auto else [])
@@ -92,7 +93,7 @@ class ChatTaint(Base):
                 self.assertEqual(post[3].get("attendees", []), [])
             self.assertEqual(self.broker.pending(), [])
             self.assertEqual(self.notes(), [])
-            self.assertEqual(work.start_calls, [])
+            self.assertEqual(len(work.start_calls), 1 if auto else 0)
 
     def test_result_classification_including_errors(self):
         self.token.write_text("fake-token")

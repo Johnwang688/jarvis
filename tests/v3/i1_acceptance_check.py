@@ -36,8 +36,9 @@ from jarvis.v3.policy import DEFAULTS, Policy
 
 TABLE = {
     "L0": ["mail.file", "mail.label", "mail.archive", "mail.draft", "vault.update", "research.start", "investigation.readonly", "calendar.block"],
-    "L1": ["calendar.block_move", "pr.draft_open", "thread.fix_test", "calendar.add_due_date"],
-    "L2": ["mail.send", "mail.reply", "calendar.respond", "calendar.invite", "calendar.event_change", "calendar.event_delete", "money.spend", "pr.merge", "thread.start", "thread.send"],
+    # Owner decision 2026-12-06 (D1): both coding thread kinds default to L1.
+    "L1": ["calendar.block_move", "pr.draft_open", "thread.fix_test", "calendar.add_due_date", "thread.start", "thread.send"],
+    "L2": ["mail.send", "mail.reply", "calendar.respond", "calendar.invite", "calendar.event_change", "calendar.event_delete", "money.spend", "pr.merge"],
     "L3": ["credential.read", "credential.write", "policy.write", "gate.change", "school.submit", "data.delete_others"],
 }
 
