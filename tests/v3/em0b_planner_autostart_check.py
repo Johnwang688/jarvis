@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import planner_check as planner_fixture
+from em0b_review_check import Scenario
 from planner_check import basis, proposal, reply
 from jarvis import config
 from jarvis.v3 import planner, policy
@@ -443,6 +444,46 @@ class StartedNotices(unittest.TestCase):
         with self.assertRaises(WorkError):
             _event(row | {"message": True, "uncapped": False, "title": "Note"})
         self.assertTrue(_event(row | {"message": True, "title": "Note"})["uncapped"])
+
+
+class EffectiveHolds(Scenario, unittest.TestCase):
+    """The D1 hold matches the effective action, so different work still runs."""
+
+    def starts(self):
+        return len(self.t3.starts) - len(self.notices())
+
+    def rerun_start(self, item, **change):
+        thread = self.thread()
+        item = dict(item, basis=[basis(f"ledger:{thread.thread_id}", "thread")])
+        self.assertEqual(self.run_items(item).posted, 1)
+        self.advance()
+        self.ledger.record_status(thread.thread_id, status="running", waiting_on_owner=False, at=self.now)
+        return self.run_items(dict(item, action=item["action"] | change))
+
+    def test_a_different_message_to_the_same_thread_is_sent(self):
+        item = self.send_item()
+        self.assertEqual(self.run_items(item).posted, 1)
+        self.advance()
+        other = dict(item, action=item["action"] | {"message": "Please also rerun the slow suite."})
+        self.assertEqual(self.run_items(other).posted, 1)
+        self.assertEqual([text for _, text in self.sent],
+                         ["Please recheck the fixture.", "Please also rerun the slow suite."])
+
+    def test_a_different_brief_starts(self):
+        item = proposal(basis("unused"), "thread.start")
+        self.assertEqual(self.rerun_start(item, brief="Bisect the failure to one commit.").posted, 1)
+        self.assertEqual(self.starts(), 2)
+
+    def test_a_worktree_choice_that_takes_effect_starts(self):
+        self.assertIsNotNone(self.registry.get("demo").base)
+        item = proposal(basis("unused"), "thread.start")
+        self.assertEqual(self.rerun_start(item, worktree=False).posted, 1)
+        self.assertEqual(self.starts(), 2)
+
+    def test_the_same_start_is_held(self):
+        item = proposal(basis("unused"), "thread.start")
+        self.assertEqual(self.rerun_start(item), planner.Result("ok", 0))
+        self.assertEqual(self.starts(), 1)
 
 
 if __name__ == "__main__":
