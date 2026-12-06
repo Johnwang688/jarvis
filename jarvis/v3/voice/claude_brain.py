@@ -57,6 +57,7 @@ _VOICE_PROMPT = (
     + config.V3_PC_PARAGRAPH + "\n\n" + config.V3_GROUP_PARAGRAPH + "\n\n" + config.V3_DELEGATE_PARAGRAPH
     + "\n\n" + config.V3_SCREEN_PARAGRAPH + "\n\n" + config.V3_SCREEN_DIRECT_PARAGRAPH
     + "\n\n" + config.V3_MESSAGES_PARAGRAPH
+    + "\n\n" + config.V3_MANAGER_PARAGRAPH
 )
 
 

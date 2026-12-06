@@ -24,13 +24,13 @@ from jarvis.context import ContextPolicy
 from jarvis.tools.clock import get_datetime
 from jarvis.v2.browser.policy import MAX_URL as BROWSER_URL_LIMIT
 
-from . import group, pc, screen, vault
+from . import group, manager, pc, screen, vault, work_status
 from .approval_card import build_card, card_target, card_text
 from .approvals import digest
 from .chat import (
     BROWSER_ACTIONS, BROWSER_GATED, BROWSER_PAGE_TOOLS, CALENDAR_WRITES, CLEAN_RESULT_TOOLS, GATED_TOOLS,
-    GROUP_GATED, GROUP_READS, HANDOFF_TOOLS, PC_GATED, SCREEN_TOOLS, TOOL_NAMES, WORK_GATED, WORK_TOOLS,
-    available_tools, calendar_available,
+    GROUP_GATED, GROUP_READS, HANDOFF_TOOLS, MANAGER_TOOLS, MANAGER_WRITES, PC_GATED,
+    SCREEN_TOOLS, TOOL_NAMES, WORK_GATED, WORK_TOOLS, available_tools, calendar_available,
 )
 from .computer import ComputerError
 from .feed import Feed
@@ -88,6 +88,7 @@ _CHAT_PROMPT = (
     "owner asks for one. This chat can post to the owner's batch feed.\n\n"
     + config.V3_PC_PARAGRAPH + "\n\n" + config.V3_GROUP_PARAGRAPH + "\n\n" + config.V3_DELEGATE_PARAGRAPH
     + "\n\n" + config.V3_SCREEN_PARAGRAPH + "\n\n" + config.V3_MESSAGES_PARAGRAPH
+    + "\n\n" + config.V3_MANAGER_PARAGRAPH
 )
 _REGISTRATION = Lock()
 _POLICY_KINDS = {
@@ -573,7 +574,7 @@ def _work_tool(fn):
     def call(*args, **kwargs):
         try:
             return fn(*args, **kwargs)
-        except WorkError as exc:
+        except (WorkError, manager.ManagerError) as exc:
             return f"Error: {exc}"
         except Exception:
             return f"Error: {_TOOL_FAILED}"
@@ -600,6 +601,123 @@ def work_threads(project: Annotated[str, "Limit to this registered project."] = 
     ]
     return _reference("\n".join(card_text(row, limit=None) for row in rows) or "No coding threads.",
                       "the coding-thread ledger")
+
+
+def _initiative_threads():
+    return {thread.thread_id: thread for thread in _TURN.get().work.threads()}
+
+
+def _initiative_link(link, threads, *, detail=False):
+    thread = threads.get(link.thread_id)
+    status = work_status.category(thread.status, thread.waiting_on_owner) if thread is not None else "unknown"
+    text = f"{link.thread_id} ({link.role}, {status})"
+    if detail:
+        title = thread.title if thread is not None else "Title unavailable"
+        text = f"{text} {title} (linked at {link.linked_at})"
+    return text
+
+
+@_work_tool
+def initiatives(include_closed: Annotated[bool, "Include done and dropped initiatives."] = False) -> str:
+    """List the initiative board with open question counts and current thread categories."""
+    rows = manager.default_board().list(include_closed=include_closed)
+    threads = _initiative_threads() if any(row.threads for row in rows) else {}
+    lines = []
+    for row in rows:
+        links = ", ".join(_initiative_link(link, threads) for link in row.threads) or "none"
+        line = (f"{row.id} | {row.title} | {row.project} | {row.state} | "
+                f"{len(row.open_questions)} open questions | Threads: {links}")
+        lines.append(" ".join(card_text(line, limit=None).splitlines()))
+    return _reference("\n".join(lines) or "No initiatives.", "the initiative board")
+
+
+@_work_tool
+def initiative_show(initiative_id: Annotated[str, "Initiative id."]) -> str:
+    """Read an initiative, its request, notes, questions, answers and linked threads."""
+    row = manager.default_board().get(initiative_id)
+    threads = _initiative_threads() if row.threads else {}
+    lines = [
+        f"{row.id} | {row.title}", f"Project: {row.project}", f"State: {row.state}",
+        f"Created at: {row.created_at}", f"Updated at: {row.updated_at}",
+        f"Request: {row.request}", f"Document: {row.doc or 'none'}",
+        "Threads:" if row.threads else "Threads: none",
+    ]
+    lines.extend(_initiative_link(link, threads, detail=True) for link in row.threads)
+    lines.append("Questions:" if row.questions else "Questions: none")
+    for question in row.questions:
+        source = f", thread {question.thread_id}" if question.thread_id is not None else ""
+        lines.append(f"{question.id} (asked at {question.asked_at}{source}): {question.text}")
+        lines.append("Open" if question.reply is None else
+                     f"Answer (at {question.answered_at}): {question.reply}")
+    lines.append("Notes:" if row.notes else "Notes: none")
+    lines.extend(f"{note.at}: {note.text}" for note in row.notes)
+    return _reference("\n".join(card_text(line, limit=None) for line in lines), "the initiative board")
+
+
+@_work_tool
+def initiative_start(
+    title: Annotated[str, "Short initiative title."],
+    project: Annotated[str, "Registered coding project name."],
+    request: Annotated[str, "The owner's original request in his own words."],
+) -> str:
+    """Record a new initiative for work the owner requested."""
+    project = manager._text(project, "Project")
+    if not any(p.name == project for p in _TURN.get().work.projects()):
+        raise manager.ManagerError("Unknown work project.")
+    row = manager.default_board().create(title, project, request)
+    return f"Started initiative {row.id}."
+
+
+def _known_initiative_thread(thread_id):
+    thread_id = manager._text(thread_id, "Thread id")
+    if thread_id not in _initiative_threads():
+        raise manager.ManagerError("Unknown work thread.")
+    return thread_id
+
+
+@_work_tool
+def initiative_update(
+    initiative_id: Annotated[str, "Initiative id."],
+    state: Annotated[str, "scoping, building, review, waiting, done or dropped."] = "",
+    doc: Annotated[str, "Scope document path or PR reference."] = "",
+    note: Annotated[str, "Note to append."] = "",
+    thread_id: Annotated[str, "Coding thread id to link. Requires a role."] = "",
+    role: Annotated[str, "scope, build, review or fix. Requires a thread id."] = "",
+) -> str:
+    """Update an initiative or link a coding thread. Empty fields leave existing data intact."""
+    if bool(thread_id) != bool(role):
+        raise manager.ManagerError("Supply both a thread id and a role.")
+    board = manager.default_board()
+    if state or doc or note or thread_id:
+        thread_link = (_known_initiative_thread(thread_id), role) if thread_id else None
+        row = board._update(initiative_id, state=state or None, doc=doc or None,
+                            note=note or None, thread_link=thread_link)
+        return f"Updated initiative {row.id}."
+    row = board.get(initiative_id)
+    return f"No changes supplied for initiative {row.id}."
+
+
+@_work_tool
+def initiative_ask(
+    initiative_id: Annotated[str, "Initiative id."],
+    question: Annotated[str, "Open question for the owner."],
+    thread_id: Annotated[str, "Optional source coding thread id."] = "",
+) -> str:
+    """Record an open question on an initiative."""
+    thread = _known_initiative_thread(thread_id) if thread_id else None
+    saved = manager.default_board().ask(initiative_id, question, thread)
+    return f"Recorded question {saved.id}."
+
+
+@_work_tool
+def initiative_answer(
+    initiative_id: Annotated[str, "Initiative id."],
+    question_id: Annotated[str, "Question id within the initiative."],
+    answer: Annotated[str, "The owner's answer."],
+) -> str:
+    """Record the owner's answer to an open question."""
+    saved = manager.default_board().record_answer(initiative_id, question_id, answer)
+    return f"Answered question {saved.id}."
 
 
 def _recent_messages(work, now):
@@ -1336,6 +1454,9 @@ _WRAPPERS = {fn.__name__: fn for fn in (
     calendar_list, calendar_free, brief_post,
 )}
 _WORK_WRAPPERS = {fn.__name__: fn for fn in (work_projects, work_threads, work_show, message_list, message_read)}
+_MANAGER_WRAPPERS = {fn.__name__: fn for fn in (
+    initiatives, initiative_show, initiative_start, initiative_update, initiative_ask, initiative_answer,
+)}
 _GROUP_READ_WRAPPERS = {"group_read": group_read}
 _SCREEN_WRAPPERS = {fn.__name__: fn for fn in (
     screen_look, screen_click, screen_scroll, screen_type, screen_key, screen_windows, screen_front,
@@ -1348,18 +1469,20 @@ _GATED_WRAPPERS = {fn.__name__: fn for fn in (
 
 
 def _validate_toolset():
-    reads = V3_TOOLS | WORK_TOOLS | GROUP_READS
+    ungated = V3_TOOLS | WORK_TOOLS | GROUP_READS | MANAGER_TOOLS
     if (V3_TOOLS != _WRAPPERS.keys() | {"get_datetime"}
             or WORK_TOOLS != _WORK_WRAPPERS.keys() or WORK_TOOLS & V3_TOOLS
-            or GROUP_READS != _GROUP_READ_WRAPPERS.keys() or GROUP_READS & (V3_TOOLS | WORK_TOOLS) or any(
-        name.startswith(FORBIDDEN_PREFIXES) for name in reads | (_ALL_GATED - BROWSER_GATED)
+            or GROUP_READS != _GROUP_READ_WRAPPERS.keys() or GROUP_READS & (V3_TOOLS | WORK_TOOLS)
+            or MANAGER_TOOLS != _MANAGER_WRAPPERS.keys()
+            or MANAGER_TOOLS & (V3_TOOLS | WORK_TOOLS | GROUP_READS | tools.PARALLEL_SAFE) or any(
+        name.startswith(FORBIDDEN_PREFIXES) for name in ungated | (_ALL_GATED - BROWSER_GATED)
     )):
-        raise RuntimeError("The v3 chat toolset differs from its read and post tools.")
+        raise RuntimeError("The v3 chat ungated toolset is invalid.")
     if (_ALL_GATED != _GATED_WRAPPERS.keys() or _ALL_GATED != _POLICY_KINDS.keys()
-            or GATED_TOOLS & WORK_GATED or _ALL_GATED & (reads | tools.PARALLEL_SAFE)):
+            or GATED_TOOLS & WORK_GATED or _ALL_GATED & (ungated | tools.PARALLEL_SAFE)):
         raise RuntimeError("The v3 chat gated toolset is invalid.")
     if (SCREEN_TOOLS != _SCREEN_WRAPPERS.keys() or SCREEN_TOOLS != _SCREEN_SUMMARIES.keys()
-            or SCREEN_TOOLS & (reads | _ALL_GATED | tools.PARALLEL_SAFE)):
+            or SCREEN_TOOLS & (ungated | _ALL_GATED | tools.PARALLEL_SAFE)):
         raise RuntimeError("The v3 voice screen toolset is invalid.")
     clock_tool = tools.REGISTRY.get("get_datetime")
     if clock_tool is None or clock_tool.dangerous or clock_tool.func is not get_datetime:
@@ -1372,7 +1495,7 @@ _validate_toolset()
 def register_tools(*, include_gated=True):
     with _REGISTRATION:
         _validate_toolset()
-        wrappers = _WRAPPERS | _WORK_WRAPPERS | _SCREEN_WRAPPERS | _GROUP_READ_WRAPPERS
+        wrappers = _WRAPPERS | _WORK_WRAPPERS | _SCREEN_WRAPPERS | _GROUP_READ_WRAPPERS | _MANAGER_WRAPPERS
         if include_gated:
             wrappers.update(_GATED_WRAPPERS)
         for name, fn in wrappers.items():
@@ -1463,6 +1586,8 @@ def chat_tool_end(name, detail, offered, turn, record_outside_text, emit, *, sho
     summary = detail[:SUMMARY_CHARS] if ok else _TOOL_FAILED
     if ok and name in WORK_TOOLS:
         summary = "Read coding work information."
+    if ok and name in MANAGER_TOOLS - MANAGER_WRITES:
+        summary = "Read the initiative board."
     if ok and name in BROWSER_PAGE_TOOLS:
         summary = "Browser call completed."
     if offered and name in SCREEN_TOOLS:
@@ -1472,7 +1597,7 @@ def chat_tool_end(name, detail, offered, turn, record_outside_text, emit, *, sho
     refused = not offered or detail.startswith(("Refused", "The user declined"))
     emit("tool_end", name=shown_name, ok=ok, summary=summary,
          outcome="ok" if ok else "refused" if refused else "failed",
-         changes_state=(name in _ALL_GATED and name != "browser_read") or name == "brief_post"
+         changes_state=(name in _ALL_GATED and name != "browser_read") or name in MANAGER_WRITES | {"brief_post"}
          or (offered and name in _SCREEN_ACTIONS))
     if turn.auto_action is not None and turn.auto_action["tool"] == name:
         if ok:
@@ -1616,7 +1741,7 @@ def run_turn(session_id, path, meta, *, text, owner_inputs, data_dir, feed_root,
     session = _TurnSession(sessions.Session(session_id, path, meta), clock)
     names = available_tools(V3_TOOLS, gated=approvals is not None, work=work,
                             browser_desk=browser_desk, group_desk=group_desk, phone=phone_input())
-    known = V3_TOOLS | WORK_TOOLS | GROUP_READS
+    known = V3_TOOLS | WORK_TOOLS | GROUP_READS | MANAGER_TOOLS
     if approvals is not None:
         known |= _ALL_GATED
     real_transport = completion is None
