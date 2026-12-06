@@ -654,7 +654,7 @@ class VoiceBrainCheck(unittest.TestCase):
         self.answer(fresh, "deny")
         self.events.wait("reply", turn=turn)
 
-    def test_every_gated_tool_uses_the_tainted_level_or_the_calendar_exemption(self):
+    def test_every_gated_tool_uses_the_expected_level_after_outside_text_with_auto_off(self):
         class DelegatingWork(Work):
             def plan_delegate(self, task, project=None):
                 return dict(project=project, named=True, title=task, task=task, path="/example/fixture")
@@ -687,7 +687,13 @@ class VoiceBrainCheck(unittest.TestCase):
             for count, expected in enumerate(gated, 1):
                 self.events.wait("approval_pending", count=count, turn=turn)
                 card, = self.brain.pending_approvals(turn)
-                level, why = ("L0", "auto-off") if expected == "calendar_create" else ("L2", "hard:tainted")
+                # Owner decision 2026-12-06 (D1): coding thread tools stay at L1 after outside text.
+                level, why = {
+                    "calendar_create": ("L0", "auto-off"),
+                    "work_start": ("L1", "auto-off"),
+                    "work_send": ("L1", "auto-off"),
+                    "delegate": ("L1", "auto-off"),
+                }.get(expected, ("L2", "hard:tainted"))
                 self.assertEqual((card["tool"], card["level"], card["why"]), (expected, level, why))
                 self.answer(card, "deny")
             self.events.wait("reply", turn=turn)

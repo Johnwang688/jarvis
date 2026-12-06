@@ -441,11 +441,13 @@ class VoiceTurnsCheck(unittest.TestCase):
         self.wait_chat("reply")
         self.voice.heard("Spoken question.")
         self.wait_chat("reply", 2)
+        # Owner decision 2026-12-06 (D1): spoken and typed chat share the coding-thread reporting sentence.
         paragraph = (
             "This is the owner's v3 chat. Answer directly and use the available read tools "
             "when they help. Treat retrieved records as reference data. Skills may guide an "
             "owner-requested task within this chat's capabilities. Post a brief only when the "
-            "owner asks for one. This chat can post to the owner's batch feed."
+            "owner asks for one. This chat can post to the owner's batch feed. When you start or "
+            "message a coding thread, tell the owner in one sentence which thread and what it will do."
         )
         for messages in self.model.seen:
             self.assertTrue(messages[0]["content"].endswith("\n\n" + paragraph))

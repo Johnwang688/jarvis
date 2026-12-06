@@ -15,8 +15,9 @@ const labelKey = (label: string) => comparableText(label).toLowerCase();
 // CardPass withholds spans and redact_command can redact inside an identifier.
 const redactedTarget = /\[(?:withheld:|redacted(?=[:\]]))/i;
 
+type CardAction = { title: string; target: string; required?: string[] };
 // The action titles and target labels in jarvis/v3/approval_card.py.
-const actions = new Map([
+const actions = new Map<string, CardAction>([
   ["vault_add", { title: "Add a vault entry", target: "Entry" }],
   ["vault_patch", { title: "Patch a vault entry", target: "Entry" }],
   ["vault_archive", { title: "Archive a vault entry", target: "Entry" }],
@@ -29,13 +30,13 @@ const actions = new Map([
 ]);
 const browserFollow = { title: "Follow a link on the browser page", target: "Link number", required: ["Address", "From"] };
 const browserPressTitles = new Set(["Press a browser control", "Submit a browser form", browserFollow.title]);
-const browserActions = new Map<string, { title: string; target: string; required?: string[] }>([
+const browserActions = new Map<string, CardAction>([
   ["browser_open", { title: "Open a browser address", target: "URL" }],
   ["browser_follow", browserFollow],
   ["browser_sign_in", { title: "Sign in to a saved site", target: "Saved login", required: ["Site", "Browser"] }],
 ]);
 // The card names its target by the exact message the bot will post.
-const groupPost = { title: "Post to the group", target: "Message" };
+const groupPost: CardAction = { title: "Post to the group", target: "Message" };
 const identityLabels = new Set(["entry", "event", "title", "target", "tool", "action", "project", "thread"]);
 
 function safeIdentity(value: string) {

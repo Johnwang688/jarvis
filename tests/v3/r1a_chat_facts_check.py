@@ -18,8 +18,9 @@ CASES = (
     ("calendar_create", CREATE, "calendar.block", "L0", "default:calendar.block"),
     ("calendar_update", {"event_id": "e1", "title": "Updated"}, "calendar.event_change", "L1",
      "owner-request:calendar.event_change"),
-    ("work_start", START, "thread.start", "L1", "owner-request:thread.start"),
-    ("work_send", SEND, "thread.send", "L1", "owner-request:thread.send"),
+    # Owner decision 2026-12-06 (D1): thread verdicts use the default reason.
+    ("work_start", START, "thread.start", "L1", "default:thread.start"),
+    ("work_send", SEND, "thread.send", "L1", "default:thread.send"),
     ("vault_archive", {"name": "favourite-tea"}, "vault.archive", "L2", "default:vault.archive"),
     ("calendar_delete", {"event_id": "e1"}, "calendar.event_delete", "L2", "default:calendar.event_delete"),
 )
@@ -52,7 +53,9 @@ class ChatFacts(Base):
                     self.model.steps.extend((reply(calls=calls), reply("Done.")))
                     svc.send("Try the fixture action.")
                     item = self.next_card()
-                    expected = (("L2", "hard:tainted") if tainted and kind != "calendar.block"
+                    # Owner decision 2026-12-06 (D1): outside text leaves thread cards at L1 with auto off.
+                    raised_by_taint = tainted and kind not in {"calendar.block", "thread.start", "thread.send"}
+                    expected = (("L2", "hard:tainted") if raised_by_taint
                                 else (level, "auto-off" if level < "L2" else why))
                     try:
                         snap = svc.snapshot()
@@ -76,7 +79,7 @@ class ChatFacts(Base):
                     self.assertEqual(self.states(item["id"]), ["pending", "denied"])
                     rows = [json.loads(line) for line in self.log.read_text().splitlines()]
                     logged = (("L2", "hard:tainted" if kind == "vault.update" else f"default:{kind}")
-                              if tainted and kind != "calendar.block" else (level, why))
+                              if raised_by_taint else (level, why))
                     self.assertEqual([(row["level"], row["why"]) for row in rows if row["id"] == item["id"]],
                                      [logged, logged])
 

@@ -205,9 +205,12 @@ class PCCheck(Base):
         main = baseline_policy(self)
         new_kinds = {case[2] for case in CASES}
         # The group channel acceptance suite compares its own policy delta.
-        excluded = new_kinds | BT3_KINDS | BT4_KINDS | {"group.post"}
+        # Owner decision 2026-12-06 (D1): the two thread kinds have their own grid.
+        thread_kinds = {"thread.start", "thread.send"}
+        excluded = new_kinds | BT3_KINDS | BT4_KINDS | {"group.post"} | thread_kinds
         self.assertEqual(policy.DEFAULTS.keys() - excluded, main.DEFAULTS.keys() - excluded)
-        self.assertEqual(policy.OWNER_REQUEST, main.OWNER_REQUEST)
+        self.assertEqual(policy.OWNER_REQUEST, {kind: level for kind, level in main.OWNER_REQUEST.items()
+                                                if kind not in thread_kinds})
         kinds = (main.DEFAULTS.keys() | main.OTHER_PEOPLE | {"garden.water", "share.doc"}) - excluded
         baseline = main.Policy(self.policy_file)
         current = policy.Policy(self.policy_file)

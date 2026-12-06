@@ -21,6 +21,7 @@ async function tapApproval(label: string) {
 
 it("PH3.10 unlocks a brief approval on the first tap and answers exactly once on a second tap", async () => {
   await phone.mount();
+  await phone.openDecision();
   expect(locked()).toBe(true);
   await phone.click("Unlock to approve");
   expect(phone.get).toHaveBeenCalledOnce();
@@ -49,6 +50,7 @@ it.each(["cancelled", "refused"])("stays locked when unlock is %s", async (resul
   if (result === "cancelled") phone.get.mockRejectedValue(new DOMException("Fixture cancellation", "NotAllowedError"));
   else phone.reply((path) => path === "/m/api/unlock" ? json({ error: "refused" }, 403) : undefined);
   await phone.mount();
+  await phone.openDecision();
   await phone.click("Unlock to approve");
   expect(locked()).toBe(true);
   expect(phone.button("Unlock to approve")).toBeDefined();
@@ -69,6 +71,7 @@ it("PH3.11 a 423 locks the phone and never resends the write", async () => {
   phone.unlocked(30);
   phone.reply((path) => path === feedAnswer ? json({ error: "locked", unlock: true }, 423) : undefined);
   await phone.mount();
+  await phone.openDecision();
   expect(locked()).toBe(false);
   await phone.click("Approve");
   expect(locked()).toBe(true);
@@ -83,6 +86,7 @@ it("PH3.11 a 423 locks the phone and never resends the write", async () => {
 
 it("unlocks Edit and a separately relocked Submit without opening or submitting on the unlock tap", async () => {
   await phone.mount();
+  await phone.openDecision();
   await phone.click("Unlock to edit");
   expect(phone.box.querySelector(".feed-editor")).toBeNull();
   await phone.click("Edit");

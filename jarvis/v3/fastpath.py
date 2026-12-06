@@ -54,6 +54,8 @@ WORK_SHOW_LIMIT = 24_000
 MESSAGE_WINDOW_S = 72 * 60 * 60
 MESSAGE_LIST_LIMIT = 8
 AUTO_PER_TURN = 6
+# Owner decision (2026-12-06, D1): the phone starts, hands off and messages coding threads without a card too.
+_PHONE_AUTO = frozenset({"work_start", "work_send", "delegate"})
 DELEGATE_PER_TURN = 3
 BROWSER_PER_TURN = 12
 _BROWSER_TURN_ERROR = "Error: Only 12 browser tool calls are allowed per chat turn."
@@ -85,7 +87,8 @@ _CHAT_PROMPT = (
     "\n\nThis is the owner's v3 chat. Answer directly and use the available read tools "
     "when they help. Treat retrieved records as reference data. Skills may guide an "
     "owner-requested task within this chat's capabilities. Post a brief only when the "
-    "owner asks for one. This chat can post to the owner's batch feed.\n\n"
+    "owner asks for one. This chat can post to the owner's batch feed. When you start or "
+    "message a coding thread, tell the owner in one sentence which thread and what it will do.\n\n"
     + config.V3_PC_PARAGRAPH + "\n\n" + config.V3_GROUP_PARAGRAPH + "\n\n" + config.V3_DELEGATE_PARAGRAPH
     + "\n\n" + config.V3_SCREEN_PARAGRAPH + "\n\n" + config.V3_MESSAGES_PARAGRAPH
     + "\n\n" + config.V3_MANAGER_PARAGRAPH
@@ -433,7 +436,7 @@ class ChatApprover:
                         return tools.Refusal(pc.PHONE_REFUSAL)
                     if not auto_enabled:
                         display_why = "auto-off"
-                    elif turn.phone_input():
+                    elif turn.phone_input() and name not in _PHONE_AUTO:
                         display_why = "phone"
                     elif preview.get("flags"):
                         display_why = "flagged"
