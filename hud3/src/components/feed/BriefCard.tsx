@@ -1,10 +1,12 @@
-import { useId, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
+import { useId, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { surface } from "../../api";
 import { useUnlock } from "../UnlockContext";
 import { proposalConflict, readProposal, type Brief, type FeedWrite, type ProposalDetails } from "./feedApi";
 import "./proposal.css";
 
 const kindLabels = { decision: "Decision", news: "News", digest: "Digest" };
+// The phone's Feed calls news briefs notices.
+const phoneKindLabels = { ...kindLabels, news: "Notice" };
 const resolutionLabels = {
   approved: "Approved", edited: "Edited", other: "Answered",
   dismissed: "Acknowledged", expired: "Expired", done: "Done",
@@ -111,7 +113,7 @@ function DefaultOutcome({ fallback, kind }: { fallback: NonNullable<Brief["defau
 
 export type BriefDraft = { action: "edit" | "other"; text: string; brief: Brief };
 
-export function BriefCard({ brief, busy, error, write, draft, setDraft, missing }: {
+export function BriefCard({ brief, busy, error, write, draft, setDraft, missing, compact = false, heading }: {
   brief: Brief;
   busy: boolean;
   error?: string;
@@ -119,11 +121,16 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing 
   draft?: BriefDraft;
   setDraft: (id: string, draft: BriefDraft | null) => void;
   missing: boolean;
+  /** A one-line row that opens only when the owner taps it, even when urgent. */
+  compact?: boolean;
+  /** The heading level, when the surrounding page needs another one. */
+  heading?: "h3" | "h4";
 }) {
   const { locked, busy: unlocking, unlock } = useUnlock();
   const editor = draft?.action;
   const text = draft?.text ?? "";
   const headingId = useId();
+  const toggle = useRef<HTMLButtonElement>(null);
   const moreId = useId();
   const answersId = useId();
   const open = !missing && brief.state === "open";
@@ -132,8 +139,8 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing 
   // A brief is a two-line row until the owner opens it. An urgent decision
   // starts open, and a brief with an answer being written stays open.
   const [chosen, setChosen] = useState<boolean | null>(null);
-  const expanded = !!draft || (chosen ?? (urgent && decision));
-  const Heading = open ? "h3" : "h4";
+  const expanded = !!draft || (chosen ?? (urgent && decision && !compact));
+  const Heading = heading ?? (open ? "h3" : "h4");
   const { id, proposal_id: proposalId } = brief;
   const [openProposal, setOpenProposal] = useState<string>();
   const [proposalLoad, setProposalLoad] = useState<ProposalLoad>();
@@ -223,24 +230,31 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing 
   }
 
   return (
-    <article className={`feed-card${urgent ? " feed-priority" : ""}`} tabIndex={open && decision ? 0 : undefined}
+    <article className={`feed-card${urgent ? " feed-priority" : ""}${compact ? " feed-compact" : ""}`} tabIndex={open && decision ? 0 : undefined}
       aria-labelledby={headingId} data-collapsed={!expanded || undefined} onKeyDown={onKeyDown} onClick={onRowClick}>
       <header className="feed-ask">
         <Heading id={headingId}>
-          <button type="button" className="feed-toggle" aria-expanded={expanded} aria-controls={open && decision ? `${answersId} ${moreId}` : moreId}
+          <button type="button" className="feed-toggle" ref={toggle} aria-expanded={expanded} aria-controls={open && decision ? `${answersId} ${moreId}` : moreId}
             onClick={() => {
               setChosen(!expanded);
               if (expanded && !draft) setOpenProposal(undefined);
             }}><bdi>{display(brief.ask)}</bdi></button>
         </Heading>
         <div className="feed-chips">
-          <span>{kindLabels[brief.kind]}</span>
-          {brief.due !== null && <span>Due <bdi>{timeLabel(brief.due, expanded ? dateFormat : dayFormat)}</bdi></span>}
+          <span>{(surface() === "phone" ? phoneKindLabels : kindLabels)[brief.kind]}</span>
+          {brief.due !== null && <span className="feed-due">Due <bdi>{timeLabel(brief.due, expanded ? dateFormat : dayFormat)}</bdi></span>}
           <span className={urgent && decision ? "feed-rank feed-waiting" : "feed-rank"}>Rank {brief.rank}</span>
           {brief.state !== "open" && (
             <span>{brief.state === "dismissed" && decision ? "Not now" : resolutionLabels[brief.state]}</span>
           )}
         </div>
+        {compact && expanded && !draft && (
+          <button type="button" className="feed-close" onClick={() => {
+            setChosen(false);
+            setOpenProposal(undefined);
+            toggle.current?.focus();
+          }}>Close</button>
+        )}
       </header>
       {open && (
         <div className="feed-actions" id={answersId} hidden={decision && !expanded}>
@@ -248,7 +262,7 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing 
             <>
               <button type="button" className="feed-primary" aria-keyshortcuts="A" disabled={busy || unlocking || needsDetails}
                 onClick={(event) => pressed(event, { id, action: "approve" })}>
-                {locked ? "Unlock to approve" : needsDetails ? "Read the details first" : "Approve"}
+                {needsDetails ? "Read the details first" : locked ? "Unlock to approve" : "Approve"}
               </button>
               <button type="button" aria-keyshortcuts="E" aria-expanded={editor === "edit"} disabled={busy || unlocking || needsDetails}
                 onClick={(event) => { if (surface() === "window" || event.detail <= 1) startEditor("edit"); }}>

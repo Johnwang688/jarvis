@@ -113,6 +113,11 @@ export function phoneFixture() {
     },
     click: (label: string, within?: HTMLDivElement) => act(async () => button(label, within).click()),
     selectTab: (name: string) => act(async () => box.querySelector<HTMLButtonElement>(`#tab-${name.toLowerCase()}`)!.click()),
+    // Decisions are compact rows in the Chat tab; this opens the first one.
+    openDecision: async () => {
+      await act(async () => box.querySelector<HTMLButtonElement>("#tab-chat")!.click());
+      await act(async () => box.querySelector<HTMLButtonElement>(".phone-decisions .feed-toggle")!.click());
+    },
     advance: (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); }),
   };
 }

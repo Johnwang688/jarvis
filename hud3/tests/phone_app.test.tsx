@@ -62,6 +62,7 @@ it("PH3.12 shows the pending approvals count with Chat hidden and updates it fro
   phone.reply((path) => {
     if (path === "/m/api/chat") return json({ ...chat, approvals: count });
     if (path === "/m/api/chat/events") return json({ ...chat, approvals: count, gap: false, events: [] });
+    if (path === "/m/api/feed") return json({ briefs: [], recent: [] });
   });
   await phone.mount();
   const tab = phone.box.querySelector<HTMLButtonElement>("#tab-chat")!;
