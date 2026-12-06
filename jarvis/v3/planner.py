@@ -785,11 +785,21 @@ def _send_proposal(store, messages, proposal, copied, inputs, budget, run_job, c
     return True
 
 
-def _send_started(messages, proposal, thread_id, copied, inputs, budget, run_job, clock):
-    """Tell the owner once what the planner started or sent under D1."""
+def _send_started(messages, proposal, thread_id, copied, inputs, budget, run_job, clock, *, retry=False):
+    """Tell the owner once what the planner started or sent under D1.
+
+    A `retry` (a notice an earlier run failed to deliver) always sends the
+    plain fallback. The copy check needs the outside text that run read, which
+    a later run no longer has; checking against this run's text could pass
+    words the first attempt withheld.
+    """
     from .messages import started_fallback, started_message
 
     kind, action, fields = proposal["kind"], proposal["action"], proposal["brief"]
+    notice_key = _started_key(proposal["id"])
+    if retry:
+        message = started_fallback(kind=kind, project=proposal["project"], thread_id=thread_id)
+        return messages.send(message, notice_key=notice_key, uncapped=True).outcome == "sent"
     preview = action["preview"]
     common = dict(kind=kind, project=proposal["project"], title=preview["title"],
                   why_now=fields["why_now"], because=fields["recommend"]["because"],
@@ -797,7 +807,6 @@ def _send_started(messages, proposal, thread_id, copied, inputs, budget, run_job
                   text=preview["brief"] if kind == "thread.start" else action["args"]["message"])
     sources = [source.notice for ref in proposal["basis"]
                if (source := inputs.sources.get((ref["type"], ref["id"]))) is not None and source.notice]
-    notice_key = _started_key(proposal["id"])
 
     def summarize(source):
         try:
@@ -841,7 +850,7 @@ def _post_auto(store, feed, drafts, inputs, messages, budget, run_job, clock, co
         if (auto_claimed(row) and type(row["result"]) is str
                 and now - _parse_time(row["created"]) < timedelta(hours=72)
                 and messages.find(_started_key(row["id"])) is None):
-            _send_started(messages, row, row["result"], copied, inputs, budget, run_job, clock)
+            _send_started(messages, row, row["result"], copied, inputs, budget, run_job, clock, retry=True)
     if not drafts:
         return posted
     executor = Executor(store, feed, work, Policy())

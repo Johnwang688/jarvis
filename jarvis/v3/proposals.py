@@ -141,6 +141,16 @@ def auto_claimed(proposal) -> bool:
     return proposal["brief_id"] is None and proposal["state"] in ("running", "done", "failed", "unknown")
 
 
+def _action_identity(kind, action) -> str:
+    """The exact action, without the proposal's own id (unlike action_sha256)."""
+    try:
+        canonical = json.dumps({"kind": kind, "tool": action["tool"], "args": action["args"]},
+                               sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+        return hashlib.sha256(canonical.encode("ascii")).hexdigest()
+    except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
+        raise ProposalError("The proposal action cannot be hashed.") from None
+
+
 def _valid_id(value):
     return type(value) is str and _ID.fullmatch(value) is not None
 
@@ -237,6 +247,10 @@ class _Snapshot:
     messaged_at: dict[str, datetime] = field(default_factory=dict)
     approved_at: dict[str, datetime] = field(default_factory=dict)
     held_at: dict[str, datetime] = field(default_factory=dict)
+    # Dedupe keys and exact actions of D1 automatic runs. These are held for
+    # good, not for _DISMISSED_HOLD: see `held` and `ran_automatically`.
+    auto_keys: set[str] = field(default_factory=set)
+    auto_actions: set[str] = field(default_factory=set)
 
     def row(self, pid):
         if not _valid_id(pid) or pid not in self.rows:
@@ -285,6 +299,8 @@ class _Snapshot:
                     or row["kind"] not in AUTO_KINDS
                     or row["action"] is None or row["revision_of"] is not None):
                 raise ProposalError("Invalid automatic proposal claim.")
+            self.auto_keys.add(row["dedupe_key"])
+            self.auto_actions.add(_action_identity(row["kind"], row["action"]))
         if state in ("dismissed", "messaged") or (state == "running" and row["state"] == "new"):
             # An automatic start holds its dedupe key like a delivered proposal.
             key = row["dedupe_key"]
@@ -310,10 +326,26 @@ class _Snapshot:
         return self._posted_today(self.messaged_at, now, include_revisions=True)
 
     def held(self, key, now):
+        # Dedupe rule for D1 automatic runs: a thread.start or thread.send the
+        # planner ran on its own holds its dedupe key permanently. A start's key
+        # already hashes its basis, so the same work can start again only from
+        # a changed basis (a new key), never because a hold timed out.
+        if key in self.auto_keys:
+            return True
         at = self.held_at.get(key)
         return ((at is not None and now - at < _DISMISSED_HOLD)
                 or any(row["dedupe_key"] == key and row["state"] in _HELD
                        for row in self.rows.values()))
+
+    def ran_automatically(self, kind, action) -> bool:
+        """Whether this exact action already ran on the D1 decision.
+
+        A send's dedupe key names the thread's last update, and the send
+        itself updates the thread, so the key alone cannot stop the same
+        message going out again. The exact action (kind, tool and arguments)
+        is held permanently too.
+        """
+        return action is not None and _action_identity(kind, action) in self.auto_actions
 
     def full(self, project, now):
         if self.briefs_today(now) + self._posted_today(self.messaged_at, now) >= CAPS["day"]:
@@ -416,7 +448,8 @@ class ProposalStore:
             with self._locked(write=True, create=True) as (directory, fd, snapshot):
                 now = self._now()
                 if draft.revision_of is None:
-                    if snapshot.held(draft.dedupe_key, now):
+                    if (snapshot.held(draft.dedupe_key, now)
+                            or snapshot.ran_automatically(draft.kind, draft.action)):
                         return None
                     if not auto and snapshot.full(draft.project, now):
                         return None
