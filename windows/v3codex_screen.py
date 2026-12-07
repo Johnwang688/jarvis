@@ -17,10 +17,12 @@ APP_ID = r"shell:AppsFolder\OpenAI.Codex_2p2nqsd0c76g0!App"
 TASK_TIMEOUT_S = 15 * 60
 MAX_PROMPT_FRAME = 64 * 1024
 CODEX_COMMAND = "codex exec --skip-git-repo-check --json -c features.multi_agent=false -"
+APP_PATH_PATTERN = r"\\WindowsApps\\OpenAI\.Codex_[^\\]+\\(?:[^\\]+\\)*ChatGPT\.exe$"
 _CHECK_APP = (
     "$ErrorActionPreference = 'Stop'; "
     "$apps = Get-CimInstance Win32_Process -Filter \"Name='ChatGPT.exe'\"; "
-    "if ($apps.ExecutablePath -match '\\\\WindowsApps\\\\OpenAI\\.Codex_[^\\\\]+\\\\ChatGPT\\.exe$') "
+    # The executable sits in a subfolder of the package (app, today).
+    f"if ($apps.ExecutablePath -match '{APP_PATH_PATTERN}') "
     "{ exit 0 }; exit 3"
 )
 
