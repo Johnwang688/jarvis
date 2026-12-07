@@ -30,12 +30,17 @@ _MAX_ANCHOR_DISTANCE = 32768
 _HOOK_STOPPED = "Talk key stopped after a hook error."
 _DEVICE_CHANGED = "Audio device changed."
 # Windows can switch the default device several times while a Bluetooth device
-# connects, and a new endpoint may refuse to open for a moment. Reopen after a
-# pause, retry device errors shortly after a change, and give up after a burst.
+# connects, and a new endpoint may refuse to open for a moment. Unplugging a USB
+# microphone usually fails its stream with a plain error before any default change
+# is seen. Reopen after a pause on any device error, up to a burst; after that,
+# keep trying the current default devices every few seconds until one opens, so
+# replugging (or Windows picking another microphone) recovers without a restart.
 _DEVICE_SETTLE_S = 1.0
-_DEVICE_GRACE_S = 10.0
 _DEVICE_REOPENS = 5
 _DEVICE_REOPEN_WINDOW_S = 60.0
+_DEVICE_WATCH_S = 3.0
+# A retried stream counts as recovered once it has stayed open this long.
+_DEVICE_RECOVERED_S = 0.5
 
 
 @contextmanager
@@ -131,7 +136,7 @@ class Helper:
         self._target = None
         self._sentences = {}
         self._interrupted = set()
-        self._connected = self._key_down = False
+        self._connected = self._key_down = self._playback_down = False
         self._mic_muted = self._speaker_muted = False
         # Speech indices increase for the life of one link. Drop late tails after unmuting.
         self._latest_sentence = self._skip_audio_through = -1
@@ -196,6 +201,7 @@ class Helper:
             self._notices = SimpleQueue()
             self._mute_clicks = SimpleQueue()
             self._connected = True
+            self._playback_down = False
         self._logger.info("Voice link connected.")
         self._playback.start()
         self._capture.start()
@@ -223,6 +229,10 @@ class Helper:
     def _capture_loop(self, stop):
         capture_active = True
         reopens = deque()
+        # While a device problem shows, the helper retries quietly every few seconds
+        # and clears the problem once both capture streams stay open again.
+        watching = recovering = False
+        watch_at = recover_at = None
         while not stop.is_set():
             reasons = []
             while True:
@@ -234,22 +244,34 @@ class Helper:
             for reason in reasons:
                 if reason == _HOOK_STOPPED:
                     self._show_problem(reason)
-            # A device change also recovers capture that an earlier plain error stopped:
-            # unplugging a device can fail its stream before the change is seen.
-            if device and (capture_active or _DEVICE_CHANGED in device):
-                now = time.monotonic()
+            now = time.monotonic()
+            if device:
                 while reopens and now - reopens[0] > _DEVICE_REOPEN_WINDOW_S:
                     reopens.popleft()
-                retry = (_DEVICE_CHANGED in device
-                         or (reopens and now - reopens[-1] <= _DEVICE_GRACE_S))
-                if retry and len(reopens) < _DEVICE_REOPENS:
+                if not watching and len(reopens) < _DEVICE_REOPENS:
                     self._reopen_devices(stop)
                     reopens.append(time.monotonic())
                     capture_active = True
-                elif capture_active:
-                    self._show_problem(_DEVICE_CHANGED if _DEVICE_CHANGED in device else device[0])
+                else:
+                    if not watching:
+                        self._show_problem(_DEVICE_CHANGED if _DEVICE_CHANGED in device else device[0])
+                        self._logger.info("Voice audio will keep retrying the default devices.")
+                        watching = True
                     self._capture.stop()
-                    capture_active = False
+                    capture_active = recovering = False
+                    watch_at = time.monotonic() + _DEVICE_WATCH_S
+            elif watch_at is not None and now >= watch_at:
+                watch_at = None
+                if self._reopen_devices(stop, clear_problem=False):
+                    capture_active = recovering = True
+                    recover_at = time.monotonic() + _DEVICE_RECOVERED_S
+            if (recovering and time.monotonic() >= recover_at
+                    and all(self._capture.opened) and self._capture.reason is None):
+                recovering = watching = False
+                with self._lock:
+                    if self._connected and self._display.kind == "problem":
+                        self._publish(self._render.PopupState())
+                self._logger.info("Voice audio recovered on the current default devices.")
             self._send_clicks()
             while True:
                 try:
@@ -279,17 +301,25 @@ class Helper:
                 event = {"kind": "error", "reason": reason}
                 self._publish(self._render.state_from_event(self._display, event, device_error=True))
 
-    def _reopen_devices(self, stop):
-        """Close both streams and open them again on the current default devices."""
+    def _reopen_devices(self, stop, *, clear_problem=True):
+        """Open the streams again on the current default devices and report whether it started.
+
+        A first reopen closes both streams. A quiet retry while a problem shows
+        leaves working playback alone, so speech is not cut every few seconds
+        while only the microphone is missing.
+        """
         with self._lock:
-            # A receipt from a closing writer or a late tail cannot revive
-            # these sentences. The daemon handles their missing receipts.
-            self._interrupt_sentences()
+            playback = clear_problem or self._playback_down
+            if playback:
+                # A receipt from a closing writer or a late tail cannot revive
+                # these sentences. The daemon handles their missing receipts.
+                self._interrupt_sentences()
         # Closing joins the audio threads, whose callbacks take self._lock.
         self._capture.stop()
-        self._playback.close()
+        if playback:
+            self._playback.close()
         if stop.wait(_DEVICE_SETTLE_S):
-            return
+            return False
         # Notices from the closed streams describe the old devices.
         stale = []
         while True:
@@ -298,16 +328,25 @@ class Helper:
             except Empty:
                 break
         with self._lock:
+            # Playback may have failed during the pause.
+            late_playback = not playback and self._playback_down
+        if late_playback:
+            self._playback.close()
+        with self._lock:
             if not self._connected:
-                return
+                return False
             for reason in stale:
                 if reason == _HOOK_STOPPED:
                     self._notices.put(reason)
-            if self._display.kind == "problem":
+            if clear_problem and self._display.kind == "problem":
                 self._publish(self._render.PopupState())
-            self._playback.start()
+            if playback or late_playback:
+                self._playback_down = False
+                self._playback.start()
             self._capture.start()
-        self._logger.info("Voice audio reopened on the current default devices.")
+        if clear_problem:
+            self._logger.info("Voice audio reopened on the current default devices.")
+        return True
 
     def _interrupt_sentences(self):
         self._interrupted.update(self._sentences)
@@ -321,6 +360,7 @@ class Helper:
             if self._connected:
                 if playback:
                     self._interrupt_sentences()
+                    self._playback_down = True
                 self._notices.put(reason)
 
     def _state(self, state):

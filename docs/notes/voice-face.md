@@ -1,5 +1,24 @@
 # Voice Face — preserved notes
 
+## v3 helper keeps retrying a lost microphone (2026-12-06, 3.38.2)
+
+The owner reported that unplugging the external microphone stopped voice
+listening until the helper was restarted. The helper log showed device
+errors with no reopen after them. Unplugging fails the capture stream with a
+plain device error before the default-device check sees a change. The helper
+only retried a plain error within ten seconds of an earlier change, so it
+stopped capture. With capture stopped, nothing watched the devices, and
+plugging the microphone back in changed nothing.
+
+Any device error now reopens both streams after the one-second settle. After
+five reopens in a minute the helper shows the problem once. It then quietly
+retries the current default devices every three seconds, for as long as the
+link is up. A quiet retry restarts playback only if playback has failed too,
+so a missing microphone does not cut speech every few seconds. The problem
+clears once both capture streams have stayed open for half a second. The
+fake-device tests in `tests/v3/voice_device_follow_check.py` fail against the
+old loop. A real unplug and replug on the owner's machine has not been tried.
+
 ## v3 spoken reply pacing (2026-12-01)
 
 Fast synthesis could fill the helper's four-second playback queue and drop
