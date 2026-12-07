@@ -232,3 +232,25 @@ class WindowsHelperCheck(unittest.TestCase):
                     helper._logger.warning.assert_called_once_with("Could not check or start the Codex desktop app.")
                 else:
                     helper._logger.warning.assert_not_called()
+
+
+class AppPathPattern(unittest.TestCase):
+    """The check must match the packaged app's real layout (found live 2026-12-06)."""
+
+    def test_matches_the_packaged_app_in_its_app_subfolder(self):
+        import re
+        pattern = re.compile(windows.APP_PATH_PATTERN, re.IGNORECASE)
+        self.assertIn(windows.APP_PATH_PATTERN, windows._CHECK_APP)
+        for path in (
+            r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1120.6357.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe",
+            r"C:\Program Files\WindowsApps\OpenAI.Codex_1.0.0.0_x64__2p2nqsd0c76g0\ChatGPT.exe",
+        ):
+            with self.subTest(path=path):
+                self.assertIsNotNone(pattern.search(path))
+        for path in (
+            r"C:\Users\example\AppData\Local\ChatGPT\ChatGPT.exe",
+            r"C:\Program Files\WindowsApps\Other.App_1.0_x64__abc\app\ChatGPT.exe",
+            r"C:\Program Files\WindowsApps\OpenAI.Codex_1.0_x64__abc\app\NotChatGPT.exe.bak",
+        ):
+            with self.subTest(path=path):
+                self.assertIsNone(pattern.search(path))
