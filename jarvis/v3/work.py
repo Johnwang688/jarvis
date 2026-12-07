@@ -84,6 +84,7 @@ DELEGATE_PROMPT = (
 _DELEGATE_ORIGINS = frozenset({"desk", "voice", "phone"})
 _DRIVE_ORIGINS = frozenset({"desk", "voice"})
 SCREEN_BUSY = "A screen task is already running."
+SCREEN_GRANT_POLL_S = 1.0
 LOG = logging.getLogger(__name__)
 _STATUS_FIELDS = _EVENT_FIELDS | {"status", "waiting_on_owner"}
 _UNKNOWN_THREAD = "That is not a thread Jarvis started."
@@ -733,28 +734,39 @@ class WorkService:
         self._ledger.check_delegate_day(self._clock())
         return {"title": title, "task": task}
 
-    def start_screen_task(self, preview, *, origin, guard):
+    def start_screen_task(self, preview, *, origin, guard, alive=None):
+        """Start one screen task. `alive()` turning false (desktop driving stopped,
+        replaced or switched off) stops the running task."""
         if not isinstance(origin, str) or origin not in _DRIVE_ORIGINS:
             raise WorkError("Screen tasks are only available from desk chat or voice.")
         if (type(preview) is not dict or preview.keys() != {"title", "task"}
                 or preview["title"] != _delegation_task(preview["task"])):
             raise WorkError("Invalid screen task plan.")
+        # Reserve the slot, then wait for the shared delegation lock without
+        # holding the screen lock, so Stop and status reads never queue behind it.
         with self._screen_lock:
             if self._screen_stop is not None:
                 raise WorkError(SCREEN_BUSY)
+            stop = self._screen_stop = Event()
+        try:
             with self._ledger.delegation():
                 at = self._clock()
                 self._ledger.check_delegate_day(at)
                 guard()
+                if stop.is_set():
+                    raise WorkError("The screen task was stopped before it started.")
                 self._ledger.record_screen_start(at)
-            stop = self._screen_stop = Event()
-            worker = Worker(target=self._run_screen_task, args=(preview["title"], preview["task"], stop),
+            worker = Worker(target=self._run_screen_task, args=(preview["title"], preview["task"], stop, alive),
                             daemon=True, name="jarvis-v3-screen-task")
             try:
                 worker.start()
             except RuntimeError:
-                self._screen_stop = None
                 raise WorkError("Could not start the screen task.") from None
+        except BaseException:
+            with self._screen_lock:
+                if self._screen_stop is stop:
+                    self._screen_stop = None
+            raise
         return preview["title"]
 
     def stop_screen_task(self):
@@ -766,15 +778,29 @@ class WorkService:
         with self._screen_lock:
             return self._screen_stop is not None
 
-    def _run_screen_task(self, title, task, stop):
+    def _run_screen_task(self, title, task, stop, alive=None):
         from .messages import MessageService, screen_task_message
         from .work_watch import Notice
 
+        finished = Event()
+        if alive is not None:
+            def watch():
+                # The task runs under the desktop driving grant that started it.
+                while not finished.wait(SCREEN_GRANT_POLL_S):
+                    try:
+                        still = alive()
+                    except Exception:
+                        still = False
+                    if not still:
+                        stop.set()
+                        return
+            Worker(target=watch, daemon=True, name="jarvis-v3-screen-grant").start()
         try:
             outcome = self._screen_runner(task, stop)
         except Exception:
             outcome = codex_screen.Outcome(codex_screen.State.FAILED, "Could not run Windows Codex.")
         finally:
+            finished.set()
             with self._screen_lock:
                 self._screen_stop = None
         notice = screen_task_message(title, outcome)

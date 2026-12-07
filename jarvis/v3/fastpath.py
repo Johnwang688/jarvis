@@ -1078,8 +1078,18 @@ def screen_task(
         if not _screen_ready(turn):
             raise ComputerError(_SCREEN_OFF)
 
+    computer = turn.computer
+
+    def alive():
+        # Stopping, replacing or switching off desktop driving ends the task.
+        try:
+            return _screen_ready(turn) and computer.thread_code() == code
+        except ComputerError:
+            return False
+
     try:
-        title = turn.work.start_screen_task(grant.preview, origin=turn.origin, guard=guard)
+        code = computer.thread_code()
+        title = turn.work.start_screen_task(grant.preview, origin=turn.origin, guard=guard, alive=alive)
     except ComputerError:
         return _SCREEN_OFF
     except WorkError as exc:

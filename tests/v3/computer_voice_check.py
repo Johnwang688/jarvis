@@ -440,7 +440,9 @@ class ScreenChatCheck(chat_fixture.Base):
         self.assertEqual(kwargs["title"], f"Screen task done: {TASK}")
         self.assertIn("I read the title.", body)
         self.assertNotIn(code, body)
-        read_code.assert_not_called()
+        # The code is read only in-process, to tie the task to this grant.
+        self.assertNotIn(code, repr(self.runner.call_args))
+        read_code.assert_called()
         self.assertEqual(self.runner.call_args.args[0], TASK)
 
     def test_busy_refuses_before_another_card_and_desk_stop_reaches_the_runner(self):
@@ -471,6 +473,82 @@ class ScreenChatCheck(chat_fixture.Base):
         self.assertEqual(self.notices.get(timeout=2).detail, "The screen task was stopped.")
         self.assertNotIn("screen_task_running", service.snapshot())
         self.runner.assert_called_once()
+
+    def _blocking_runner(self):
+        entered = Event()
+
+        def run(task, stop):
+            entered.set()
+            if not stop.wait(3):
+                raise AssertionError("screen task was not stopped")
+            return codex_screen.Outcome(codex_screen.State.STOPPED)
+
+        self.runner.side_effect = run
+        return entered
+
+    def test_stopping_or_replacing_desktop_driving_stops_the_running_task(self):
+        self.enterContext(patch.object(work, "SCREEN_GRANT_POLL_S", 0.01))
+        for end in ("stop", "replace", "switch off"):
+            with self.subTest(end=end):
+                self.enabled = True
+                self.drive.stop()
+                entered = self._blocking_runner()
+                self.drive.ensure_started()
+                service = self.desk(chat_fixture.reply(calls=[SCREEN]), chat_fixture.reply("Started."))
+                service.send("Look at the screen.")
+                self.approve()
+                self.assertEqual(self.finish(service)[-1], RESULT)
+                self.assertTrue(entered.wait(2))
+                if end == "stop":
+                    self.drive.stop()
+                elif end == "replace":
+                    self.drive.start()
+                else:
+                    self.enabled = False
+                self.assertEqual(self.notices.get(timeout=2).detail, "The screen task was stopped.")
+                self.assertFalse(self.work.screen_task_running())
+
+    def test_stop_and_status_do_not_wait_for_the_delegation_lock(self):
+        preview = self.work.plan_screen_task(TASK)
+        held, release, started = Event(), Event(), Event()
+        errors = Queue()
+
+        def hold():
+            with self.ledger.delegation():
+                held.set()
+                release.wait(5)
+
+        def start():
+            started.set()
+            try:
+                self.work.start_screen_task(preview, origin="voice", guard=lambda: None)
+            except WorkError as exc:
+                errors.put(str(exc))
+            else:
+                errors.put(None)
+
+        holder = Thread(target=hold)
+        holder.start()
+        self.assertTrue(held.wait(2))
+        starter = Thread(target=start)
+        starter.start()
+        self.assertTrue(started.wait(2))
+        done = Event()
+
+        def status_and_stop():
+            self.work.screen_task_running()
+            self.work.stop_screen_task()
+            done.set()
+
+        Thread(target=status_and_stop).start()
+        self.assertTrue(done.wait(2), "status/stop queued behind the delegation lock")
+        release.set()
+        holder.join(2)
+        starter.join(2)
+        self.assertEqual(errors.get(timeout=2), "The screen task was stopped before it started.")
+        self.assertFalse(self.work.screen_task_running())
+        self.runner.assert_not_called()
+        self.work.plan_screen_task(TASK)  # the slot and the day's count were not consumed
 
     def test_grant_revoked_while_approval_is_pending_starts_nothing(self):
         self.drive.ensure_started()
