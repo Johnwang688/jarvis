@@ -60,8 +60,10 @@ class CaptureShutdown(unittest.TestCase):
             stopped.set()
 
         frames = iter((frame_then_error, end_pump))
+        # Without quick reopens the failed capture stays stopped for the assertion below.
         with patch.object(helper._capture, "get", side_effect=lambda timeout: next(frames)(timeout)), \
-                patch.object(stopped, "wait", side_effect=lambda _: stopped.set()):
+                patch.object(stopped, "wait", side_effect=lambda _: stopped.set()), \
+                patch.object(main, "_DEVICE_REOPENS", 0):
             helper._capture_loop(stopped)
 
         self.assertIsNotNone(helper._capture.reason)
