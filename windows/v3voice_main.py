@@ -230,9 +230,9 @@ class Helper:
         capture_active = True
         reopens = deque()
         # While a device problem shows, the helper retries quietly every few seconds
-        # and clears the problem once both capture streams stay open again.
-        watching = recovering = False
-        watch_at = recover_at = None
+        # and clears its own problem once every stream has stayed open again.
+        watching = recovering = watch_capture = False
+        watch_at = stable_since = shown = None
         while not stop.is_set():
             reasons = []
             while True:
@@ -254,24 +254,40 @@ class Helper:
                     capture_active = True
                 else:
                     if not watching:
-                        self._show_problem(_DEVICE_CHANGED if _DEVICE_CHANGED in device else device[0])
+                        shown = _DEVICE_CHANGED if _DEVICE_CHANGED in device else device[0]
+                        self._show_problem(shown)
                         self._logger.info("Voice audio will keep retrying the default devices.")
                         watching = True
-                    self._capture.stop()
-                    capture_active = recovering = False
+                    # A playback-only failure leaves working capture running.
+                    if not capture_active or self._capture.reason is not None:
+                        self._capture.stop()
+                        capture_active = False
+                        watch_capture = True
+                    recovering = False
                     watch_at = time.monotonic() + _DEVICE_WATCH_S
             elif watch_at is not None and now >= watch_at:
                 watch_at = None
-                if self._reopen_devices(stop, clear_problem=False):
+                if self._reopen_devices(stop, clear_problem=False, capture=watch_capture):
                     capture_active = recovering = True
-                    recover_at = time.monotonic() + _DEVICE_RECOVERED_S
-            if (recovering and time.monotonic() >= recover_at
-                    and all(self._capture.opened) and self._capture.reason is None):
-                recovering = watching = False
+                    watch_capture = False
+                    stable_since = None
+            if recovering:
                 with self._lock:
-                    if self._connected and self._display.kind == "problem":
-                        self._publish(self._render.PopupState())
-                self._logger.info("Voice audio recovered on the current default devices.")
+                    healthy = (all(self._capture.opened) and self._capture.reason is None
+                               and self._playback.opened and not self._playback_down)
+                now = time.monotonic()
+                if not healthy:
+                    stable_since = None
+                elif stable_since is None:
+                    stable_since = now
+                elif now - stable_since >= _DEVICE_RECOVERED_S:
+                    recovering = watching = False
+                    with self._lock:
+                        # Leave a newer problem, such as a stopped talk key, in place.
+                        if (self._connected and self._display.kind == "problem"
+                                and self._display.line == shown):
+                            self._publish(self._render.PopupState())
+                    self._logger.info("Voice audio recovered on the current default devices.")
             self._send_clicks()
             while True:
                 try:
@@ -301,12 +317,12 @@ class Helper:
                 event = {"kind": "error", "reason": reason}
                 self._publish(self._render.state_from_event(self._display, event, device_error=True))
 
-    def _reopen_devices(self, stop, *, clear_problem=True):
+    def _reopen_devices(self, stop, *, clear_problem=True, capture=True):
         """Open the streams again on the current default devices and report whether it started.
 
         A first reopen closes both streams. A quiet retry while a problem shows
-        leaves working playback alone, so speech is not cut every few seconds
-        while only the microphone is missing.
+        reopens only what failed, so speech is not cut every few seconds while
+        only the microphone is missing, and a missing speaker leaves capture alone.
         """
         with self._lock:
             playback = clear_problem or self._playback_down
@@ -315,7 +331,8 @@ class Helper:
                 # these sentences. The daemon handles their missing receipts.
                 self._interrupt_sentences()
         # Closing joins the audio threads, whose callbacks take self._lock.
-        self._capture.stop()
+        if capture:
+            self._capture.stop()
         if playback:
             self._playback.close()
         if stop.wait(_DEVICE_SETTLE_S):
@@ -343,7 +360,8 @@ class Helper:
             if playback or late_playback:
                 self._playback_down = False
                 self._playback.start()
-            self._capture.start()
+            if capture:
+                self._capture.start()
         if clear_problem:
             self._logger.info("Voice audio reopened on the current default devices.")
         return True

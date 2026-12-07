@@ -40,12 +40,30 @@ class OneShotDevices(FakeDevices):
             yield SimpleNamespace(read=read_once)
 
 
+class SlowOpenDevices(OneShotDevices):
+    """The microphone can take a while to open, and records when it finished."""
+
+    def __init__(self):
+        super().__init__()
+        self.open_delay = 0
+        self.mic_open_at = None
+
+    @contextmanager
+    def recorder(self, reference):
+        if not reference:
+            time.sleep(self.open_delay)
+        with super().recorder(reference) as stream:
+            if not reference:
+                self.mic_open_at = time.monotonic()
+            yield stream
+
+
 class FollowDevice(unittest.TestCase):
     def setUp(self):
         patcher = patch.object(main, "_DEVICE_SETTLE_S", 0.05)
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.devices = OneShotDevices()
+        self.devices = SlowOpenDevices()
         self.transport = Mock()
         self.helper = main.Helper("127.0.0.1", 1, None, logger=Mock(), devices=self.devices,
                                   make_canceller=lambda: None,
@@ -128,6 +146,45 @@ class FollowDevice(unittest.TestCase):
         opened = self.change(OSError(DEVICE_WORDS))
         until(lambda: self.devices.opened[0] == opened + 1 and self.helper._capture.reason is None)
         self.assertEqual(self.problems(), [])
+
+    def test_a_missing_speaker_leaves_working_capture_running(self):
+        def fail(_):
+            raise OSError("Fixture playback failed.")
+
+        with patch.object(main, "_DEVICE_WATCH_S", 0.05), patch.object(main, "_DEVICE_REOPENS", 0):
+            opened = self.devices.opened[0]
+            self.devices.before_write = fail
+            until(lambda: len(self.problems()) == 1)
+            time.sleep(main._DEVICE_WATCH_S * 6)
+            self.assertEqual(self.devices.opened[0], opened)
+            self.transport.send_audio.reset_mock()
+            until(lambda: self.transport.send_audio.called)
+            self.devices.before_write = lambda _: None
+            until(lambda: self.helper._popup.states[-1][0].kind == "hidden")
+        self.assertEqual(self.devices.opened[0], opened)
+        self.assertEqual(len(self.problems()), 1)
+
+    def test_recovery_waits_for_the_streams_to_stay_open(self):
+        with patch.object(main, "_DEVICE_WATCH_S", 0.05), patch.object(main, "_DEVICE_REOPENS", 0):
+            self.devices.fault = OSError(DEVICE_WORDS)
+            until(lambda: len(self.problems()) == 1)
+            self.devices.open_delay = main._DEVICE_RECOVERED_S + 0.3
+            self.devices.mic_open_at = None
+            self.devices.fault = None
+            until(lambda: self.helper._popup.states[-1][0].kind == "hidden", timeout=5)
+            cleared = time.monotonic()
+        self.assertGreaterEqual(cleared - self.devices.mic_open_at, main._DEVICE_RECOVERED_S)
+
+    def test_recovery_leaves_a_newer_problem_in_place(self):
+        with patch.object(main, "_DEVICE_WATCH_S", 0.05), patch.object(main, "_DEVICE_REOPENS", 0):
+            self.devices.fault = OSError(DEVICE_WORDS)
+            until(lambda: len(self.problems()) == 1)
+            self.helper._device_error(main._HOOK_STOPPED)
+            until(lambda: self.helper._popup.states[-1][0].line == main._HOOK_STOPPED)
+            self.devices.fault = None
+            until(lambda: any(call.args == ("Voice audio recovered on the current default devices.",)
+                              for call in self.helper._logger.info.call_args_list))
+        self.assertEqual(self.helper._popup.states[-1][0].line, main._HOOK_STOPPED)
 
     def test_an_unplugged_microphone_reopens_capture_without_a_problem(self):
         # Unplugging fails the stream with a plain error before any default change is seen.
