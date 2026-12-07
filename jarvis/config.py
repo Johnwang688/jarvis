@@ -1641,12 +1641,17 @@ V3_DELEGATE_PARAGRAPH = (
 )
 
 V3_SCREEN_PARAGRAPH = (
-    "For tasks on the desk PC's screen that you cannot do directly or that need several steps, "
-    "hand them off to Windows Codex with screen_task."
+    "For tasks on the desk PC's screen that control an app (play, pause, open or change something in it), "
+    "that need several steps, or that involve a window you cannot see in front (minimized, in the tray, "
+    "or missing from the window list), hand them off to Windows Codex with screen_task right away. "
+    "Codex can see and control apps that your own view of the screen cannot reach, so never tell the "
+    "owner an app is not there without handing it to Codex first. Say a task was handed off only after "
+    "screen_task said so."
 )
 
 V3_SCREEN_DIRECT_PARAGRAPH = (
-    "For a quick check or action on the desk PC's screen, use the screen tools yourself. "
+    "For a quick check or action on the desk PC's screen, such as reading or typing into the window "
+    "in front, use the screen tools yourself. "
     "screen_look returns a picture of the "
     "window in front. screen_click and screen_scroll act at a point in the latest picture and return "
     "a new picture. Click the intended field before calling screen_type. screen_key presses one "
