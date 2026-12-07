@@ -17,10 +17,12 @@ import warnings
 
 if __package__:
     from . import v3voice_audio as audio, v3voice_client as client, v3voice_key as key
+    from .v3codex_screen import app_running, launch_app
 else:
     import v3voice_audio as audio
     import v3voice_client as client
     import v3voice_key as key
+    from v3codex_screen import app_running, launch_app
 
 
 BIND_ADDRESS = "127.0.0.1"
@@ -115,7 +117,8 @@ def _save_anchor(path, anchor, logger):
 class Helper:
     def __init__(self, host, port, key_path, *, logger, devices=None,
                  make_canceller=audio.Canceller.available, make_client=client.Client,
-                 make_key=key.TalkKey, make_popup=None):
+                 make_key=key.TalkKey, make_popup=None,
+                 codex_running=app_running, launch_codex=launch_app):
         if __package__:
             from . import v3voice_render as render
         else:
@@ -128,6 +131,7 @@ class Helper:
             make_popup = Popup
 
         self._logger, self._render = logger, render
+        self._codex_running, self._launch_codex = codex_running, launch_codex
         self._lock = threading.RLock()
         self._click_lock = threading.Lock()
         self._notices, self._clicks = SimpleQueue(), deque()
@@ -164,6 +168,11 @@ class Helper:
     def run(self):
         self._logger.info("Voice helper started.")
         try:
+            if sys.platform == "win32":
+                try:
+                    threading.Thread(target=self._start_codex, name="voice-codex-app", daemon=True).start()
+                except RuntimeError:
+                    self._logger.warning("Could not start the Codex desktop app check.")
             self._key.start()
             self._client.run()
         finally:
@@ -173,6 +182,13 @@ class Helper:
             self._popup.close()
             self._logger.info("Voice helper stopped.")
         return 1 if self._rejected else 0
+
+    def _start_codex(self):
+        try:
+            if not self._codex_running():
+                self._launch_codex()
+        except Exception:
+            self._logger.warning("Could not check or start the Codex desktop app.")
 
     def _publish(self, state, *, approval=None, expires=None, click_expires=None):
         state = replace(state, mic_muted=self._mic_muted, speaker_muted=self._speaker_muted)

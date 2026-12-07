@@ -241,6 +241,23 @@ or chat hands screen work to a Sol thread rather than looking itself.
 Tested with fakes. Live behavior is unverified, including whether the bridge
 runs under `pythonw.exe` without a console.
 
+### 2026-12-06 — Windows Codex handles screen handoffs (3.39.0)
+
+Desk chat and voice hand multi-step screen tasks to Windows Codex and its
+native computer-use plugin. The approval, driving readiness, and delegate
+limits still apply. The owner manages Codex's allowed apps. Jarvis reports
+which app was blocked when the plugin refuses one.
+
+The voice helper starts the packaged Codex app in the background when needed.
+The screen task runner also checks for it before handing off work. Windows
+Codex runs in the bridge's `screen-tasks` folder and receives the task on
+stdin. The Windows supervisor contains the command and its descendants in
+a kill-on-close Job Object. The desk chat Stop stays available after handoff.
+A keyed or wake-phrase voice Stop, voice shutdown, and daemon shutdown also
+cancel the active handoff. A handoff has a 15-minute limit. Its outcome gets
+a Jarvis message thread and a voice notice when the voice link is active. Quick screen tools and
+`jarvis computer` continue to use the desktop bridge.
+
 ## Start the Windows bridge from WSL
 
 Run `jarvis bridge start` with the v3 daemon running and desktop driving

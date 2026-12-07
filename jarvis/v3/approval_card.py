@@ -21,7 +21,7 @@ _TITLES = {
     "calendar_delete": "Delete a calendar event",
     "work_start": "Start a coding thread",
     "delegate": "Hand off to Sol",
-    "screen_task": "Hand a desk PC screen task to Sol",
+    "screen_task": "Hand a desk PC screen task to Codex",
     "work_send": "Send to a coding thread",
     "app_open": "Open an app",
     "folder_open": "Open a folder",
@@ -41,7 +41,7 @@ _FULL_VAULT_ROWS = {"Body", "Old text", "New text"}
 _TARGETS = {
     "vault_add": "Entry", "vault_patch": "Entry", "vault_archive": "Entry",
     "calendar_create": "Title", "calendar_update": "Event", "calendar_delete": "Event",
-    "work_start": "Project", "work_send": "Thread", "delegate": "Project", "screen_task": "Project",
+    "work_start": "Project", "work_send": "Thread", "delegate": "Project", "screen_task": "Agent",
     "app_open": "App", "link_open": "URL", "group_post": "Message",
 }
 
@@ -114,10 +114,13 @@ def _work_rows(tool, args, preview):
                           if branch is not None else "The project folder")
         yield "Thread title", preview["title"]
         yield "Brief", preview["brief"]
-    elif tool in ("delegate", "screen_task"):
+    elif tool == "delegate":
         yield "Project", preview["project"] if preview["named"] else GENERAL_WORKSPACE
         yield "Folder", preview["path"]
         yield "Model", DELEGATE_MODEL_LABEL
+        yield "Task", preview["task"]
+    elif tool == "screen_task":
+        yield "Agent", "Windows Codex"
         yield "Task", preview["task"]
     else:
         yield "Thread", preview["title"]

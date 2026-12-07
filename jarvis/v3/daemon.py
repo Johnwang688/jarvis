@@ -585,7 +585,8 @@ class Daemon:
         desk = BrowserDesk(self.browser, store_factory=Store.system, feed_post=self._post_browser_feed)
         return ChatService(self._chats_root, approvals=ApprovalBroker(log=self._data_dir / "approvals.jsonl"),
                            work=WorkService(registry=Registry(root / "projects.json"),
-                                            ledger=Ledger(root / "threads.jsonl")), browser_desk=desk,
+                                            ledger=Ledger(root / "threads.jsonl"), announce=self._announce_work),
+                           browser_desk=desk,
                            computer=self.computer, group_desk=self._group_desk)
 
     def _post_browser_feed(self, *, actor, **fields):
@@ -595,6 +596,11 @@ class Daemon:
         session = self._voice_session
         if session is not None:
             session.announce(notice)
+
+    def _stop_screen_task(self):
+        stop = getattr(getattr(self._chat, "work", None), "stop_screen_task", None)
+        if callable(stop):
+            stop()
 
     def _new_voice(self):
         from .voice.approving import VoiceApproving
@@ -634,7 +640,8 @@ class Daemon:
             turns = VoiceTurns(brain, on_event=discard, log=log)
             session = VoiceSession(turns, transcriber=pick_transcriber, voices=(fast, best), names=names,
                                    approving=approving, follow_up_s=self._voice_settings.follow_up_s,
-                                   end_silence_ms=self._voice_settings.end_silence_ms, log=log)
+                                   end_silence_ms=self._voice_settings.end_silence_ms, log=log,
+                                   stop_screen=getattr(work, "stop_screen_task", None))
         except Exception:
             if log is not None:
                 log.close()
@@ -734,6 +741,7 @@ class Daemon:
                 message = ("Asked the Windows voice helper to quit." if link.request_quit()
                            else "No Windows voice helper is connected.")
                 stopped = self.computer.stop("voice stopped")
+                self._stop_screen_task()
                 if stopped:
                     message += " Desktop driving stopped."
                 if (self._bridge_process is not None and self._bridge_started_with_voice
@@ -890,6 +898,7 @@ class Daemon:
             with self._bridge_lock:
                 self._computer_online = False
                 self.computer.stop("daemon shutdown")
+                self._stop_screen_task()
                 self._stop_bridge_process()
             self.desktop.stop()
             if self._voice_link is not None:

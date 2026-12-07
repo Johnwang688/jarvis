@@ -57,7 +57,8 @@ def _feed(payload: dict) -> dict:
 
 def _chat(payload: dict) -> dict:
     if "tools" in payload:
-        return {**payload, "tools": [name for name in payload["tools"] if name != "screen_task"]}
+        payload = {**payload, "tools": [name for name in payload["tools"] if name != "screen_task"]}
+        payload.pop("screen_task_running", None)
     return payload
 
 
@@ -130,6 +131,8 @@ def data_route(handler, method: str, path: str, body: bytes) -> tuple[int, dict,
         if entry.owner_key == _CHAT_SEND:
             # Reuse the window's send validation and response mapping.
             chat = SimpleNamespace(send=partial(chat.send, steer=False, phone=True))
+        elif entry.owner_key == ("POST", "/v3/owner/chat/stop"):
+            chat = SimpleNamespace(stop=partial(chat.stop, phone=True))
         status, payload = route.run(value, services.feed, chat, data_dir=services.data_dir,
                                     get_work=services.work, get_proposals=services.proposals)
     if 200 <= status < 300 and entry.project is not None:

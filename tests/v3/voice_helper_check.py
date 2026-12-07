@@ -1552,6 +1552,7 @@ class TestCLI(unittest.TestCase):
         fake_link.request_quit.return_value = True
         service = object.__new__(daemon.Daemon)
         service._voice_link = fake_link
+        service._chat = SimpleNamespace(work=SimpleNamespace(stop_screen_task=Mock()))
         service._bridge_lock = threading.Lock()
         service._bridge_process = None
         service.desktop = SimpleNamespace(connected=True)
@@ -1596,6 +1597,7 @@ class TestCLI(unittest.TestCase):
                 self.assertEqual(cli.main(["voice", action]), 0)
         fake_link.launch_helper.assert_called_once()
         fake_link.request_quit.assert_called_once()
+        service._chat.work.stop_screen_task.assert_called_once_with()
         for text in ("Started the Windows voice helper. Desktop driving is on.",
                      "Asked the Windows voice helper to quit. Desktop driving stopped.",
                      "The Claude voice brain is idle.", "Voice turns started: 2.",

@@ -158,13 +158,14 @@ export function ChatPanel({ onApprovalsChange }: { onApprovalsChange?: (count: n
             )}
             {active && chat.draft && <Message message={{ role: "assistant", text: chat.draft }} draft />}
           </div>
-          {active && (
+          {(active || chat.screen_task_running) && (
             <div className="chat-working">
               <p className="agent-running" role="status">
-                {chat.state === "stopping" ? "Jarvis is stopping…" : "Jarvis is working…"}
+                {active ? (chat.state === "stopping" ? "Jarvis is stopping…" : "Jarvis is working…")
+                  : "Codex is working on your screen…"}
               </p>
-              <button type="button" disabled={chat.state !== "running" || !!pending}
-                onClick={() => void submit({ route: "stop" })}>Stop</button>
+              <button type="button" disabled={chat.state === "stopping" || !!pending}
+                onClick={() => void submit({ route: "stop" })}>{active ? "Stop" : "Stop screen task"}</button>
             </div>
           )}
           {(chat.state === "error" || chat.notice === "error") &&

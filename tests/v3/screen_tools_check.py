@@ -538,7 +538,7 @@ class VoiceScreenCheck(unittest.TestCase):
         self.broker = Mock()
         self.broker.ask.side_effect = AssertionError("Screen tools must not ask for approval.")
         self.addCleanup(self.broker.ask.assert_not_called)
-        self.work = SimpleNamespace(plan_drive=lambda: None, plan_delegate=lambda: None, projects=list)
+        self.work = SimpleNamespace(plan_screen_task=lambda: None, plan_delegate=lambda: None, projects=list)
 
     def start(self, *, computer=True):
         def client_factory(options):
@@ -636,13 +636,13 @@ class VoiceScreenCheck(unittest.TestCase):
         self.assertIn(config.V3_SCREEN_PARAGRAPH, client.options.system_prompt)
         self.assertNotIn(config.V3_SCREEN_DIRECT_PARAGRAPH, client.options.system_prompt)
 
-    def test_voice_with_drive_replaces_handoff_and_prompt(self):
+    def test_voice_with_drive_offers_direct_tools_and_handoff(self):
         client = self.start()
         offered = set(client.options.allowed_tools)
         self.assertEqual(offered & {PREFIX + name for name in ARGS}, {PREFIX + name for name in ARGS})
-        self.assertNotIn(PREFIX + "screen_task", offered)
+        self.assertIn(PREFIX + "screen_task", offered)
         self.assertIn(config.V3_SCREEN_DIRECT_PARAGRAPH, client.options.system_prompt)
-        self.assertNotIn(config.V3_SCREEN_PARAGRAPH, client.options.system_prompt)
+        self.assertIn(config.V3_SCREEN_PARAGRAPH, client.options.system_prompt)
         all_prompt = config.V3_SCREEN_PARAGRAPH + "\n\n" + config.V3_SCREEN_DIRECT_PARAGRAPH
         self.assertEqual(config.narrow_prompt(all_prompt, ()), "")
         self.assertEqual(config.narrow_prompt(all_prompt, {"screen_task"}), config.V3_SCREEN_PARAGRAPH)

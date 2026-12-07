@@ -35,6 +35,7 @@ export interface ChatSnapshot {
   history: ChatMessage[];
   approvals: number;
   outside_text: boolean;
+  screen_task_running?: boolean;
   replay?: { history_prefix: number; events: ChatEvent[]; saved?: (ChatAuto & { after: number })[] };
 }
 
@@ -186,7 +187,8 @@ export async function readChat(signal: AbortSignal): Promise<ChatSnapshot> {
     replay = { history_prefix: prefix, events: candidate.events, saved };
   }
   return { state: value.state, seq: value.seq, session_id: value.session_id, draft: value.draft,
-    history, tools, replay, approvals: value.approvals ?? 0, outside_text: value.outside_text ?? false };
+    history, tools, replay, approvals: value.approvals ?? 0, outside_text: value.outside_text ?? false,
+    screen_task_running: value.screen_task_running === true };
 }
 
 export async function readEvents(after: number, signal: AbortSignal): Promise<ChatEvents> {
