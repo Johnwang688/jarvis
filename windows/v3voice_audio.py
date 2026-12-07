@@ -34,6 +34,62 @@ class DeviceChanged(Exception):
     pass
 
 
+_IEEE_FLOAT = 0x0003
+# SoundCard's recorder asserts that the shared mix format is WAVEFORMATEXTENSIBLE float and
+# writes the extensible fields into the buffer GetMixFormat returned. Some USB microphones
+# (found 2026-12-06) report a plain WAVEFORMATEX float mix format instead, so capture
+# failed at once and the pop-up blamed another app. Those drivers also refuse an extensible
+# request, so such an endpoint opens with the plain float format it reported.
+_STREAM_FLAGS = 0x00100000 | 0x80000000 | 0x08000000 | 0x00080000  # as SoundCard: SRC, autoconvert, nopersist
+_LOOPBACK = 0x00020000
+
+
+def accept_plain_float_mix(mediafoundation):
+    """Let SoundCard's shared-mode recorder open endpoints whose mix format is plain float."""
+    recorder = getattr(mediafoundation, "_Recorder", None)
+    if recorder is None or getattr(recorder.__init__, "_jarvis_plain_float", False):
+        return
+    original = recorder.__init__
+
+    def __init__(self, ptr, samplerate, channels, blocksize, isloopback, exclusive_mode=False):
+        if exclusive_mode or _mix_tag(mediafoundation, ptr) != _IEEE_FLOAT:
+            return original(self, ptr, samplerate, channels, blocksize, isloopback, exclusive_mode)
+        self._ptr = ptr
+        self.channelmap = list(range(channels)) if isinstance(channels, int) else list(channels)
+        count = len(set(self.channelmap))
+        if count < 1 or sorted(set(self.channelmap)) != list(range(count)):
+            raise TypeError("Channel maps on Windows must be a combination of range(0, x).")
+        if blocksize is None:
+            blocksize = self.deviceperiod[0] * samplerate
+        fmt = mediafoundation._ffi.new("WAVEFORMATEXTENSIBLE*")
+        fmt.Format.wFormatTag = _IEEE_FLOAT
+        fmt.Format.nChannels = count
+        fmt.Format.nSamplesPerSec = int(samplerate)
+        fmt.Format.nAvgBytesPerSec = int(samplerate) * count * 4
+        fmt.Format.nBlockAlign = count * 4
+        fmt.Format.wBitsPerSample = 32
+        fmt.Format.cbSize = 0
+        flags = _STREAM_FLAGS | (_LOOPBACK if isloopback else 0)
+        duration = int(blocksize / samplerate * 10_000_000)
+        hr = ptr[0][0].lpVtbl.Initialize(ptr[0], mediafoundation._ole32.AUDCLNT_SHAREMODE_SHARED,
+                                         flags, duration, 0, fmt, mediafoundation._ffi.NULL)
+        mediafoundation._com.check_error(hr)
+        self.samplerate = samplerate
+        self._idle_start_time = None
+
+    __init__._jarvis_plain_float = True
+    recorder.__init__ = __init__
+
+
+def _mix_tag(mediafoundation, ptr):
+    pointer = mediafoundation._ffi.new("WAVEFORMATEXTENSIBLE**")
+    mediafoundation._com.check_error(ptr[0][0].lpVtbl.GetMixFormat(ptr[0], pointer))
+    try:
+        return pointer[0][0].Format.wFormatTag
+    finally:
+        mediafoundation._ole32.CoTaskMemFree(pointer[0])
+
+
 @contextmanager
 def _soundcard():
     import ctypes
@@ -42,6 +98,7 @@ def _soundcard():
     # "already initialized" as an error, so our own call must come after (found on real Windows).
     import soundcard
 
+    accept_plain_float_mix(getattr(soundcard, "mediafoundation", None))
     ole = ctypes.WinDLL("ole32")
     result = ole.CoInitializeEx(None, 0)
     if result not in (0, 1):
