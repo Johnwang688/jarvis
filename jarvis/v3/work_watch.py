@@ -37,10 +37,11 @@ LOG = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class Notice:
-    thread_id: str
+    thread_id: str | None
     title: str
     category: str
     failed: bool = False
+    detail: str = ""
 
 
 @dataclass(frozen=True)

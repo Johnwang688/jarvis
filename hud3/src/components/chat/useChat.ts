@@ -196,6 +196,7 @@ export function useChat() {
           draft: isActive(snapshot.state) ? snapshot.draft : "",
           approvals: snapshot.approvals,
           outside_text: snapshot.outside_text,
+          screen_task_running: snapshot.screen_task_running,
         });
       } else {
         if (current && current.session_id !== snapshot.session_id) setFeedback(undefined);
@@ -205,7 +206,8 @@ export function useChat() {
     }
 
     function interval() {
-      return needsSnapshot || readStopped || (current && isActive(current.state)) ? ACTIVE_MS : IDLE_MS;
+      return needsSnapshot || readStopped || current?.screen_task_running
+        || (current && isActive(current.state)) ? ACTIVE_MS : IDLE_MS;
     }
 
     function schedule(delay: number) {
@@ -272,7 +274,7 @@ export function useChat() {
     submit.current = async (action) => {
       if (!current || disposed || actionRequest) return false;
       if (action.route === "new" && current.state !== "idle") return false;
-      if (action.route === "stop" && current.state !== "running") return false;
+      if (action.route === "stop" && current.state !== "running" && !current.screen_task_running) return false;
       if (action.route === "send" && current.state === "stopping") return false;
       clearTimeout(timer);
       pollRequest?.abort();

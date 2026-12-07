@@ -1,14 +1,14 @@
 """Check voice driving and gated screen hand-offs with a fake desktop and T3."""
 
 import ast
-import hashlib
 from itertools import count
-import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from queue import Queue
+from threading import Event, Thread
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call, patch
@@ -17,30 +17,18 @@ import a6c1_acceptance_check as chat_fixture
 import voice_brain_check as voice_fixture
 
 from jarvis import config
-from jarvis.v3 import chat, claude_jobs, daemon, desk_bridge, pc, phone_routes, policy, t3_client
+from jarvis.v3 import chat, claude_jobs, codex_screen, daemon, desk_bridge, pc, phone_routes, policy, t3_client, work
 from jarvis.v3.computer import ComputerDrive, ComputerError
-from jarvis.v3.feed import Feed
 from jarvis.v3.voice.claude_brain import ClaudeVoiceBrain
 from jarvis.v3.voice.installation import HelperUnavailable
 from jarvis.v3.work import DELEGATE_DAILY_LIMIT, Ledger, Registry, WorkError, WorkService
-from jarvis.v3.work_watch import Watcher
+from jarvis.v3.work_watch import Notice
 
 
 TASK = "Read the title of the front window."
 SCREEN = ("screen_task", {"task": TASK})
 OFF = "Error: Desktop driving is off. The owner turns it on with jarvis voice start."
-RESULT = f'Handed off to Sol to do on your screen: "{TASK}".'
-FAKE_CODE = "fake-fixture-driving-code"
-BRIEF = (
-    "The owner asked Jarvis for this task on their Windows desktop. Jarvis handed it to you to do in the background. "
-    "You can see and act on the desktop with the `jarvis computer` commands in your shell. First run "
-    "`jarvis computer guide` and follow it. Every command needs the driving code, which is the last line "
-    "of this message: set it once with `export JARVIS_COMPUTER_CODE=<code>`. Do not repeat the code anywhere, "
-    "including your summary. If a command says the grant ended, stop and say so. If something you need "
-    "is missing or the task is unsafe or unclear, stop and say what you need instead of guessing. Finish "
-    "with a short, plain summary of what you did, what you saw, and what, if anything, is left."
-    f"\n\n{TASK}"
-)
+RESULT = f'Handed off to Codex to do on your screen: "{TASK}".'
 
 
 class GrantCheck(unittest.TestCase):
@@ -326,8 +314,25 @@ class ScreenChatCheck(chat_fixture.Base):
         self.t3.project_add.side_effect = self.register_t3
         starts = count(1)
         self.t3.start.side_effect = lambda *_args, **_kwargs: self.fake_run(next(starts))
+        self.runner = Mock(return_value=codex_screen.Outcome(codex_screen.State.DONE, "I read the title."))
+        self.notices = Queue()
         self.work = WorkService(registry=Registry(root / "projects.json"), ledger=self.ledger,
-                                t3=self.t3, clock=self.clock)
+                                t3=self.t3, clock=self.clock, screen_runner=self.runner, announce=self.notices.put)
+        workers = []
+
+        def make_worker(**kwargs):
+            worker = Thread(**kwargs)
+            workers.append(worker)
+            return worker
+
+        def finish_workers():
+            self.work.stop_screen_task()
+            for worker in workers:
+                worker.join(2)
+                self.assertFalse(worker.is_alive())
+
+        self.enterContext(patch.object(work, "Worker", side_effect=make_worker))
+        self.addCleanup(finish_workers)
         self.enterContext(patch.object(t3_client, "resolve", return_value="/example/bin/fake-t3"))
         invoke = self.enterContext(patch.object(t3_client.T3, "_invoke", side_effect=AssertionError("real T3")))
         self.addCleanup(invoke.assert_not_called)
@@ -353,57 +358,31 @@ class ScreenChatCheck(chat_fixture.Base):
         self.broker.answer(card["id"], card["digest"], decision)
         return card
 
-    def test_plan_and_start_use_general_sol_workspace_and_exact_brief(self):
-        preview = self.work.plan_drive(TASK)
-        self.assertEqual((preview["project"], preview["title"], preview["brief"], preview["named"]),
-                         ("jarvis-workspace", TASK, BRIEF, False))
-        self.assertFalse(self.ledger.path.exists())
-        thread = self.work.start_drive(preview, origin="desk", code=FAKE_CODE)
-        self.t3.start.assert_called_once_with(
-            "project-fixture-workspace", f"{BRIEF}\n\nDriving code: {FAKE_CODE}",
-            provider="codex", model="gpt-6.2-sol", title=TASK,
-        )
-        self.assertEqual((thread.delegated, thread.drive, thread.origin), (True, True, "desk"))
-        self.assertEqual(self.ledger.get(thread.thread_id), thread)
-        self.assertEqual(thread.brief_sha256, hashlib.sha256(BRIEF.encode()).hexdigest())
-
-    def test_phone_origin_is_refused_by_work_service(self):
-        preview = self.work.plan_drive(TASK)
+    def test_phone_origin_and_invalid_plan_are_refused_by_work_service(self):
+        preview = self.work.plan_screen_task(TASK)
         with self.assertRaisesRegex(WorkError, "only available from desk chat or voice"):
-            self.work.start_drive(preview, origin="phone", code=FAKE_CODE)
-        self.t3.start.assert_not_called()
-
-    def test_invalid_code_and_invalid_tasks_are_refused(self):
-        preview = self.work.plan_drive(TASK)
-        for code in (None, 123, "", "fake code", "fake\ncode", "fake\u2003code"):
-            with self.subTest(code=code), self.assertRaisesRegex(WorkError, "^Invalid desktop driving code"):
-                self.work.start_drive(preview, origin="desk", code=code)
+            self.work.start_screen_task(preview, origin="phone", guard=lambda: None)
+        with self.assertRaisesRegex(WorkError, "Invalid screen task plan"):
+            self.work.start_screen_task(dict(preview, title="Changed"), origin="desk", guard=lambda: None)
         for task in (" \n ", "x" * 4_001, "Hidden\u200b text"):
             with self.subTest(task=task[:30]), self.assertRaises(WorkError):
-                self.work.plan_drive(task)
-        self.t3.project_add.assert_not_called()
-        self.t3.start.assert_not_called()
-
-    def test_echoed_code_in_t3_identifiers_is_rejected_without_record(self):
-        self.t3.start.side_effect = None
-        self.t3.start.return_value = t3_client.Run("fixture-thread", FAKE_CODE, "queued")
-        with self.assertRaisesRegex(WorkError, "^T3 started work but returned an invalid thread id"):
-            self.work.start_drive(self.work.plan_drive(TASK), origin="desk", code=FAKE_CODE)
-        self.assertEqual(self.ledger.threads(), [])
+                self.work.plan_screen_task(task)
+        self.runner.assert_not_called()
 
     def test_daily_limit_is_shared_with_delegation_and_rechecked_at_start(self):
-        drive = self.work.plan_drive(TASK)
+        screen = self.work.plan_screen_task(TASK)
         delegate = self.work.plan_delegate(TASK)
         for _ in range(DELEGATE_DAILY_LIMIT - 1):
             self.work.start_delegate(delegate, origin="desk")
-        self.work.start_drive(drive, origin="voice", code=FAKE_CODE)
+        self.work.start_screen_task(screen, origin="voice", guard=lambda: None)
+        self.notices.get(timeout=2)
         with self.assertRaisesRegex(WorkError, "^Only 12"):
-            self.work.plan_drive(TASK)
+            self.work.plan_screen_task(TASK)
         with self.assertRaisesRegex(WorkError, "^Only 12"):
-            self.work.start_drive(drive, origin="voice", code=FAKE_CODE)
+            self.work.start_screen_task(screen, origin="voice", guard=lambda: None)
         with self.assertRaisesRegex(WorkError, "^Only 12"):
             self.work.plan_delegate(TASK)
-        self.assertEqual(self.t3.start.call_count, DELEGATE_DAILY_LIMIT)
+        self.assertEqual(sum(thread.delegated for thread in self.ledger.threads()), DELEGATE_DAILY_LIMIT - 1)
 
     def test_driving_off_refuses_without_approval(self):
         policy.set_auto(self.policy_file, True)
@@ -439,67 +418,59 @@ class ScreenChatCheck(chat_fixture.Base):
         self.t3.project_add.assert_not_called()
         self.t3.start.assert_not_called()
 
-    def test_code_stays_in_t3_after_approved_desk_turn(self):
+    def test_approved_desk_turn_runs_codex_and_delivers_both_notices(self):
         self.drive.ensure_started()
         code = self.drive.thread_code()
-        ask = self.enterContext(patch.object(self.broker, "ask", wraps=self.broker.ask))
         read_code = self.enterContext(patch.object(self.drive, "thread_code", wraps=self.drive.thread_code))
+        message = Queue()
+        self.t3.start.side_effect = lambda *args, **kwargs: (
+            message.put((args, kwargs)) or self.fake_run(1)
+        )
         service = self.desk(chat_fixture.reply(calls=[SCREEN]), chat_fixture.reply("Finished."))
         service.send("What is on the screen?")
         card = self.next_card()
-        read_code.assert_not_called()
+        self.runner.assert_not_called()
         self.t3.start.assert_not_called()
-        self.assertEqual(card["card"]["title"], "Hand a desk PC screen task to Sol")
+        self.assertEqual(card["card"]["title"], "Hand a desk PC screen task to Codex")
         self.assertIn({"label": "Task", "value": TASK}, card["card"]["rows"])
-        self.assertNotIn(code, json.dumps(card))
-        self.assertNotIn(code, json.dumps(ask.call_args.kwargs["preview"]))
         self.broker.answer(card["id"], card["digest"], "approve")
-        results = self.finish(service)
-        self.assertEqual(results[-1], RESULT)
-        self.assertNotIn(code, json.dumps(results))
-        self.assertNotIn(code, json.dumps(service.events(0)))
-        self.t3.start.assert_called_once_with(
-            "project-fixture-workspace", f"{BRIEF}\n\nDriving code: {code}",
-            provider="codex", model="gpt-6.2-sol", title=TASK,
-        )
-        thread, = self.ledger.threads()
-        self.assertEqual(thread.origin, "desk")
-        self.assertEqual(thread.brief_sha256, hashlib.sha256(BRIEF.encode()).hexdigest())
+        self.assertEqual(self.finish(service)[-1], RESULT)
+        self.assertEqual(self.notices.get(timeout=2), Notice(None, TASK, "finished", detail="I read the title."))
+        (_, body), kwargs = message.get(timeout=2)
+        self.assertEqual(kwargs["title"], f"Screen task done: {TASK}")
+        self.assertIn("I read the title.", body)
+        self.assertNotIn(code, body)
+        read_code.assert_not_called()
+        self.assertEqual(self.runner.call_args.args[0], TASK)
 
-        # What the driver saw comes back to Jarvis; the code, even echoed in a reply, does not.
-        self.t3.show.return_value = t3_client.State(
-            thread.thread_id, "completed", False, 0, code, code, code,
-            [("user", self.t3.start.call_args.args[1]),
-             ("assistant", f"The front window is Notepad with three lines. I used {code} as told.")],
-        )
-        service = self.desk(
-            chat_fixture.reply(calls=[("work_show", {"thread_id": thread.thread_id})]),
-            chat_fixture.reply("Finished."),
-        )
-        # The general-workspace thread is readable through the work tools when a project is registered.
-        registered = self.tmp / "fixture"
-        registered.mkdir()
-        Registry(self.ledger.path.with_name("projects.json")).add(
-            "fixture", registered, provider="codex", model="gpt-6.2-sol",
-        )
-        service.send("How did the screen task go?")
-        shown = self.finish(service)[-1]
-        self.assertIn("completed", shown)
-        self.assertIn("The front window is Notepad with three lines.", shown)
-        self.assertIn("[driving code]", shown)
-        self.assertNotIn(code, shown)
-        messages = Mock()
-        messages.send.return_value.outcome = "unavailable"
-        watcher = Watcher(ledger=self.ledger, t3=self.t3, feed=Feed(self.v3 / "feed"),
-                          clock=self.clock, messages=messages)
-        self.assertEqual(watcher.run().posted, 1)
-        messages.send.assert_called_once()
-        self.assertIn("The front window is Notepad with three lines.", repr(messages.send.call_args))
-        self.assertNotIn(code, repr(messages.send.call_args))
-        self.assertNotIn(code, json.dumps(service.events(0)))
-        for path in self.v3.rglob("*"):
-            if path.is_file():
-                self.assertNotIn(code.encode(), path.read_bytes(), path.name)
+    def test_busy_refuses_before_another_card_and_desk_stop_reaches_the_runner(self):
+        entered = Event()
+
+        def run(task, stop):
+            entered.set()
+            if not stop.wait(3):
+                raise AssertionError("screen task was not stopped")
+            return codex_screen.Outcome(codex_screen.State.STOPPED)
+
+        self.runner.side_effect = run
+        self.drive.ensure_started()
+        service = self.desk(chat_fixture.reply(calls=[SCREEN]), chat_fixture.reply("Started."),
+                            chat_fixture.reply(calls=[SCREEN]), chat_fixture.reply("Busy."))
+        service.send("Look at the screen.")
+        self.approve()
+        self.assertEqual(self.finish(service)[-1], RESULT)
+        self.assertTrue(entered.wait(2))
+        snapshot = service.snapshot()
+        self.assertIs(snapshot["screen_task_running"], True)
+        self.assertNotIn("screen_task_running", phone_routes._chat(snapshot))
+        service.send("Check the screen again.")
+        self.assertEqual(self.finish(service)[-1], "A screen task is already running.")
+        service.stop(phone=True)
+        self.assertFalse(self.runner.call_args.args[1].is_set())
+        service.stop()
+        self.assertEqual(self.notices.get(timeout=2).detail, "The screen task was stopped.")
+        self.assertNotIn("screen_task_running", service.snapshot())
+        self.runner.assert_called_once()
 
     def test_grant_revoked_while_approval_is_pending_starts_nothing(self):
         self.drive.ensure_started()
@@ -523,18 +494,10 @@ class ScreenChatCheck(chat_fixture.Base):
         self.assertEqual(self.finish(service)[-1], OFF)
         self.t3.start.assert_not_called()
 
-    def test_a_named_project_plan_is_never_a_driver_plan(self):
-        preview = dict(self.work.plan_drive(TASK), named=True)
-        with self.assertRaisesRegex(WorkError, "^Invalid delegation plan"):
-            self.work.start_drive(preview, origin="desk", code=FAKE_CODE)
-        self.t3.start.assert_not_called()
-
-    def test_a_phone_turn_cannot_send_new_work_to_a_driver_thread(self):
-        self.drive.ensure_started()
-        service = self.desk(chat_fixture.reply(calls=[SCREEN]), chat_fixture.reply("Finished."))
-        service.send("What is on the screen?")
-        self.approve()
-        self.finish(service)
+    def test_a_phone_turn_cannot_send_new_work_to_a_legacy_driver_thread(self):
+        self.ledger.record_start(thread_id="fixture-thread", run_id="fixture-run", project="jarvis-workspace",
+                                 title=TASK, branch=None, brief_sha256="a" * 64, at=self.clock(),
+                                 delegated=True, origin="desk", drive=True)
         thread, = self.ledger.threads()
         self.assertIs(self.work.is_driver(thread.thread_id), True)
         self.assertIs(self.work.is_driver("fixture-thread-unknown"), False)
@@ -577,17 +540,17 @@ class ScreenChatCheck(chat_fixture.Base):
         policy.set_auto(self.policy_file, True)
         self.drive.ensure_started()
         delegate = ("delegate", {"task": "Check the fixture."})
-        service = self.desk(chat_fixture.reply(calls=[SCREEN, delegate, SCREEN, delegate, SCREEN]),
+        service = self.desk(chat_fixture.reply(calls=[SCREEN, delegate, delegate, delegate, SCREEN]),
                             chat_fixture.reply("Finished."))
         service.send("Hand off these tasks.")
         results = self.finish(service)
-        self.assertEqual(results[:3], [RESULT, 'Handed off to Sol: "Check the fixture.".', RESULT])
+        self.assertEqual(results[:3], [RESULT, 'Handed off to Sol: "Check the fixture.".',
+                                      'Handed off to Sol: "Check the fixture.".'])
         self.assertTrue(all("Only 3 tasks" in result for result in results[3:]), results)
         self.assertEqual(len(results), 5)
-        self.assertEqual(self.t3.start.call_count, 3)
         self.assertEqual(len([event for event in service.events(0)["events"] if event["kind"] == "auto"]), 3)
 
-    def test_desk_offers_screen_task_and_voice_drives_directly(self):
+    def test_desk_offers_handoff_and_voice_keeps_quick_tools(self):
         self.drive.ensure_started()
         service = self.desk(chat_fixture.reply("Ready."))
         service.send("What can you do with the screen?")
@@ -615,10 +578,10 @@ class ScreenChatCheck(chat_fixture.Base):
         turn = brain.send("What is on the screen?", steer=True, input_id="fixture", fresh_after=600)
         events.wait("reply", turn=turn)
         client = factory.clients[-1]
-        self.assertNotIn(voice_fixture.PREFIX + "screen_task", client.options.allowed_tools)
+        self.assertIn(voice_fixture.PREFIX + "screen_task", client.options.allowed_tools)
         self.assertTrue({voice_fixture.PREFIX + name for name in chat.SCREEN_TOOLS}
                         <= set(client.options.allowed_tools))
-        self.assertNotIn(config.V3_SCREEN_PARAGRAPH, client.options.system_prompt)
+        self.assertIn(config.V3_SCREEN_PARAGRAPH, client.options.system_prompt)
         self.assertEqual(client.options.system_prompt.count(config.V3_SCREEN_DIRECT_PARAGRAPH), 1)
         self.assertEqual(client.results[-1][1], "1. example.exe - Example (in front)")
         self.assertEqual(self.ledger.threads(), [])
@@ -668,16 +631,6 @@ class DriveCodeScrubCheck(unittest.TestCase):
         plain = ("DailySalesReport2026ForNorthAmericaOperations.xlsx and "
                  "test_a_window_that_takes_the_front_later_gets_no_click_or_wheel, see https://example.invalid/a/b")
         self.assertEqual(self.scrub(plain), plain)
-
-    def test_start_drive_remembers_the_code_before_t3_sees_it(self):
-        from jarvis.v3 import work as work_module
-
-        seen = []
-        with patch.object(work_module, "remember_drive_code", side_effect=seen.append), \
-                patch.object(work_module.WorkService, "_start_handoff", side_effect=lambda *a, **k: seen.append("t3")):
-            service = work_module.WorkService.__new__(work_module.WorkService)
-            service.start_drive({}, origin="desk", code="fake-code")
-        self.assertEqual(seen, ["fake-code", "t3"])
 
 
 if __name__ == "__main__":

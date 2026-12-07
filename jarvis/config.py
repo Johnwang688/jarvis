@@ -1641,12 +1641,13 @@ V3_DELEGATE_PARAGRAPH = (
 )
 
 V3_SCREEN_PARAGRAPH = (
-    "For anything on the desk PC's screen (what is showing, clicking, scrolling, switching windows), "
-    "hand it off with screen_task."
+    "For tasks on the desk PC's screen that you cannot do directly or that need several steps, "
+    "hand them off to Windows Codex with screen_task."
 )
 
 V3_SCREEN_DIRECT_PARAGRAPH = (
-    "To see or act on the desk PC's screen, do it yourself. screen_look returns a picture of the "
+    "For a quick check or action on the desk PC's screen, use the screen tools yourself. "
+    "screen_look returns a picture of the "
     "window in front. screen_click and screen_scroll act at a point in the latest picture and return "
     "a new picture. Click the intended field before calling screen_type. screen_key presses one "
     "key combination in the focused control. Check the new picture after typing or pressing keys. "
@@ -1680,8 +1681,8 @@ PROMPT_TOOL_PARAGRAPHS: dict[str, tuple[tuple[tuple[str, ...], str | None], ...]
     "The initiative board tracks": ((("initiatives", "initiative_show", "initiative_start", "initiative_update",
                                       "initiative_ask", "initiative_answer"), None),),
     "You can hand a task to a stronger agent": ((("delegate",), None),),
-    "For anything on the desk PC's screen": ((("screen_task",), None),),
-    "To see or act on the desk PC's screen": (
+    "For tasks on the desk PC's screen": ((("screen_task",), None),),
+    "For a quick check or action on the desk PC's screen": (
         (("screen_look", "screen_click", "screen_scroll", "screen_type", "screen_key",
           "screen_windows", "screen_front"), None),
     ),

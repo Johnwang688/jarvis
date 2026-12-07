@@ -659,9 +659,6 @@ class VoiceBrainCheck(unittest.TestCase):
             def plan_delegate(self, task, project=None):
                 return dict(project=project, named=True, title=task, task=task, path="/example/fixture")
 
-            def plan_drive(self, task):
-                return dict(project="jarvis-workspace", named=False, title=task, task=task, path="/example/fixture")
-
         self.token.touch()
         Vault(self.data / "vault").add(**ENTRY)
         gated = {
@@ -675,8 +672,7 @@ class VoiceBrainCheck(unittest.TestCase):
             "work_send": {"thread_id": "42", "message": "Run the fixture."},
             "delegate": {"project": "fixture", "task": "Run the fixture."},
         }
-        # Voice with a screen driver acts on the screen itself and holds no screen_task; without
-        # one, screen_task answers that driving is off before any card.
+        # This fixture does not bind a screen driver. Screen tasks refuse before any card.
         self.assertEqual(set(gated), (chat.GATED_TOOLS | chat.WORK_GATED) - {"screen_task"})
         fake_calendar = Cal()
         self.start(work=DelegatingWork(), calendar=lambda approve=None: CalendarTools(

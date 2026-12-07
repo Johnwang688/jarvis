@@ -107,12 +107,12 @@ def available_tools(names=TOOL_NAMES, *, gated=False, work=None, browser_desk=No
         if gated:
             names = names | (WORK_GATED - HANDOFF_TOOLS)
     if gated:
-        handoffs = {tool for tool, planner in (("delegate", "plan_delegate"), ("screen_task", "plan_drive"))
-                    if callable(getattr(work, planner, None))}
-        if handoffs and (work_available or _t3_available()):
-            names = names | handoffs
+        if callable(getattr(work, "plan_delegate", None)) and (work_available or _t3_available()):
+            names = names | {"delegate"}
+        if callable(getattr(work, "plan_screen_task", None)):
+            names = names | {"screen_task"}
     if screen:
-        names = (names | SCREEN_TOOLS) - {"screen_task"}
+        names = names | SCREEN_TOOLS
     if phone:
         names = names - ({"screen_task"} | SCREEN_TOOLS)
     return sorted(names if calendar_available() else names - (CALENDAR_TOOLS | CALENDAR_WRITES))
@@ -395,13 +395,15 @@ class ChatService:
             except FileNotFoundError:
                 if self._session_id is not None:
                     raise ChatStorageError("Chat session is unavailable.") from None
+            screen_running = getattr(self.work, "screen_task_running", None)
+            screen = {"screen_task_running": True} if callable(screen_running) and screen_running() is True else {}
             return {"state": self._state, "session_id": self._session_id, "seq": self._seq,
                     "draft": self._draft, "tools": available_tools(
                         gated=self.approvals is not None, work=self.work, browser_desk=self._browser_desk,
                         group_desk=self._group_desk),
                     "history": history, "last_error": self._last_error, "outside_text": self._outside_text,
                     "replay": self._replay(history),
-                    "approvals": self._approval_count()}
+                    "approvals": self._approval_count(), **screen}
 
     def _replay(self, history):
         # Replay complete buffered turns over the corresponding suffix of
@@ -661,7 +663,7 @@ class ChatService:
                         self._error()
                 return
 
-    def stop(self):
+    def stop(self, *, phone=False):
         with self._lock:
             self._request_stop()
             if self._state == "error" and not self._closed.is_set():
@@ -669,7 +671,11 @@ class ChatService:
                 if last["kind"] == "error" and last["dropped"]:
                     # A late Stop acknowledges the messages already dropped by this error.
                     self._emit("stopped", dropped=last["dropped"], error_seq=last["seq"])
-            return {"state": self._state}
+            result = {"state": self._state}
+        stop_screen = getattr(self.work, "stop_screen_task", None)
+        if not phone and callable(stop_screen):
+            stop_screen()
+        return result
 
     def _request_stop(self):
         if self._state == "running":

@@ -89,6 +89,15 @@ const button = (text: string) => [...host.querySelectorAll("button")].find((butt
 const composer = () => host.querySelector("textarea")!;
 const click = (text: string) => act(async () => button(text).click());
 
+it("offers Stop for an active screen task after the chat turn ends", async () => {
+  count = 0;
+  readChat = () => json({ ...snapshot, state: "idle", approvals: 0, screen_task_running: true });
+  await mount();
+  expect(button("Stop screen task").disabled).toBe(false);
+  await click("Stop screen task");
+  expect(requests(`${chatPath}/stop`)).toHaveLength(1);
+});
+
 function pointer(target: HTMLElement, type: string, pointerId = 1, pointerType = "mouse",
   detail = type === "click" ? 1 : 0) {
   const event = new MouseEvent(type, {

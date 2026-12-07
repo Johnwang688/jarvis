@@ -436,6 +436,17 @@ def proposal_message(*, project, title, why_now, because, tainted, brief,
 _STARTED_CLOSING = "Reply in the work thread to change or stop it."
 
 
+def screen_task_message(title, outcome):
+    prefix = f"Screen task {outcome.state.value}"
+    shown = _clip_words(clean_source(title), 78 - len(prefix))
+    body = clean_source(outcome.message, mailbox=False)
+    fallback = "Codex's report could not be displayed safely."
+    try:
+        return Message(f"{prefix}: {shown}" if shown else prefix, body or fallback)
+    except ValueError:
+        return Message(prefix, fallback)
+
+
 def _started_reference(kind, thread_id):
     # The thread id comes from T3 through the ledger's identifier check. Show
     # it only where the message rules allow it.

@@ -43,7 +43,7 @@ class Hardening(unittest.TestCase):
                   count=0, owner_address=False):
         work = FakeWork()
         work.is_driver = Mock(return_value=driver)
-        work.plan_delegate = work.plan_drive = Mock(return_value={})
+        work.plan_delegate = work.plan_screen_task = Mock(return_value={})
         browser = Mock()
         browser.is_read_native_link.return_value = False
         browser.describe.return_value = {"kind": "button", "payment": False}

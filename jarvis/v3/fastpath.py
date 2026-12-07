@@ -43,7 +43,7 @@ from .tools.memory import MemoryTools
 from .tools.session_search import session_search
 from .tools.skills import SkillTools
 from .vault import Vault
-from .work import WorkError
+from .work import SCREEN_BUSY, WorkError
 
 
 V3_TOOLS = TOOL_NAMES
@@ -330,6 +330,8 @@ class ChatApprover:
                         return tools.Refusal(pc.PHONE_REFUSAL)
                     preview = _work_preview(turn.work, name, call_args)
                 except WorkError as exc:
+                    if name == "screen_task" and str(exc) == SCREEN_BUSY:
+                        return _ExactRefusal(SCREEN_BUSY)
                     return tools.Refusal(str(exc))
             elif name in PC_GATED:
                 try:
@@ -486,7 +488,7 @@ def _work_preview(work, tool, args):
     if tool == "delegate":
         return work.plan_delegate(**args)
     if tool == "screen_task":
-        return work.plan_drive(**args)
+        return work.plan_screen_task(**args)
     for thread in work.threads():
         if thread.thread_id == args["thread_id"]:
             return {"thread_id": thread.thread_id, "project": thread.project, "title": thread.title}
@@ -1053,10 +1055,9 @@ def screen_front(
 def screen_task(
     task: Annotated[str, "What to look at or do on the desk PC's screen, 1 to 4,000 characters after trimming."],
 ) -> str:
-    """Hand a task on the desk PC's screen to GPT-6.2 Sol to do in the background.
+    """Hand a task on the desk PC's screen to Windows Codex in the background.
 
-    Sol looks at the window in front and can click, scroll, open menus and switch windows.
-    Use this when the owner asks what is on the screen or to do something in a window there.
+    Codex uses its native computer-use plugin and can act in apps the owner has approved.
     """
     turn = _TURN.get()
     if turn.phone_input():
@@ -1074,16 +1075,19 @@ def screen_task(
         check_stop()
         if turn.phone_input():
             raise WorkError(pc.PHONE_REFUSAL)
-        if not _screen_ready(turn) or turn.computer.thread_code() != code:
+        if not _screen_ready(turn):
             raise ComputerError(_SCREEN_OFF)
 
     try:
-        code = turn.computer.thread_code()
-        thread = turn.work.start_drive(grant.preview, origin=turn.origin, code=code, guard=guard)
+        title = turn.work.start_screen_task(grant.preview, origin=turn.origin, guard=guard)
     except ComputerError:
         return _SCREEN_OFF
+    except WorkError as exc:
+        if str(exc) == SCREEN_BUSY:
+            return SCREEN_BUSY
+        raise
     turn.delegated += 1
-    return f'Handed off to Sol to do on your screen: "{thread.title}".'
+    return f'Handed off to Codex to do on your screen: "{title}".'
 
 
 @_work_tool

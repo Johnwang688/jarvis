@@ -159,9 +159,11 @@ class VoiceSession:
 
     def __init__(self, turns, *, transcriber, voices, names, on_event=None, on_audio=None,
                  clock=time.monotonic, on_answer=None, approving=None, detector=None,
-                 follow_up_s=None, follow_level_db=None, quiet=None, end_silence_ms=None, log=None):
+                 follow_up_s=None, follow_level_db=None, quiet=None, end_silence_ms=None, log=None,
+                 stop_screen=None):
         self._turns = turns
         self._log = log
+        self._stop_screen = stop_screen
         self._transcriber = _LocalTranscriber(transcriber)
         self._fast, self._best = voices
         self._names = names
@@ -874,6 +876,10 @@ class VoiceSession:
         self._notice_follow = None
         if stop:
             self._end_conversation()
+            if self._stop_screen is not None and not fields["uncancelled_echo"] and (
+                request is not None or fields["keyed"]
+            ):
+                self._stop_screen()
         else:
             self._wake_from = self._wake_until = 0
             self._may_follow = starts_exchange
@@ -1043,7 +1049,10 @@ class VoiceSession:
         else:
             self._count("announced")
             self._notice_follow = None
-            self._queue_sentence(uuid4().hex, f'Your task "{notice.title}" {phrase}.', notice=notice)
+            spoken = f'Your task "{notice.title}" {phrase}.'
+            if notice.detail:
+                spoken += " " + untrusted.one_line(notice.detail, cap=300)
+            self._queue_sentence(uuid4().hex, spoken, notice=notice)
 
     def _notice_prefix(self, started_at):
         if self._notice_follow is None:
@@ -1053,8 +1062,10 @@ class VoiceSession:
             return None
         phrase = ("is waiting on him" if notice.category == "waiting" else
                   "failed" if notice.failed else notice.category)
-        return (f'[Jarvis just told the owner: task "{notice.title}" {phrase}. '
-                f'Thread id: {notice.thread_id}.]')
+        context = f'Jarvis just told the owner: task "{notice.title}" {phrase}.'
+        if notice.thread_id is not None:
+            context += f" Thread id: {notice.thread_id}."
+        return f"[{context}]"
 
     def _queue_sentence(self, id, text, *, approval_id=None, notice=None, turn_id=None):
         if id in self._playback:

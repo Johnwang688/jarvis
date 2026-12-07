@@ -162,6 +162,8 @@ until the card expires. v2's speech rule is unchanged.
 The GPU voice environment under v3's data is protected state: the daemon runs
 its interpreter. `jarvis voice setup` installs it and asks like any `jarvis` command.
 
+See [Windows screen handoffs](docs/notes/desktop.md).
+
 ## Phone
 
 The phone's only door is the remote listener (8408, loopback, behind `tailscale

@@ -18,22 +18,24 @@ import hashlib
 import io
 from itertools import chain
 import json
+import logging
 import os
 from pathlib import Path
 import re
 import secrets
 import stat
 import sys
+from threading import Event, Lock, Thread as Worker
 import time
 import unicodedata
 from uuid import uuid4
 
 from jarvis import config, untrusted
 
-from . import t3_client
+from . import codex_screen, t3_client
 from ._paths import open_directory
 from .work_status import (
-    FINAL as _FINAL_STATUSES, category as work_category, remember_drive_code, scrub_drive_messages,
+    FINAL as _FINAL_STATUSES, category as work_category, scrub_drive_messages,
 )
 
 
@@ -81,15 +83,8 @@ DELEGATE_PROMPT = (
 )
 _DELEGATE_ORIGINS = frozenset({"desk", "voice", "phone"})
 _DRIVE_ORIGINS = frozenset({"desk", "voice"})
-DRIVE_PROMPT = (
-    "The owner asked Jarvis for this task on their Windows desktop. Jarvis handed it to you to do in the background. "
-    "You can see and act on the desktop with the `jarvis computer` commands in your shell. First run "
-    "`jarvis computer guide` and follow it. Every command needs the driving code, which is the last line "
-    "of this message: set it once with `export JARVIS_COMPUTER_CODE=<code>`. Do not repeat the code anywhere, "
-    "including your summary. If a command says the grant ended, stop and say so. If something you need "
-    "is missing or the task is unsafe or unclear, stop and say what you need instead of guessing. Finish "
-    "with a short, plain summary of what you did, what you saw, and what, if anything, is left."
-)
+SCREEN_BUSY = "A screen task is already running."
+LOG = logging.getLogger(__name__)
 _STATUS_FIELDS = _EVENT_FIELDS | {"status", "waiting_on_owner"}
 _UNKNOWN_THREAD = "That is not a thread Jarvis started."
 _WRONG_THREAD = "T3 returned a different thread than requested."
@@ -430,6 +425,8 @@ def _event(row):
     at = row.get("at")
     if type(at) not in (int, float) or not -sys.float_info.max <= at <= sys.float_info.max:
         raise WorkError("Invalid work ledger time.")
+    if kind == "screen_task" and row.keys() == {"v", "kind", "at"}:
+        return row
     _checked(t3_client._arg, row.get("thread_id"))
     if (kind == "start" and _START_FIELDS <= row.keys() <= _START_FIELDS | {
         "message", "notice_key", "fallback", "relay_sha256", "delegated", "origin", "drive", "uncapped",
@@ -476,12 +473,16 @@ def _event(row):
     raise WorkError("Invalid work ledger event.")
 
 
-def _fold(lines):
+def _fold(lines, screen_starts=None):
     threads = {}
     for line in lines:
         try:
             row = _event(json.loads(line.decode("utf-8"), object_pairs_hook=_unique_object))
         except (ValueError, RecursionError, WorkError):
+            continue
+        if row["kind"] == "screen_task":
+            if screen_starts is not None:
+                screen_starts.append(row["at"])
             continue
         thread_id, at = row["thread_id"], float(row["at"])
         if row["kind"] == "start":
@@ -530,14 +531,15 @@ class Ledger:
     def _starts_to_recover(self):
         return self._read_file(self.recovery_path), self._unpersisted.copy()
 
-    def _read(self):
+    def _read(self, screen_starts=None):
         recovered, pending = self._starts_to_recover()
-        return _fold(chain(io.BytesIO(recovered), pending.values(), io.BytesIO(self._read_file(self.path))))
+        return _fold(chain(io.BytesIO(recovered), pending.values(), io.BytesIO(self._read_file(self.path))),
+                     screen_starts)
 
     def _append(self, row, *, path=None):
         _event(row)
         raw = (json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
-        starting = row["kind"] == "start"
+        starting = row["kind"] in ("start", "screen_task")
         path = self.path if path is None else path
         recovered, pending = (b"", {}) if starting else self._starts_to_recover()
         flags = os.O_RDWR | os.O_APPEND | (os.O_CREAT if starting or recovered or pending else 0)
@@ -587,8 +589,15 @@ class Ledger:
         day = datetime.fromtimestamp(at).date()
         start = datetime.combine(day, local_time.min).timestamp()
         end = datetime.combine(day + timedelta(days=1), local_time.min).timestamp()
-        if sum(t.delegated and start <= t.started_at < end for t in self._read().values()) >= DELEGATE_DAILY_LIMIT:
+        screen_starts = []
+        threads = self._read(screen_starts)
+        total = sum(t.delegated and start <= t.started_at < end for t in threads.values())
+        total += sum(start <= at < end for at in screen_starts)
+        if total >= DELEGATE_DAILY_LIMIT:
             raise WorkError(DELEGATE_DAY_ERROR)
+
+    def record_screen_start(self, at):
+        self._append(dict(v=1, kind="screen_task", at=at))
 
     def record_start(self, *, message=False, notice_key=None, **fields) -> None:
         if message:
@@ -627,13 +636,18 @@ class Ledger:
 
 
 class WorkService:
-    def __init__(self, *, registry=None, ledger=None, t3=None, clock=time.time, token=secrets.token_hex):
+    def __init__(self, *, registry=None, ledger=None, t3=None, clock=time.time, token=secrets.token_hex,
+                 screen_runner=codex_screen.run_task, announce=None):
         directory = Path(config.V3_DIR) / "work"
         self._registry = Registry(directory / "projects.json") if registry is None else registry
         self._ledger = Ledger(directory / "threads.jsonl") if ledger is None else ledger
         self._t3 = t3_client.T3() if t3 is None else t3
         self._clock = clock
         self._token = token
+        self._screen_runner = screen_runner
+        self._announce = announce
+        self._screen_lock = Lock()
+        self._screen_stop = None
 
     def projects(self) -> list[Project]:
         return self._registry.list()
@@ -700,15 +714,9 @@ class WorkService:
         return replace(self.current_project(name), provider=_DELEGATE_PROVIDER, model=_DELEGATE_MODEL)
 
     def plan_delegate(self, task, project=None):
-        return self._plan_handoff(task, project, DELEGATE_PROMPT)
-
-    def plan_drive(self, task):
-        return self._plan_handoff(task, None, DRIVE_PROMPT)
-
-    def _plan_handoff(self, task, project, prompt):
         title = _delegation_task(task)
         registered = self._delegate_project(project)
-        plan = self._plan_start(registered, title, f"{prompt}\n\n{task}", True)
+        plan = self._plan_start(registered, title, f"{DELEGATE_PROMPT}\n\n{task}", True)
         self._ledger.check_delegate_day(self._clock())
         return dict(plan, task=task, named=project is not None)
 
@@ -717,14 +725,68 @@ class WorkService:
             raise WorkError("Invalid delegation plan.")
         return self._start_handoff(preview, origin, guard)
 
-    def start_drive(self, preview, *, origin, code, guard=None):
+    def plan_screen_task(self, task):
+        title = _delegation_task(task)
+        with self._screen_lock:
+            if self._screen_stop is not None:
+                raise WorkError(SCREEN_BUSY)
+        self._ledger.check_delegate_day(self._clock())
+        return {"title": title, "task": task}
+
+    def start_screen_task(self, preview, *, origin, guard):
         if not isinstance(origin, str) or origin not in _DRIVE_ORIGINS:
             raise WorkError("Screen tasks are only available from desk chat or voice.")
-        if not isinstance(code, str) or not code or any(char.isspace() for char in code):
-            raise WorkError("Invalid desktop driving code.")
-        _checked(t3_client._message, code)
-        remember_drive_code(code)  # before T3 sees it, so nothing read back can carry it
-        return self._start_handoff(preview, origin, guard, drive_code=code)
+        if (type(preview) is not dict or preview.keys() != {"title", "task"}
+                or preview["title"] != _delegation_task(preview["task"])):
+            raise WorkError("Invalid screen task plan.")
+        with self._screen_lock:
+            if self._screen_stop is not None:
+                raise WorkError(SCREEN_BUSY)
+            with self._ledger.delegation():
+                at = self._clock()
+                self._ledger.check_delegate_day(at)
+                guard()
+                self._ledger.record_screen_start(at)
+            stop = self._screen_stop = Event()
+            worker = Worker(target=self._run_screen_task, args=(preview["title"], preview["task"], stop),
+                            daemon=True, name="jarvis-v3-screen-task")
+            try:
+                worker.start()
+            except RuntimeError:
+                self._screen_stop = None
+                raise WorkError("Could not start the screen task.") from None
+        return preview["title"]
+
+    def stop_screen_task(self):
+        with self._screen_lock:
+            if self._screen_stop is not None:
+                self._screen_stop.set()
+
+    def screen_task_running(self):
+        with self._screen_lock:
+            return self._screen_stop is not None
+
+    def _run_screen_task(self, title, task, stop):
+        from .messages import MessageService, screen_task_message
+        from .work_watch import Notice
+
+        try:
+            outcome = self._screen_runner(task, stop)
+        except Exception:
+            outcome = codex_screen.Outcome(codex_screen.State.FAILED, "Could not run Windows Codex.")
+        finally:
+            with self._screen_lock:
+                self._screen_stop = None
+        notice = screen_task_message(title, outcome)
+        if self._announce is not None:
+            try:
+                done = outcome.state is codex_screen.State.DONE
+                self._announce(Notice(None, title, "finished" if done else "stopped", detail=notice.body))
+            except Exception:
+                LOG.warning("Could not announce the screen task outcome.")
+        result = MessageService(self, clock=self._clock).send(notice, uncapped=True)
+        if result.outcome != "sent":
+            LOG.warning("Could not post the screen task outcome.")
 
     def is_driver(self, thread_id) -> bool:
         """Whether this is a driver thread Jarvis started (false for an unknown thread)."""
@@ -733,14 +795,13 @@ class WorkService:
         except WorkError:
             return False
 
-    def _start_handoff(self, preview, origin, guard, *, drive_code=None):
+    def _start_handoff(self, preview, origin, guard):
         if (type(preview) is not dict or preview.keys() != _PLAN_FIELDS | {"task", "named"}
-                or type(preview["named"]) is not bool or (drive_code is not None and preview["named"])):
+                or type(preview["named"]) is not bool):
             raise WorkError("Invalid delegation plan.")
         task = preview["task"]
         plan = {key: preview[key] for key in _PLAN_FIELDS}
-        prompt = DELEGATE_PROMPT if drive_code is None else DRIVE_PROMPT
-        if plan["title"] != _delegation_task(task) or plan["brief"] != f"{prompt}\n\n{task}":
+        if plan["title"] != _delegation_task(task) or plan["brief"] != f"{DELEGATE_PROMPT}\n\n{task}":
             raise WorkError("Invalid delegation plan.")
         with self._ledger.delegation():
             at = self._clock()
@@ -758,10 +819,7 @@ class WorkService:
                 target = self._confirm_builtin_project(workspace, title="Jarvis workspace",
                                                        label="Jarvis workspace", guard=guard)
             mark = {"delegated": True, "origin": origin}
-            if drive_code is not None:
-                mark["drive"] = True
-            return self._start_plan(plan, project, guard=guard, at=at, target=target, mark=mark,
-                                    drive_code=drive_code)
+            return self._start_plan(plan, project, guard=guard, at=at, target=target, mark=mark)
 
     def message_delivery(self):
         return self._ledger.message_delivery()
@@ -833,15 +891,12 @@ class WorkService:
                            at=at, target=target, mark=mark)
 
     def _start(self, project, title, brief, branch, options, *, guard=None, at=None, target=None, mark=None,
-               prompt=None, drive_code=None):
+               prompt=None):
         raw = _message(brief)
         if prompt is not None:
             # The plan's text limit applies to the brief. Hash the full text T3 receives.
             raw = _checked(t3_client._message, prompt)
         brief_sha256 = hashlib.sha256(raw).hexdigest()
-        if drive_code is not None:
-            # Keep the code out of the plan, including the brief hashed for the ledger.
-            prompt = f"{brief}\n\nDriving code: {drive_code}"
         if guard is not None:
             guard()
         run = _checked(self._t3.start, target if target is not None else project.path,
@@ -850,8 +905,6 @@ class WorkService:
         at = self._clock() if at is None else at
         thread_id, run_id = run.thread_id, run.run_id
         if not all(isinstance(value, str) and _T3_ID.fullmatch(value) for value in (thread_id, run_id)):
-            raise WorkError("T3 started work but returned an invalid thread id.")
-        if drive_code is not None and (drive_code in thread_id or drive_code in run_id):
             raise WorkError("T3 started work but returned an invalid thread id.")
         try:
             self._ledger.get(thread_id)

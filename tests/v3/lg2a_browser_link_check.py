@@ -371,7 +371,7 @@ class WindowsAdapterTest(unittest.TestCase):
                 crt = SimpleNamespace(open_osfhandle=Mock(side_effect=[10, 11]))
                 startup = SimpleNamespace(lpAttributeList={})
                 with (patch.dict(sys.modules, {"_winapi": pipe_api, "msvcrt": crt}),
-                      patch.object(adapter, "_join_job"),
+                      patch.object(helper, "join_kill_on_close_job"),
                       patch.object(os, "set_handle_inheritable", create=True) as inherit,
                       patch.object(os, "O_BINARY", 0, create=True),
                       patch.object(os, "fdopen", side_effect=[io.BytesIO(), io.BytesIO()]),
