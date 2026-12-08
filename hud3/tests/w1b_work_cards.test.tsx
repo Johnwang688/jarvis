@@ -59,7 +59,7 @@ describe.each(examples)("$tool card", ({ tool, card, target, other, text, requir
     expect(field(".approval-target", target)).toBe(card.rows.find((row) => row.label === target)?.value);
     const value = card.rows.find((row) => row.label === text)!.value;
     expect(value).toContain("\n");
-    expect(field(".approval-summary", text)).toBe(value.replace(/\s+/gu, " ").slice(0, 119) + "…");
+    expect(field(".approval-summary", text)).toBe(text === "Brief" ? value : value.replace(/\s+/gu, " ").slice(0, 119) + "…");
     const details = host.querySelector("details")!;
     expect(details.open).toBe(false);
     expect(details.querySelector("summary")?.textContent).toBe("Details");

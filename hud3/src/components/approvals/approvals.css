@@ -80,6 +80,28 @@
   overflow: auto;
 }
 
+.agent-side .approval-summary:has(.approval-brief) { max-height: none; overflow: visible; }
+.agent-side .approval-brief { grid-template-columns: minmax(0, 1fr); gap: 0; }
+
+/* Keep the Brief in view beside the transcript in the two-column window. */
+@media (min-width: 761px) {
+  .agent-side .approval-card:has(.approval-brief) {
+    gap: 4px;
+    padding-block: 8px;
+  }
+  .agent-side .approval-card:has(.approval-brief) .approval-header { padding-bottom: 4px; }
+  .agent-side .approval-card:has(.approval-brief) .approval-target {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .agent-side .approval-card:has(.approval-brief) .approval-target > .approval-field {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .agent-side .approval-brief > dd {
+    max-height: clamp(3rem, calc(40dvh / var(--ui-zoom, 1) - 16.5rem), 14rem);
+    overflow-y: auto;
+  }
+}
+
 .approval-policy, .approval-details {
   padding-top: 6px;
   border-top: 1px solid var(--rim);

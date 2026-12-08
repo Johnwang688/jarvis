@@ -63,12 +63,12 @@ function conflictingLabels(rows: ApprovalRow[]) {
   return false;
 }
 
-function Field({ row, full = false }: { row: ApprovalRow; full?: boolean }) {
+function Field({ row, full = false, brief = false }: { row: ApprovalRow; full?: boolean; brief?: boolean }) {
   const format = full ? visibleText : preview;
   return (
-    <div className="approval-field">
+    <div className={brief ? "approval-field approval-brief" : "approval-field"}>
       <dt><bdi>{format(row.label)}</bdi>{row.source === "page" && " (text from the page)"}</dt>
-      <dd><bdi>{format(row.value)}</bdi></dd>
+      <dd><bdi>{brief ? visibleText(row.value) : format(row.value)}</bdi></dd>
     </div>
   );
 }
@@ -264,7 +264,7 @@ function ApprovalCard({ shown, ready, busy, answer }: {
       <dl className="approval-summary" data-browser={!!browserAction || undefined}>
         {rows.map((row, index) =>
           row === target || row.label === "Revision" ? null : <Field key={index} row={row}
-            full={!!browserAction} />)}
+            full={!!browserAction} brief={row.label === "Brief"} />)}
       </dl>
       <dl className="approval-policy">
         {policy.map((row) => <Field key={row.label} row={row} />)}

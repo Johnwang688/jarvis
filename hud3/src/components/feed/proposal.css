@@ -11,6 +11,11 @@
   border-color: var(--rim);
 }
 
+/* With a tool approval alongside Briefs, put the decision's answers above its metadata. */
+.agent-side:has(.approval-card) .feed-card:has(> .feed-proposal) > .feed-ask { display: contents; }
+.agent-side:has(.approval-card) .feed-card:has(> .feed-proposal) > :is(.feed-why, .feed-more),
+.agent-side:has(.approval-card) .feed-card:has(> .feed-proposal) > .feed-ask > .feed-chips { order: 1; }
+
 /* In the window, an open decision with its Details shown keeps its answers in view
    while the owner reads down the details. */
 :root[data-hud3-window] .agent-feed .feed-card:has(> .feed-proposal[open]) > .feed-actions:not([hidden]) {

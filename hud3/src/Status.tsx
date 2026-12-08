@@ -152,7 +152,7 @@ export function Status() {
 /** The daemon's background jobs: what ran last, how it ended. Text only. */
 export function Jobs({ status }: { status: DaemonStatus | null | undefined }) {
   if (status === undefined) return <p>Checking…</p>;
-  if (!status) return <p>Scheduled jobs are not reachable.</p>;
+  if (!status) return <p className="load-error">Scheduled jobs are not reachable.</p>;
   if (!status.jobs.length) return <p>No scheduled jobs reported.</p>;
   const now = Date.now() / 1000;
   return (
