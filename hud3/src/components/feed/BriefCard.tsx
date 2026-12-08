@@ -150,7 +150,7 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
   const actionsRef = useRef<HTMLDivElement>(null);
   const detailsRef = useRef<HTMLDetailsElement>(null);
   // Set by "Show details": once the details have loaded, scroll them into view under the answers.
-  const [reveal, setReveal] = useState(false);
+  const [reveal, setReveal] = useState<HTMLButtonElement | null>(null);
 
   // Approve and Edit stay off until the owner has opened Details and they have loaded. The
   // first answer button opens them instead of sitting disabled with an instruction on it.
@@ -182,20 +182,22 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
     void setDetails(!detailsOpen);
   }
 
-  function showDetails() {
+  function showDetails(button: HTMLButtonElement) {
     if (!open || !proposalId) return;
     if (!detailsOpen || details?.state === "error") void setDetails(true);
-    setReveal(true);
+    setReveal(button);
   }
 
   useEffect(() => {
     if (!reveal || !detailsOpen || details?.state === "loading") return;
-    setReveal(false);
+    setReveal(null);
     const panel = detailsRef.current;
     const actions = actionsRef.current;
     if (!panel || !actions) return;
-    // Focus moves to the details, not onto the button that has just become Approve.
-    panel.querySelector("summary")?.focus({ preventScroll: true });
+    const focused = document.activeElement;
+    if (!focused || focused === document.body || focused === reveal) {
+      panel.querySelector("summary")?.focus({ preventScroll: true });
+    }
     // Scroll the list only as far as it takes to show the details, never past the answers.
     let scroller = panel.parentElement;
     while (scroller && !(scroller.scrollHeight > scroller.clientHeight
@@ -258,8 +260,8 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
     if (!open || !decision || !expanded || busy || event.defaultPrevented || event.repeat || event.nativeEvent.isComposing
       || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
     const target = event.target;
-    if (!(target instanceof HTMLElement) || target !== document.activeElement
-      || !event.currentTarget.contains(target) || target.isContentEditable
+    if (!(target instanceof HTMLElement) || !event.currentTarget.contains(target)
+      || target !== document.activeElement || target.isContentEditable
       || target.closest("input, textarea, select, [contenteditable]")) return;
 
     switch (event.key.toLowerCase()) {
@@ -304,7 +306,8 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
             <>
               {gate ? (
                 <button type="button" className="feed-primary" aria-controls={detailsOpen ? `${answersId}-details` : undefined}
-                  disabled={busy || gate.disabled} onClick={(event) => { if (event.detail <= 1) showDetails(); }}>
+                  disabled={busy || gate.disabled}
+                  onClick={(event) => { if (event.detail <= 1) showDetails(event.currentTarget); }}>
                   {gate.label}
                 </button>
               ) : (

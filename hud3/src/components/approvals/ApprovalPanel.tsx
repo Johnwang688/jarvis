@@ -63,12 +63,22 @@ function conflictingLabels(rows: ApprovalRow[]) {
   return false;
 }
 
+function briefBody(text: string) {
+  // Retain line endings so the lines and indentation within the brief stay intact.
+  const lines = visibleText(text).split(/(?<=\n)|(?<=\r)(?!\n)/u);
+  const first = lines.findIndex((line) => line.trim());
+  if (first === -1) return "";
+  let last = lines.length - 1;
+  while (!lines[last].trim()) last--;
+  return lines.slice(first, last + 1).join("").replace(/(?:\r\n|[\r\n])$/u, "");
+}
+
 function Field({ row, full = false, brief = false }: { row: ApprovalRow; full?: boolean; brief?: boolean }) {
   const format = full ? visibleText : preview;
   return (
     <div className={brief ? "approval-field approval-brief" : "approval-field"}>
       <dt><bdi>{format(row.label)}</bdi>{row.source === "page" && " (text from the page)"}</dt>
-      <dd><bdi>{brief ? visibleText(row.value) : format(row.value)}</bdi></dd>
+      <dd><bdi>{brief ? briefBody(row.value) : format(row.value)}</bdi></dd>
     </div>
   );
 }

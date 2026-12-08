@@ -14,28 +14,33 @@ function DetailPlaceholder({ work, filter }: { work: WorkResult | undefined; fil
   if (work === undefined) text = <p role="status">Loading threads…</p>;
   else if (typeof work === "string") text = <p className="load-error">Couldn't load the work list. Retrying…</p>;
   else if (!work.projects.length && !work.threads.some((thread) => !thread.message)) {
-    text = <p>Register a project with <code>jarvis work add</code>. Its coding threads show here, with their latest messages and a reply box.</p>;
+    text = <p>Register a project with <code className="work-register-command">jarvis work add</code>. Its coding threads show here, with their latest messages and a reply box.</p>;
   } else if (filter === "needs-you") text = <p>Nothing needs you. Threads waiting on you show here.</p>;
   else text = <p>No threads yet. When Jarvis starts one, its latest messages and a reply box show here.</p>;
   return <section className="work-detail work-detail-empty" data-detail aria-label="Thread detail">{text}</section>;
 }
 
-export function WorkView({ work, filter, onFilterChange }: {
+export function WorkView({ work, filter, listRequest = 0, onFilterChange }: {
   work: WorkResult | undefined;
   filter: WorkFilter;
+  listRequest?: number;
   onFilterChange(next: WorkFilter): void;
 }) {
   const [preferred, setPreferred] = useState(() => {
     try { return sessionStorage.getItem(THREAD_KEY); } catch { return null; }
   });
   // In a narrow view the list and the detail take turns; a wide view shows both and ignores this.
-  const [pane, setPane] = useState<"list" | "detail">("list");
+  const [opened, setOpened] = useState<{ threadId: string; listRequest: number } | null>(null);
   const panel = useRef<HTMLElement>(null);
   const groups = groupThreads(work, filter);
   const threads = Object.values(groups).flat();
   const selected = (threads.find((thread) => thread.thread_id === preferred) ?? threads[0])?.thread_id;
   const reply = useReply(selected);
-  const shownPane = selected ? pane : "list";
+  const showingDetail = opened !== null && opened.threadId === selected && opened.listRequest === listRequest;
+
+  useEffect(() => {
+    if (!showingDetail && opened) setOpened(null);
+  }, [opened, showingDetail]);
 
   useEffect(() => {
     if (!selected) return;
@@ -43,13 +48,14 @@ export function WorkView({ work, filter, onFilterChange }: {
     try { sessionStorage.setItem(THREAD_KEY, selected); } catch { /* selection still works */ }
   }, [selected]);
 
-  function show(next: "list" | "detail") {
-    setPane(next);
-    focusAfterSwap(panel.current, next === "detail" ? ".work-back" : ".work-thread[aria-pressed='true']");
+  function show(threadId?: string) {
+    setOpened(threadId ? { threadId, listRequest } : null);
+    focusAfterSwap(panel.current, threadId ? ".work-back" : ".work-thread[aria-pressed='true']");
   }
 
   return (
-    <section ref={panel} className="agent-panel work-panel" data-panel="work" data-filter={filter} data-pane={shownPane}
+    <section ref={panel} className="agent-panel work-panel" data-panel="work" data-filter={filter}
+      data-pane={showingDetail ? "detail" : "list"}
       aria-labelledby="panel-work">
       <div className="work-sidebar">
         <h2 id="panel-work">Work</h2>
@@ -58,10 +64,10 @@ export function WorkView({ work, filter, onFilterChange }: {
           <button type="button" aria-pressed={filter === "needs-you"} onClick={() => onFilterChange("needs-you")}>Needs you</button>
         </div>
         <ThreadList work={work} filter={filter} groups={groups} selected={selected}
-          onSelect={(threadId) => { setPreferred(threadId); show("detail"); }} />
+          onSelect={(threadId) => { setPreferred(threadId); show(threadId); }} />
       </div>
       {selected ? (
-        <ThreadDetail key={selected} threadId={selected} revision={reply.revision} onBack={() => show("list")}>
+        <ThreadDetail key={selected} threadId={selected} revision={reply.revision} onBack={() => show()}>
           <ReplyBox text={reply.text} sending={reply.sending} notice={reply.notice}
             onChange={(text) => setReplyText(selected, text)}
             onSend={() => { void sendReply(selected); }} />

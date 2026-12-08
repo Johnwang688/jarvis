@@ -162,7 +162,7 @@
 /* Briefs take what they need up to a cap; the chat gets the rest, so it grows with the window.
    The cap keeps eight brief rows at 1280x720 (100% - 280px), then grows at under half the rate
    of the column (40% + 100px), and stops at 520px. */
-.agent-side > .agent-feed { flex: 0 1 auto; max-height: min(calc(100% - 280px), calc(40% + 100px), 520px); }
+.agent-side > .agent-feed { flex: 0 1 auto; max-height: max(48px, min(calc(100% - 280px), calc(40% + 100px), 520px)); }
 /* An open approval needs the chat's room more than the briefs do: the briefs shrink to their
    header and a row or two, so the card, the transcript and Send share the column. */
 .agent-side:has(.approval-card) > .agent-feed { max-height: clamp(72px, calc(100% - 620px), 150px); }
@@ -449,7 +449,8 @@
 .work-detail-empty { justify-content: center; }
 .work-detail-empty p { max-width: 46ch; margin-inline: auto; text-align: center; }
 /* A command reads as one piece: it never wraps inside itself. */
-.work-panel code { white-space: nowrap; font: 12px var(--mono); }
+.work-panel code { font: 12px var(--mono); }
+.work-register-command { white-space: nowrap; }
 
 /* A short window: the thread scrolls as one piece (header, messages, reply) instead of
    squeezing the messages into a slot a few lines tall under a long title. */

@@ -73,6 +73,7 @@ export default function App() {
   const [approvals, setApprovals] = useState(0);
   const [boot] = useState(bootAllowed);
   const [{ tab, filter }, setView] = useState(readView);
+  const [workListRequest, setWorkListRequest] = useState(0);
   const [decisions, setDecisions] = useState(0);
   // Each press of "need you" asks Briefs to show its decisions too: the count is both lists.
   const [showDecisions, setShowDecisions] = useState(0);
@@ -121,6 +122,7 @@ export default function App() {
           {needsYou > 0 && <button type="button" className="agent-needs-you"
             onClick={() => {
               setView({ tab: "work", filter: "needs-you" });
+              setWorkListRequest((request) => request + 1);
               if (decisions > 0) setShowDecisions((count) => count + 1);
             }}>{needsYou} need you</button>}
           <VoiceControl />
@@ -132,7 +134,7 @@ export default function App() {
       </header>
       <div className="agent-grid">
         <div className="agent-view" role="tabpanel" id="hud3-view" aria-labelledby={`tab-${tab}`} tabIndex={0}>
-          {tab === "work" && <WorkView work={work} filter={filter}
+          {tab === "work" && <WorkView work={work} filter={filter} listRequest={workListRequest}
             onFilterChange={(next) => setView((view) => ({ ...view, filter: next }))} />}
           {tab === "vault" && <VaultView />}
           {tab === "skills" && <SkillsView />}
