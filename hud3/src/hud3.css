@@ -979,3 +979,25 @@
 .skill-meter::-webkit-meter-bar { border: 0; height: 100%; background: transparent; }
 .skill-meter::-webkit-meter-optimum-value { background: var(--accent); }
 .skill-meter::-moz-meter-bar { background: var(--accent); }
+
+/* G2 corners (squircle) for the desktop window only; phone.html shares this file without the marker.
+   A squircle at the same radius reads tighter than a circular arc, so the radii rise with it (about
+   1.5x). Browsers without corner-shape keep the old radii and plain arcs. The shared @hud styles
+   (buttons, inputs) read the same two tokens, so they follow without edits under hud/. */
+@supports (corner-shape: squircle) {
+  :root[data-hud3-window] {
+    --radius: 12px;
+    --radius-btn: 6px;
+  }
+
+  :root[data-hud3-window] *,
+  :root[data-hud3-window] *::before,
+  :root[data-hud3-window] *::after { corner-shape: squircle; }
+
+  /* Fixed radii that do not use the tokens, raised the same way. */
+  :root[data-hud3-window] .work-status { border-radius: 6px; }
+  :root[data-hud3-window] :is(.work-thread-project, .library-tag) { border-radius: 7px; }
+
+  /* Perfect circles have no straight edge to join: they stay round. */
+  :root[data-hud3-window] .work-dot { corner-shape: round; }
+}
