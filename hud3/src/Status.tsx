@@ -109,12 +109,24 @@ export function useDaemonStatus(): DaemonStatus | null | undefined {
   return status;
 }
 
+// Two units at most, and a zero second unit is left out ("5 h", not "5 h 0 min").
 export function span(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
   if (s < 60) return `${s} s`;
   if (s < 3600) return `${Math.floor(s / 60)} min`;
-  if (s < 86_400) return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
-  return `${Math.floor(s / 86_400)} d ${Math.floor((s % 86_400) / 3600)} h`;
+  const [big, bigUnit, small, smallUnit] = s < 86_400
+    ? [Math.floor(s / 3600), "h", Math.floor((s % 3600) / 60), "min"]
+    : [Math.floor(s / 86_400), "d", Math.floor((s % 86_400) / 3600), "h"];
+  return small ? `${big} ${bigUnit} ${small} ${smallUnit}` : `${big} ${bigUnit}`;
+}
+
+/** One unit, for tight rows: "42s", "4m", "5h", "2d". Pair it with span() for the full time. */
+export function shortSpan(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86_400) return `${Math.floor(s / 3600)}h`;
+  return `${Math.floor(s / 86_400)}d`;
 }
 
 export function StatusView({ status }: { status: DaemonStatus | null | undefined }) {

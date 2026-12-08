@@ -143,12 +143,15 @@
   min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 320px;
+  /* The side column widens a little on a wide window, so briefs and the approval card wrap less. */
+  grid-template-columns: minmax(0, 1fr) clamp(320px, calc(24vw / var(--ui-zoom, 1)), 420px);
   grid-template-rows: minmax(0, 1fr);
   gap: clamp(8px, 1vw, 14px);
 }
 
 .agent-view, .agent-side { min-width: 0; min-height: 0; }
+/* The views lay out by the room the view has, not the window's width (container queries below). */
+.agent-view { container: agent-view / inline-size; }
 .agent-view > .agent-panel { height: 100%; overflow-y: auto; }
 
 .agent-side {
@@ -157,12 +160,17 @@
   gap: clamp(8px, 1vw, 14px);
 }
 
-.agent-side > .agent-feed { max-height: max(45%, calc(100% - 280px)); }
-/* An open approval needs the chat's room more than the briefs do: in a short window the
-   briefs give way so the card and Send stay on screen. */
-.agent-side:has(.approval-card) > .agent-feed { max-height: max(56px, calc(100% - 400px)); }
-.agent-side > .agent-chat { flex: 1; gap: 6px; padding: 10px; }
+/* Briefs take what they need up to a cap; the chat gets the rest, so it grows with the window.
+   The cap keeps eight brief rows at 1280x720 (100% - 280px), then grows at under half the rate
+   of the column (40% + 100px), and stops at 520px. */
+.agent-side > .agent-feed { flex: 0 1 auto; max-height: min(calc(100% - 280px), calc(40% + 100px), 520px); }
+/* An open approval needs the chat's room more than the briefs do: the briefs shrink to their
+   header and a row or two, so the card, the transcript and Send share the column. */
+.agent-side:has(.approval-card) > .agent-feed { max-height: clamp(56px, calc(100% - 560px), 150px); }
+.agent-side > .agent-chat { flex: 1 1 0; gap: 6px; padding: 10px; }
 .agent-side .chat-composer textarea { height: 2.6rem; }
+/* The transcript keeps a share of the chat panel beside an approval card (the card scrolls first). */
+.agent-side .agent-chat > .chat-log { min-height: clamp(64px, calc(50% - 150px), 200px); }
 
 .agent-panel {
   min-width: 0;
@@ -174,6 +182,12 @@
   box-shadow: var(--glass-shadow);
   overflow-wrap: anywhere;
 }
+
+/* In the window, ordinary words wrap whole; a word longer than its line still breaks. ("anywhere"
+   lets a column shrink below a word and split it: "Preference s".) Code, paths and URLs keep
+   "anywhere" where they are styled. */
+:root[data-hud3-window] .agent-panel { overflow-wrap: break-word; }
+:root[data-hud3-window] .agent-panel :is(code, .library-text[data-skill-text], .feed-context bdi) { overflow-wrap: anywhere; }
 
 .agent-panel h2 { font-size: 14px; margin-bottom: 8px; }
 .agent-panel p { color: var(--text-muted); line-height: 1.5; }
@@ -272,7 +286,8 @@
 
 .agent-view > [data-panel="work"] {
   display: grid;
-  grid-template-columns: min(310px, 38%) minmax(0, 1fr);
+  /* Neither pane gets narrower than 260px; below that the two take turns (container query below). */
+  grid-template-columns: clamp(260px, 38%, 310px) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   gap: clamp(8px, 1vw, 14px);
   padding: 0;
@@ -317,6 +332,7 @@
 .work-group [data-state="done"], .work-state[data-state="done"] { --work-state-color: var(--green); }
 
 .work-thread {
+  position: relative; /* holds .work-sr-only, which would otherwise stretch the page */
   display: grid;
   gap: 4px;
   width: 100%;
@@ -342,13 +358,22 @@
 }
 .work-thread-main {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   gap: 6px;
 }
 .work-thread .work-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.work-thread .work-when { white-space: nowrap; }
 .work-thread-meta, .work-detail-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+/* The short time ends the second line; its full form is in the title and the hidden text. */
+.work-thread .work-when { margin-inline-start: auto; white-space: nowrap; }
+.work-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .work-thread .work-status { padding: 0; border: 0; }
 .work-thread .work-thread-project, .work-detail .work-thread-project {
   padding: 0 5px;
@@ -396,6 +421,8 @@
 .work-detail .work-detail-error { color: var(--red); }
 .work-messages-heading { margin-bottom: 0; }
 .work-messages { flex: 1 0 3rem; min-height: 0; }
+/* About 75 characters a line, however wide the pane. */
+.work-message > p { max-width: 75ch; }
 .work-message { padding-inline-start: 10px; border-inline-start: 2px solid var(--border-strong); }
 .work-message + .work-message { margin-top: 10px; }
 .work-message[data-role="user"] { border-color: var(--accent-line); }
@@ -418,9 +445,30 @@
 .work-reply-actions span { color: var(--text-muted); font-size: 11px; }
 .work-reply button { margin-inline-start: auto; }
 
-@media (max-width: 540px) {
-  .work-thread-main { grid-template-columns: auto minmax(0, 1fr); }
-  .work-thread .work-when { grid-column: 2; }
+/* The detail pane before a thread is chosen (none yet, still loading, or the list failed). */
+.work-detail-empty { justify-content: center; }
+.work-detail-empty p { max-width: 46ch; margin-inline: auto; text-align: center; }
+/* A command reads as one piece: it never wraps inside itself. */
+.work-panel code { white-space: nowrap; font: 12px var(--mono); }
+
+/* A short window: the thread scrolls as one piece (header, messages, reply) instead of
+   squeezing the messages into a slot a few lines tall under a long title. */
+@media (max-height: 560px) {
+  .work-detail-content { flex: 1 0 auto; }
+  .work-messages { flex: none; overflow: visible; }
+}
+
+/* "Back" exists for the narrow layout only. */
+.work-back, .library-back { display: none; }
+
+/* A view too narrow for two 260px panes shows one at a time: the list, or the chosen thread with
+   a way back. The panes keep their state while hidden. */
+@container agent-view (max-width: 539px) {
+  .agent-view > [data-panel="work"] { grid-template-columns: minmax(0, 1fr); }
+  .work-panel[data-pane="list"] > .work-detail,
+  .work-panel[data-pane="detail"] > .work-sidebar { display: none; }
+  .work-back { display: inline-flex; flex: none; align-self: start; min-height: 32px; }
+  .work-detail { padding: 12px; }
   .work-detail h3 { font-size: 16px; }
 }
 
@@ -532,11 +580,21 @@
 
 @media (max-width: 680px) {
   .agent-top-actions { flex-wrap: wrap; justify-content: flex-end; }
+}
 
-  .agent-grid {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) minmax(0, 2.5fr);
-  }
+/* A narrow window (or a zoomed one: 1440 px at 200% is 720 px) cannot fit the view beside the side
+   column. Everything stacks in one column and the window scrolls down: the view first, about a
+   screen tall, then Briefs, then Chat at a screen's height so its card, transcript and Send are
+   on screen together. Nothing scrolls sideways. */
+@media (max-width: 760px) {
+  .agent-window { overflow-y: auto; overscroll-behavior: contain; grid-template-rows: auto auto; }
+  .agent-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; }
+  /* Rows size to their content here, not to the window (min-height: 0 would squash them). */
+  .agent-window > .agent-grid, .agent-grid > .agent-side { min-height: auto; }
+  .agent-view { height: max(440px, calc(100dvh / var(--ui-zoom, 1) - 120px)); }
+  .agent-side > .agent-feed { max-height: min(calc(70dvh / var(--ui-zoom, 1)), 520px); }
+  .agent-side:has(.approval-card) > .agent-feed { max-height: 150px; }
+  .agent-side > .agent-chat { flex: none; height: max(380px, calc(100dvh / var(--ui-zoom, 1) - 24px)); }
 }
 
 /* Feed cards sit on the pane with their controls above the brief text. The
@@ -841,7 +899,35 @@
 }
 
 .library-view[data-panel="skills"] {
-  grid-template-columns: minmax(0, min(43%, 360px)) minmax(0, 1fr);
+  grid-template-columns: clamp(260px, 43%, 360px) minmax(0, 1fr);
+}
+
+/* A mid-width view: the kinds wrap in a row above the entries, and the entry keeps the right. */
+@container agent-view (max-width: 819px) {
+  .library-view[data-panel="vault"] {
+    grid-template-columns: clamp(260px, 40%, 360px) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-areas: "kinds detail" "list detail";
+  }
+  .library-view[data-panel="vault"] > .vault-kinds { grid-area: kinds; display: flex; flex-wrap: wrap; overflow: visible; }
+  .library-view[data-panel="vault"] > .library-list { grid-area: list; }
+  .library-view[data-panel="vault"] > .library-detail { grid-area: detail; }
+  .vault-kinds .library-heading { flex-basis: 100%; }
+  .vault-kinds button { min-height: 28px; }
+}
+
+/* A narrow view: one pane at a time, the list (with the kinds above it) or the entry with a way back. */
+@container agent-view (max-width: 539px) {
+  .library-view[data-panel="vault"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "kinds" "list";
+  }
+  .library-view[data-panel="vault"][data-pane="entry"] { grid-template-rows: minmax(0, 1fr); grid-template-areas: "detail"; }
+  .library-view[data-panel="skills"] { grid-template-columns: minmax(0, 1fr); }
+  .library-view[data-pane="list"] > .library-detail,
+  .library-view[data-pane="entry"] > :is(.vault-kinds, .library-list),
+  .library-view[data-pane="detail"] > .library-list { display: none; }
+  .library-back { display: inline-flex; justify-self: start; min-height: 32px; }
 }
 
 .library-column {

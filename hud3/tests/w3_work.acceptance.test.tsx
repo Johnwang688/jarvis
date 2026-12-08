@@ -59,7 +59,9 @@ const settle = async (ms = 0) => { await act(async () => { await vi.advanceTimer
 const mount = async () => { root = createRoot(box); await act(async () => { root.render(createElement(App)); }); await settle(); };
 const workPanel = () => box.querySelector<HTMLElement>('[data-panel="work"]')!;
 const items = () => [...workPanel().querySelectorAll<HTMLElement>("li")];
-const row = (li: HTMLElement) => [".work-title", ".work-thread-project", ".work-status", ".work-when"].map((s) => li.querySelector(s)?.textContent);
+// The row shows a short time; its full form is the title and the hidden text.
+const row = (li: HTMLElement) => [...[".work-title", ".work-thread-project", ".work-status", ".work-when"].map((s) => li.querySelector(s)?.textContent),
+  li.querySelector(".work-when")?.getAttribute("title"), li.querySelector(".work-sr-only")?.textContent];
 const workCalls = () => calls.filter((c) => c.url === WORK);
 const text = () => workPanel().querySelector(".work-sidebar > p")?.textContent;
 
@@ -74,10 +76,11 @@ describe("the Work panel", () => {
     const groups = [...workPanel().querySelectorAll<HTMLElement>(".work-group")];
     expect(groups.map((g) => g.querySelector("h3")?.textContent)).toEqual(["Needs you", "Running", "Done"]);
     expect(groups.map((g) => [...g.querySelectorAll<HTMLElement>("li")].map(row))).toEqual([
-      [["Title t-2", "beta", "waiting on you", "10 min ago"]],
-      [["Title t-1", "alpha", "running", "42 s ago"]],
-      [["Title t-5", "beta", "failed", "15 s ago"], ["Title t-3", "alpha", "completed", "2 h 1 min ago"],
-        ["Title t-4", "gone", "failed", "1 d 2 h ago"]],
+      [["Title t-2", "beta", "waiting on you", "10m", "Updated 10 min ago", "updated 10 min ago"]],
+      [["Title t-1", "alpha", "running", "42s", "Updated 42 s ago", "updated 42 s ago"]],
+      [["Title t-5", "beta", "failed", "15s", "Updated 15 s ago", "updated 15 s ago"],
+        ["Title t-3", "alpha", "completed", "2h", "Updated 2 h 1 min ago", "updated 2 h 1 min ago"],
+        ["Title t-4", "gone", "failed", "1d", "Updated 1 d 2 h ago", "updated 1 d 2 h ago"]],
     ]);
     expect(items().map((li) => li.dataset.state)).toEqual(["waiting", "running", "error", "done", "error"]);
   });

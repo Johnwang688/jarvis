@@ -53,7 +53,8 @@ it("keeps project threads and excludes message threads from Work", async () => {
   const row = groups[0].querySelector("button[data-thread-id]")!;
   expect([".work-title", ".work-thread-project", ".work-status", ".work-when"]
     .map((selector) => row.querySelector(selector)?.textContent))
-    .toEqual([thread.title, "alpha", "running", "5 s ago"]);
+    .toEqual([thread.title, "alpha", "running", "5s"]);
+  expect(row.querySelector(".work-when")?.getAttribute("title")).toBe("Updated 5 s ago");
   expect(row.getAttribute("aria-pressed")).toBe("true");
   expect(host.textContent).not.toContain("Evening wrap-up");
 });
@@ -84,7 +85,9 @@ it("clamps a future update to zero and reports day-old updates in days and hours
     { ...thread, thread_id: "older", started_at: now / 1000 - 100_000, updated_at: now / 1000 - 93_600 },
   ] }));
   await mount();
-  expect([...host.querySelectorAll(".work-when")].map((item) => item.textContent)).toEqual(["0 s ago", "1 d 2 h ago"]);
+  expect([...host.querySelectorAll(".work-when")].map((item) => item.textContent)).toEqual(["0s", "1d"]);
+  expect([...host.querySelectorAll(".work-sr-only")].map((item) => item.textContent))
+    .toEqual(["updated 0 s ago", "updated 1 d 2 h ago"]);
 });
 
 it("removes all bidi controls from a title without dropping its row", async () => {

@@ -76,6 +76,23 @@ class Layout(window.Window):
                 self.assertLessEqual(right, width + 1)
                 self.assertLessEqual(bottom, height + 1)
 
+    def assert_stacked(self, seen, *, panes):
+        """A narrow window: one column that scrolls down inside the window, never sideways, and
+        never the page itself. Work comes first, then Briefs, then Chat, each full width."""
+        width, height = seen["view"]
+        self.assertLessEqual(seen["page"][0], width, "the page scrolls sideways")
+        self.assertLessEqual(seen["page"][1], height, "the page scrolls (the window should)")
+        scroll_width, client_width, _, _ = seen["window"]
+        self.assertLessEqual(scroll_width, client_width + 1, "the window overflows sideways")
+        boxes = [seen["panels"][name] for name in panes]
+        for name, (left, top, right, bottom) in zip(panes, boxes):
+            with self.subTest(view=seen["view"], box=name):
+                self.assertGreaterEqual(right - left, 260, "a pane is too narrow to use")
+                self.assertGreaterEqual(left, -1)
+                self.assertLessEqual(right, width + 1)
+        for (_, _, _, above), (_, below, _, _) in zip(boxes, boxes[1:]):
+            self.assertLessEqual(above, below + 1, "the panes should stack in order")
+
     def test_a_full_window_never_scrolls_the_page(self):
         self.fill()
         for width, height in SIZES:
@@ -233,7 +250,14 @@ class Layout(window.Window):
         for width, height in (*SIZES, (390, 844)):
             with self.subTest(view=(width, height)):
                 seen = self.measure(width, height, "work")
-                self.assert_one_screen(seen, inside=("chat", "briefs", "status", "work"))
+                if width < 760:
+                    # Narrow: the column stacks and the window scrolls down (WCAG 1.4.10 reflow).
+                    self.assert_stacked(seen, panes=("work", "briefs", "chat"))
+                    # The list is not squeezed beside the detail: they take turns (141 px before).
+                    self.assertGreaterEqual(panel.locator(".work-sidebar").evaluate(
+                        "el => el.getBoundingClientRect().width"), 260)
+                else:
+                    self.assert_one_screen(seen, inside=("chat", "briefs", "status", "work"))
                 scroll, client = scroll_list.evaluate("el => [el.scrollHeight, el.clientHeight]")
                 self.assertGreater(client, 0, "the list has no room")
                 self.assertGreater(scroll, client, "the list should scroll inside the Work panel")

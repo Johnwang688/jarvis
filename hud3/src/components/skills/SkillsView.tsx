@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { apiFetch } from "../../api";
 import { span } from "../../Status";
+import { focusAfterSwap } from "../paneFocus";
 
 interface Skill {
   name: string;
@@ -42,6 +43,8 @@ export function SkillsView() {
   const [skills, setSkills] = useState<Skill[] | null>(null);
   const [listError, setListError] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
+  // A narrow view shows the list or the skill, one at a time; a wide view shows both and ignores this.
+  const [pane, setPane] = useState<"list" | "detail">("list");
   const [text, setText] = useState<string | null>(null);
   const [readError, setReadError] = useState("");
   const readRequest = useRef<AbortController | null>(null);
@@ -69,6 +72,8 @@ export function SkillsView() {
     const request = new AbortController();
     readRequest.current = request;
     setSelected(name);
+    setPane("detail");
+    focusAfterSwap(document, '[data-panel="skills"] .library-back');
     setText(null);
     setReadError("");
     try {
@@ -89,7 +94,7 @@ export function SkillsView() {
   const now = Date.now() / 1000;
 
   return (
-    <section className="library-view" data-panel="skills" aria-labelledby="panel-skills">
+    <section className="library-view" data-panel="skills" data-pane={selected ? pane : "list"} aria-labelledby="panel-skills">
       <div className="agent-panel library-column library-list">
         <h2 className="library-heading" id="panel-skills">Skills</h2>
         {listError && <p role="status">{listError}</p>}
@@ -109,6 +114,10 @@ export function SkillsView() {
         ))}
       </div>
       <div className="agent-panel library-column library-detail" role="region" aria-label="Skill text">
+        {selected && <button type="button" className="library-back" onClick={() => {
+          setPane("list");
+          focusAfterSwap(document, '[data-panel="skills"] .library-card[aria-pressed="true"]');
+        }}>Back to skills</button>}
         {selected ? <h2>{selected}</h2> : <p>Select a skill to read it.</p>}
         {selected && text === null && !readError && <p role="status">Loading skill…</p>}
         {readError && <p role="status">{readError}</p>}

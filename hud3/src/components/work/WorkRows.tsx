@@ -1,4 +1,4 @@
-import { span } from "../../Status";
+import { shortSpan, span } from "../../Status";
 import type { WorkResult, WorkThread } from "./workApi";
 
 export function WorkNotice({ work }: { work: Extract<WorkResult, string> | undefined }) {
@@ -24,14 +24,16 @@ export function WorkRow({ thread, state, label, age, showProject = false, select
       <li className="work-row" data-state={state}>
         <button type="button" className="work-thread" data-thread-id={thread.thread_id}
           aria-pressed={selection.active} onClick={() => selection.select(thread.thread_id)}>
+          {/* The title has the whole first line; the time is short and sits at the end of the second. */}
           <span className="work-thread-main">
             <span className="work-dot" aria-hidden="true" />
             <bdi className="work-title">{workTitle(thread.title)}</bdi>
-            <span className="work-when">{span(age)} ago</span>
           </span>
           <span className="work-thread-meta">
             <span className="work-thread-project">{thread.project}</span>
             <span className="work-status">{label}</span>
+            <span className="work-when" title={`Updated ${span(age)} ago`} aria-hidden="true">{shortSpan(age)}</span>
+            <span className="work-sr-only">updated {span(age)} ago</span>
           </span>
         </button>
       </li>

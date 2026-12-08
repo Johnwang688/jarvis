@@ -7,6 +7,10 @@
   overflow-y: auto;
 }
 
+/* In the window's side column the card takes the room the transcript's minimum leaves (see
+   hud3.css), so the title and what will run, and where, show beside the buttons. */
+.agent-side .agent-chat > .approval-card { max-height: none; }
+
 .approval-card {
   display: grid;
   align-content: start;
@@ -45,6 +49,11 @@
   align-items: center;
   gap: 6px;
 }
+
+/* In the window the timer shares the buttons' line when it fits, which leaves a row for the card. */
+.agent-side .approval-header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.agent-side .approval-header > .approval-wait { flex: 1 1 9rem; }
+.agent-side .approval-header > :not(.approval-actions, .approval-wait) { flex-basis: 100%; }
 
 .approval-wait {
   justify-content: space-between;

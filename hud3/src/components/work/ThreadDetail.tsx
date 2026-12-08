@@ -4,9 +4,11 @@ import { statusLabel } from "./WorkList";
 import { workTitle } from "./WorkRows";
 import { useThreadDetail } from "./useThreadDetail";
 
-export function ThreadDetail({ threadId, revision, children }: {
+export function ThreadDetail({ threadId, revision, onBack, children }: {
   threadId: string;
   revision: number;
+  /** Back to the list, for a view too narrow to show both; the CSS shows the button only then. */
+  onBack?(): void;
   children: ReactNode;
 }) {
   const { detail, error } = useThreadDetail(threadId, revision);
@@ -14,6 +16,7 @@ export function ThreadDetail({ threadId, revision, children }: {
 
   return (
     <section className="work-detail" data-detail aria-label="Thread detail">
+      {onBack && <button type="button" className="work-back" onClick={onBack}>Back to threads</button>}
       <div className="work-detail-content">
         {error && <p className="work-detail-error" role="status">{error}</p>}
         {!detail || !status ? (
