@@ -108,7 +108,7 @@ export function SkillsView() {
             <span className="library-muted library-summary">{skill.description}</span>
             <meter className="skill-meter" max={maxUses} value={skill.uses} aria-hidden="true" />
             <span className="library-row"><span className="library-muted">
-              {skill.last_used === null ? "never" : `last used ${span(now - skill.last_used)} ago`}
+              {skill.last_used === null ? "never used" : `last used ${span(now - skill.last_used)} ago`}
             </span>{skill.status !== "active" && <span className="library-tag">{skill.status}</span>}</span>
           </button>
         ))}

@@ -204,7 +204,7 @@ class VoiceWindow(unittest.TestCase):
         self.expect(wait).to_have_value("525")
         for attribute, value in (("min", "300"), ("max", "1000"), ("step", "50")):
             self.expect(wait).to_have_attribute(attribute, value)
-        hint = "Shorter replies sooner, but may cut you off if you pause."
+        hint = "A shorter wait replies sooner but may cut you off when you pause."
         self.expect(self.details.get_by_text(hint, exact=True)).to_be_visible()
         self.expect(wait).to_have_accessible_description(hint)
 

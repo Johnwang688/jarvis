@@ -40,8 +40,8 @@ describe("the Work detail pane before a thread is chosen", () => {
 
   it.each([
     ["loading", undefined, "Loading threads"],
-    ["unreachable", "unreachable" as const, "couldn't load"],
-    ["unreadable", "unreadable" as const, "couldn't load"],
+    ["unreachable", "unreachable" as const, "Couldn't load"],
+    ["unreadable", "unreadable" as const, "Couldn't load"],
   ])("renders a message while %s", (_, work, text) => {
     expect(detail(work)?.textContent).toContain(text);
   });

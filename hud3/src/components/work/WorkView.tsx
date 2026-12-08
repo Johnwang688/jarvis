@@ -12,7 +12,7 @@ const THREAD_KEY = "hud3.thread";
 function DetailPlaceholder({ work, filter }: { work: WorkResult | undefined; filter: WorkFilter }) {
   let text;
   if (work === undefined) text = <p role="status">Loading threads…</p>;
-  else if (typeof work === "string") text = <p className="load-error">The work list couldn't load, so there is no thread to show. Retrying…</p>;
+  else if (typeof work === "string") text = <p className="load-error">Couldn't load the work list. Retrying…</p>;
   else if (!work.projects.length && !work.threads.some((thread) => !thread.message)) {
     text = <p>Register a project with <code>jarvis work add</code>. Its coding threads show here, with their latest messages and a reply box.</p>;
   } else if (filter === "needs-you") text = <p>Nothing needs you. Threads waiting on you show here.</p>;
