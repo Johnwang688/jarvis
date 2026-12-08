@@ -197,7 +197,8 @@ export function VaultView() {
         {kinds.map(([value, label]) => (
           <button key={value} type="button" aria-pressed={kind === value} disabled={writing}
             onClick={() => setKind(value)}>
-            {label}<span className="vault-count">{(value === "all" ? rows?.length : counts.get(value)) ?? 0}</span>
+            {/* No counts until the list has loaded: zeros during a load error read as an empty vault. */}
+            {label}{rows && <span className="vault-count">{(value === "all" ? rows.length : counts.get(value)) ?? 0}</span>}
           </button>
         ))}
       </nav>
@@ -205,7 +206,7 @@ export function VaultView() {
         <h2 className="library-heading" id="panel-vault">Vault</h2>
         <input type="search" aria-label="Search memory" placeholder="Search memory…" value={query}
           onInput={(event) => setQuery(event.currentTarget.value)} />
-        {listError && <p role="status">{listError}</p>}
+        {listError && <p className="load-error" role="status">{listError}</p>}
         {!rows && !listError && <p role="status">Loading vault…</p>}
         {rows && !filtered.length && <p>No matching entries.</p>}
         {filtered.map((row) => row.readable ? (

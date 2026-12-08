@@ -170,7 +170,7 @@ export function VoicePanel() {
         <h2 id="panel-voice">Voice</h2>
         {state && <span className="voice-state" data-state={state}>{STATES[state]}</span>}
       </div>
-      {unreachable && <p className="voice-error" role="status">Voice status is unavailable.</p>}
+      {unreachable && <p className="voice-error load-error" role="status">Voice status is unavailable.</p>}
       {!snapshot && !unreachable && <p>Checking…</p>}
       {snapshot && (
         <>

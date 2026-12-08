@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { surface } from "../../api";
 import { BriefCard, type BriefDraft } from "./BriefCard";
 import { FeedMessages } from "./FeedMessages";
@@ -13,9 +13,16 @@ const filters = [
   ["all", "All"],
 ] as const;
 
-export function FeedPanel({ work, onDecisionsChange }: { work?: WorkResult; onDecisionsChange?(count: number): void }) {
+export function FeedPanel({ work, onDecisionsChange, showDecisions = 0 }: {
+  work?: WorkResult;
+  onDecisionsChange?(count: number): void;
+  /** Bumped by the window's "need you" button: show the Decisions filter from its top. */
+  showDecisions?: number;
+}) {
   const { snapshot, error, pending, writeErrors, write } = useFeed();
   const [filter, setFilter] = useState<BriefKind | "all">("all");
+  const panelRef = useRef<HTMLElement>(null);
+  const [toTop, setToTop] = useState(0);
   const [drafts, setDrafts] = useState<ReadonlyMap<string, BriefDraft>>(new Map());
   const matches = (brief: Brief) => filter === "all" || filter === brief.kind;
   const briefs = snapshot?.briefs.filter(matches) ?? [];
@@ -29,6 +36,23 @@ export function FeedPanel({ work, onDecisionsChange }: { work?: WorkResult; onDe
   const panel = phone ? "feed" : "briefs";
 
   useEffect(() => { onDecisionsChange?.(decisions); }, [decisions, onDecisionsChange]);
+
+  useEffect(() => {
+    if (!showDecisions) return;
+    setFilter("decision");
+    setToTop((count) => count + 1);
+  }, [showDecisions]);
+
+  // After the filter has rendered: the list from its top, with the first decision in view.
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (!toTop || !panel) return;
+    panel.scrollTop = 0;
+    const first = panel.querySelector<HTMLElement>(".feed-list > .feed-card");
+    const view = panel.getBoundingClientRect();
+    const box = first?.getBoundingClientRect();
+    if (box && view.height > 0 && box.top >= view.bottom) panel.scrollTop = Math.max(0, box.top - view.top - 8);
+  }, [toTop]);
 
   function setDraft(id: string, draft: BriefDraft | null) {
     setDrafts((current) => {
@@ -46,10 +70,10 @@ export function FeedPanel({ work, onDecisionsChange }: { work?: WorkResult; onDe
   );
 
   return (
-    <section className="agent-panel agent-feed" data-panel={panel} aria-labelledby={`panel-${panel}`}>
+    <section ref={panelRef} className="agent-panel agent-feed" data-panel={panel} aria-labelledby={`panel-${panel}`}>
       <h2 id={`panel-${panel}`}>{phone ? "Feed" : "Briefs"}</h2>
       <FeedMessages work={work} />
-      {error && <p className="feed-error" role="status">{error}</p>}
+      {error && <p className="feed-error load-error" role="status">{error}</p>}
       {!snapshot && !error && <p role="status">Loading briefs…</p>}
       {(populated || drafts.size > 0) && (
         <div className="feed-filters" role="group" aria-label="Filter briefs">

@@ -97,7 +97,7 @@ export function SkillsView() {
     <section className="library-view" data-panel="skills" data-pane={selected ? pane : "list"} aria-labelledby="panel-skills">
       <div className="agent-panel library-column library-list">
         <h2 className="library-heading" id="panel-skills">Skills</h2>
-        {listError && <p role="status">{listError}</p>}
+        {listError && <p className="load-error" role="status">{listError}</p>}
         {!skills && !listError && <p role="status">Loading skills…</p>}
         {skills?.length === 0 && <p>No skills yet.</p>}
         {skills?.map((skill) => (
@@ -120,7 +120,7 @@ export function SkillsView() {
         }}>Back to skills</button>}
         {selected ? <h2>{selected}</h2> : <p>Select a skill to read it.</p>}
         {selected && text === null && !readError && <p role="status">Loading skill…</p>}
-        {readError && <p role="status">{readError}</p>}
+        {readError && <p className="load-error" role="status">{readError}</p>}
         {text !== null && <pre className="library-text" data-skill-text>{text}</pre>}
       </div>
     </section>

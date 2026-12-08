@@ -2,8 +2,9 @@ import { shortSpan, span } from "../../Status";
 import type { WorkResult, WorkThread } from "./workApi";
 
 export function WorkNotice({ work }: { work: Extract<WorkResult, string> | undefined }) {
-  if (work === "unreachable") return <p>T3 threads are not reachable.</p>;
-  if (work === "unreadable") return <p>T3 threads could not be read.</p>;
+  // load-error: the one red style every panel's load failure shares (hud3.css).
+  if (work === "unreachable") return <p className="load-error">T3 threads are not reachable.</p>;
+  if (work === "unreadable") return <p className="load-error">T3 threads could not be read.</p>;
   return <p>Checking…</p>;
 }
 

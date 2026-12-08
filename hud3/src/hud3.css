@@ -8,7 +8,12 @@
   --border-strong: rgba(255, 255, 255, .20);
   --text: #e4e9ec;
   --text-2: #c3cdd2;
-  --text-muted: #8a9aa2;
+  /* Muted 11-12px text keeps about 5.8:1 on the lightest surface it sits on (the approval card and
+     the voice pop-up, --glass-float under the sheen) and on a selected thread row. The plan's
+     starting value #8a9aa2 fell to 4.5:1 there. */
+  --text-muted: #9eadb4;
+  /* A static tag's chip: a darker tint, so muted text on it gains contrast instead of losing it. */
+  --tag-tint: rgba(0, 0, 0, .28);
 }
 
 /* Dim both the still wash and the fluid canvas over the same body base. */
@@ -62,12 +67,6 @@
   color: var(--accent-hi);
 }
 
-.agent-window :is(.agent-tabs button, .agent-top-actions button, .agent-view, .work-filters button):focus-visible {
-  outline: 2px solid var(--accent-hi);
-  outline-offset: 2px;
-}
-
-.agent-view:focus-visible { outline-offset: -2px; }
 .agent-top-actions { margin-inline-start: auto; gap: 8px; }
 .agent-top-actions > button, .agent-voice-control > button { min-height: 32px; white-space: nowrap; }
 
@@ -256,7 +255,7 @@
 }
 
 .work-project + .work-project { margin-top: 10px; }
-.work-project h3 { color: var(--text-2); font: 600 11px var(--mono); }
+.work-project h3 { color: var(--text-2); font: 11px var(--mono); } /* Geist Mono is loaded at 400 only */
 .work-project ul { list-style: none; }
 
 .work-row {
@@ -346,16 +345,13 @@
   border-color: var(--amber-line);
   background: var(--amber-soft);
 }
+/* Selected: a lighter surface and a bar down the leading edge, no ring. Focus is the window's one
+   outline (end of file), so a selected row and a focused row never look alike. */
 .work-group .work-thread[aria-pressed="true"] {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px var(--accent-line);
+  background: linear-gradient(var(--raise-hi), var(--raise-hi)), var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 .work-group .work-thread:hover { border-color: var(--accent-hi); }
-.work-thread:focus-visible, .work-messages:focus-visible, .work-reply :is(button, textarea):focus-visible {
-  outline: 2px solid var(--accent-hi);
-  outline-offset: -2px;
-}
 .work-thread-main {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -390,7 +386,7 @@
 .work-detail { gap: 10px; padding: clamp(10px, 1.5vw, 20px); }
 .work-detail-content { display: flex; flex: 1; flex-direction: column; gap: 10px; min-height: 0; }
 .work-detail-header { display: grid; gap: 8px; }
-.work-detail h3 { font-size: 20px; font-weight: 650; line-height: 1.25; }
+.work-detail h3 { font-size: 20px; font-weight: 600; line-height: 1.25; } /* loaded weights: 400, 600, 700 */
 .work-state {
   display: inline-flex;
   align-items: center;
@@ -472,13 +468,20 @@
   .work-detail h3 { font-size: 16px; }
 }
 
+/* The pop-up floats over the thread text, so it is a floating layer like v2's (theme.css, "floating
+   layers"): --glass-float over a real blur, and the opaque --bg-2 where backdrop-filter is missing. */
 .agent-voice-popover .voice-panel {
   max-height: min(460px, 70dvh);
   overflow-y: auto;
   padding: 10px 12px;
-  background: var(--glass-sheen), var(--glass-solid);
+  background: var(--glass-sheen), var(--glass-float);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
   border-color: var(--border-strong);
   font-size: 12px;
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .agent-voice-popover .voice-panel { background: var(--glass-sheen), var(--bg-2); }
 }
 
 .voice-top, .voice-helper, .voice-last-line, .voice-mic {
@@ -495,14 +498,14 @@
 .voice-top h2 { margin: 0; }
 .voice-state {
   padding: 2px 7px;
-  border: 1px solid var(--rim);
   border-radius: var(--radius-btn);
+  background: var(--tag-tint);
   color: var(--accent-hi);
 }
 .voice-state[data-state="resting"] { color: var(--text-muted); }
-.voice-state[data-state="asking"] { color: var(--amber); border-color: var(--amber-line); }
+.voice-state[data-state="asking"] { color: var(--amber); background: var(--amber-soft); }
 .voice-state[data-state="unavailable"], .voice-panel .voice-error { color: var(--red); }
-.voice-helper small { color: var(--text-muted); font-size: 10px; }
+.voice-panel small { color: var(--text-muted); font-size: 11px; }
 .voice-panel button, .voice-panel input[type="number"] {
   min-height: 26px;
   padding: 2px 7px;
@@ -515,10 +518,6 @@
 .voice-panel button, .voice-panel summary { cursor: pointer; }
 .voice-helper button { padding-inline: 5px; }
 .voice-panel button[aria-disabled="true"] { opacity: 0.65; cursor: default; }
-.voice-panel :is(button, input, summary):focus-visible {
-  outline: 2px solid var(--accent-hi);
-  outline-offset: 2px;
-}
 .voice-panel .voice-engines { font-size: 11px; }
 .voice-last h3 { font-size: 12px; white-space: nowrap; }
 .voice-last small { color: var(--text-muted); white-space: nowrap; }
@@ -538,8 +537,7 @@
   padding: 4px;
 }
 .voice-recent, .voice-settings { border-top: 1px solid var(--rim); }
-.voice-panel summary { padding: 4px 0; }
-.voice-details > summary { padding-block: 2px; }
+.voice-panel summary { padding: 5px 0; } /* 24px+ targets (WCAG 2.5.8) */
 .voice-turn { margin-inline-start: 8px; min-width: 0; }
 .voice-turn summary > span {
   display: inline-block;
@@ -993,11 +991,6 @@
   color: var(--accent-hi);
 }
 
-.library-view :is(button, input, textarea, select):focus-visible {
-  outline: 2px solid var(--accent-hi);
-  outline-offset: -2px;
-}
-
 .library-row {
   display: flex;
   flex-wrap: wrap;
@@ -1010,8 +1003,8 @@
 .library-tag {
   justify-self: start;
   padding-inline: 5px;
-  border: 1px solid var(--rim);
   border-radius: 5px;
+  background: var(--tag-tint);
   color: var(--text-muted);
   font-size: 11px;
 }
@@ -1050,7 +1043,7 @@
 .library-detail .vault-error { color: var(--red); }
 
 .skill-uses { white-space: nowrap; }
-.library-card[data-status="stale"] { opacity: .75; }
+/* A stale skill says so in its tag; the card is not dimmed (that took its 11px text under 4.5:1). */
 .skill-meter {
   appearance: none;
   display: block;
@@ -1065,6 +1058,66 @@
 .skill-meter::-webkit-meter-bar { border: 0; height: 100%; background: transparent; }
 .skill-meter::-webkit-meter-optimum-value { background: var(--accent); }
 .skill-meter::-moz-meter-bar { background: var(--accent); }
+
+/* ---- Window-only rules that differ from the phone page, which shares the classes above ---- */
+
+/* One focus style in the window: a 2px outline 2px outside the control, on every surface. It replaces
+   theme.css's box-shadow ring and the 1px outlines on feed cards and approval cards. Selection is drawn
+   differently (a surface step and an inset bar), so focus never reads as selection. */
+:root[data-hud3-window] :focus-visible {
+  outline: 2px solid var(--accent-hi);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+:root[data-hud3-window] :is(input, textarea, select):focus { box-shadow: none; }
+:root[data-hud3-window] :is(.feed-card.feed-priority, .approval-card):focus-visible { box-shadow: var(--glass-shadow); }
+:root[data-hud3-window] .work-group .work-thread[aria-pressed="true"]:focus-visible { box-shadow: inset 3px 0 0 var(--accent); }
+/* A card around a focused control is not itself focused. */
+:root[data-hud3-window] .feed-card:has(:focus-visible):not(:focus-visible) { outline: none; }
+/* Tab scrolls a control into view with room for its ring, so a scroller's edge never cuts the ring. */
+:root[data-hud3-window] :is(button, a[href], input, textarea, select, summary, [tabindex]) { scroll-margin: 6px; }
+/* Scrollers with nothing focusable inside take focus themselves (Chrome): the approval card's lists. */
+:root[data-hud3-window] :is(.approval-summary, .approval-details dl, .chat-log, .library-text) { scroll-margin: 6px; }
+/* Controls that fill a scroller get 4px of room for the ring on every side; the negative margin
+   keeps the layout where it was. */
+:root[data-hud3-window] :is(.work-sidebar .work-list, .work-detail-content) {
+  margin: -4px;
+  padding: 4px;
+}
+
+/* A panel that failed to load says so the same way everywhere: red text on the panel, no band.
+   (The briefs panel's own load error is .feed-error, so it is listed too.) */
+:root[data-hud3-window] :is(.load-error, .agent-feed > .feed-error, .agent-chat > .chat-error) {
+  color: var(--red);
+  background: none;
+}
+
+/* Static tags are labels, not controls: no 1px rim (only buttons and inputs have one), a faint tint
+   instead. State colours keep their meaning: amber waiting, cyan running, red failed. */
+:root[data-hud3-window] .work-status { padding: 0; border: 0; }
+:root[data-hud3-window] :is(.work-thread, .work-detail) .work-thread-project {
+  border: 0;
+  background: var(--tag-tint);
+}
+:root[data-hud3-window] .feed-chips span { border: 0; background: var(--tag-tint); }
+:root[data-hud3-window] .feed-chips .feed-waiting { background: var(--amber-soft); }
+:root[data-hud3-window] .work-state { border: 0; background: var(--tag-tint); }
+:root[data-hud3-window] .work-state[data-state="waiting"] { background: var(--amber-soft); }
+
+/* Targets at least 24px tall (WCAG 2.5.8) without taller rows: padding grows the hit area and an
+   equal negative margin gives the room back. */
+:root[data-hud3-window] .feed-card[data-collapsed] .feed-toggle {
+  position: relative;
+  z-index: 1;
+  padding-block: 5px;
+  margin-block: -5px;
+}
+:root[data-hud3-window] :is(.feed-context, .approval-details, .chat-auto) summary {
+  position: relative;
+  z-index: 1;
+  padding-block: 5px;
+  margin-block: -5px;
+}
 
 /* G2 corners (squircle) for the desktop window only; phone.html shares this file without the marker.
    A squircle at the same radius reads tighter than a circular arc, so the radii rise with it (about

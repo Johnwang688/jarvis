@@ -74,6 +74,8 @@ export default function App() {
   const [boot] = useState(bootAllowed);
   const [{ tab, filter }, setView] = useState(readView);
   const [decisions, setDecisions] = useState(0);
+  // Each press of "need you" asks Briefs to show its decisions too: the count is both lists.
+  const [showDecisions, setShowDecisions] = useState(0);
   const tabButtons = useRef<(HTMLButtonElement | null)[]>([]);
   const waiting = work && typeof work !== "string" ? work.threads.filter(needsOwner).length : 0;
   const needsYou = waiting + decisions;
@@ -117,7 +119,10 @@ export default function App() {
         </div>
         <div className="agent-top-actions">
           {needsYou > 0 && <button type="button" className="agent-needs-you"
-            onClick={() => setView({ tab: "work", filter: "needs-you" })}>{needsYou} need you</button>}
+            onClick={() => {
+              setView({ tab: "work", filter: "needs-you" });
+              if (decisions > 0) setShowDecisions((count) => count + 1);
+            }}>{needsYou} need you</button>}
           <VoiceControl />
           <section className="agent-statusbar" data-panel="status" aria-labelledby="panel-status">
             <h2 id="panel-status">Status</h2>
@@ -139,7 +144,7 @@ export default function App() {
           )}
         </div>
         <div className="agent-side">
-          <FeedPanel work={work} onDecisionsChange={setDecisions} />
+          <FeedPanel work={work} onDecisionsChange={setDecisions} showDecisions={showDecisions} />
           <ChatPanel onApprovalsChange={setApprovals} />
         </div>
       </div>

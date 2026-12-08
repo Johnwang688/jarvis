@@ -126,13 +126,13 @@ it("offers no Close while an answer is being written", async () => {
   expect([...decisions.querySelectorAll("button")].some((item) => item.textContent === "Close")).toBe(false);
 });
 
-it("says to read the details first on a locked decision with a proposal", async () => {
+it("offers Show details on a locked decision with a proposal", async () => {
   serve([{ ...brief, proposal_id: "proposal-fixture" }]);
   await phone.mount();
   await phone.openDecision();
   const decisions = phone.box.querySelector<HTMLDivElement>("#phone-chat .phone-decisions")!;
   expect(phone.box.querySelector(".phone-lock")?.textContent).toBe("Locked");
-  expect(phone.button("Read the details first", decisions).disabled).toBe(true);
+  expect(phone.button("Show details", decisions).disabled).toBe(false);
   expect(phone.button("Unlock to edit", decisions).disabled).toBe(true);
 });
 

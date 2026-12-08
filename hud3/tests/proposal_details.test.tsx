@@ -81,7 +81,8 @@ describe("feed proposal details", () => {
       expect(callsTo("/proposal")).toHaveLength(0);
       await click(button(title));
       expect(callsTo("/proposal")).toHaveLength(0);
-      expect(button("Read the details first").disabled).toBe(true);
+      expect(button("Show details").disabled).toBe(false);
+      expect(button("Approve")).toBeUndefined();
       expect(button("Edit").disabled).toBe(true);
       expect(button("Other…").disabled).toBe(false);
       expect(button("Not now").disabled).toBe(false);
@@ -100,14 +101,15 @@ describe("feed proposal details", () => {
       expect(callsTo("/proposal")).toEqual([["/v3/owner/proposal", expect.objectContaining({
         method: "POST", body: JSON.stringify({ id: brief.id }),
       })]]);
-      expect(button("Read the details first").disabled).toBe(true);
+      expect(button("Loading details…").disabled).toBe(true);
       expect(button("Edit").disabled).toBe(true);
       await act(async () => respond(json({ proposal: { ...proposal, action: { ...proposal.action, tool } } })));
       expect(button("Approve").disabled).toBe(false);
       expect(button("Edit").disabled).toBe(false);
       await toggleDetails();
       expect(disclosure().open).toBe(false);
-      expect(button("Read the details first").disabled).toBe(true);
+      expect(button("Show details").disabled).toBe(false);
+      expect(button("Approve")).toBeUndefined();
       expect(button("Edit").disabled).toBe(true);
       await toggleDetails();
       expect(disclosure().open).toBe(true);
@@ -116,6 +118,46 @@ describe("feed proposal details", () => {
       expect(callsTo("/proposal")).toHaveLength(1);
     },
   );
+
+  it("opens the details from Show details, under the answers, and only then offers Approve", async () => {
+    let respond!: (response: Response) => void;
+    await mount(() => new Promise<Response>((resolve) => { respond = resolve; }));
+    await click(button(title));
+    const article = box.querySelector("article")!;
+    // The details sit directly under the answers, above the rest of the brief.
+    expect(article.querySelector(".feed-actions + .feed-proposal")).toBe(disclosure());
+    expect(disclosure().open).toBe(false);
+    await click(button("Show details"));
+    expect(disclosure().open).toBe(true);
+    expect(callsTo("/proposal")).toHaveLength(1);
+    expect(button("Loading details…").disabled).toBe(true);
+    expect(callsTo("/feed/answer")).toHaveLength(0);
+    await act(async () => respond(json({ proposal })));
+    expect(button("Approve").disabled).toBe(false);
+    expect(button("Approve").getAttribute("aria-keyshortcuts")).toBe("A");
+    // Focus lands on the details, not on the button that has just become Approve.
+    expect(document.activeElement).toBe(disclosure().querySelector("summary"));
+    expect(callsTo("/feed/answer")).toHaveLength(0);
+    // The second press of a double-click on Show details is never an approval.
+    await act(async () => button("Approve").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 })));
+    expect(callsTo("/feed/answer")).toHaveLength(0);
+  });
+
+  it("retries a failed load from Retry details", async () => {
+    const details = vi.fn<() => Promise<Response>>()
+      .mockResolvedValueOnce(json({ error: markup }, 503))
+      .mockResolvedValueOnce(json({ proposal }));
+    await mount(details);
+    await click(button(title));
+    await click(button("Show details"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(button("Retry details").disabled).toBe(false);
+    await click(button("Retry details"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(disclosure().open).toBe(true);
+    expect(button("Approve").disabled).toBe(false);
+    expect(callsTo("/proposal")).toHaveLength(2);
+  });
 
   it("caches details that finish loading while collapsed and gates actions until reopened", async () => {
     let respond!: (response: Response) => void;
@@ -126,7 +168,8 @@ describe("feed proposal details", () => {
     await toggleDetails();
     await act(async () => respond(json({ proposal })));
     expect(disclosure().open).toBe(false);
-    expect(button("Read the details first").disabled).toBe(true);
+    expect(button("Show details").disabled).toBe(false);
+    expect(button("Approve")).toBeUndefined();
     expect(button("Edit").disabled).toBe(true);
 
     const row = box.querySelector("article")!;
@@ -144,7 +187,8 @@ describe("feed proposal details", () => {
     await click(button(title));
     await click(button(title));
     expect(disclosure().open).toBe(false);
-    expect(button("Read the details first").disabled).toBe(true);
+    expect(button("Show details").disabled).toBe(false);
+    expect(button("Approve")).toBeUndefined();
     expect(button("Edit").disabled).toBe(true);
   });
 
@@ -165,19 +209,20 @@ describe("feed proposal details", () => {
   });
 
   it.each([
-    ["conflict", async () => json({ error: markup }, 409), "This proposal changed. It cannot be approved."],
-    ["network error", async () => { throw new Error(markup); }, "Could not load proposal details."],
-    ["malformed response", async () => json({ proposal: { ...proposal, action: {} } }), "Could not load proposal details."],
-    ["missing action", async () => json({ proposal: { ...proposal, action: null } }), "Could not load proposal details."],
+    ["conflict", async () => json({ error: markup }, 409), "This proposal changed. It cannot be approved.", "Proposal changed"],
+    ["network error", async () => { throw new Error(markup); }, "Could not load proposal details.", "Retry details"],
+    ["malformed response", async () => json({ proposal: { ...proposal, action: {} } }), "Could not load proposal details.", "Retry details"],
+    ["missing action", async () => json({ proposal: { ...proposal, action: null } }), "Could not load proposal details.", "Retry details"],
     ["empty card", async () => json({ proposal: {
       ...proposal, action: { ...proposal.action, card: { ...proposal.action.card, rows: [] } },
-    } }), "Could not load proposal details."],
-  ] as const)("keeps both actions disabled after a %s", async (_name, reply, message) => {
+    } }), "Could not load proposal details.", "Retry details"],
+  ] as const)("keeps both actions disabled after a %s", async (_name, reply, message, label) => {
     await mount(reply);
     await click(button(title));
     await toggleDetails();
     expect(disclosure().querySelector("[role=status]")?.textContent).toBe(message);
-    expect(button("Read the details first").disabled).toBe(true);
+    expect(button(label).disabled).toBe(label === "Proposal changed");
+    expect(button("Approve")).toBeUndefined();
     expect(button("Edit").disabled).toBe(true);
   });
 
@@ -188,7 +233,7 @@ describe("feed proposal details", () => {
     await mount(details);
     await click(button(title));
     await toggleDetails();
-    expect(button("Read the details first").disabled).toBe(true);
+    expect(button("Retry details").disabled).toBe(false);
     await toggleDetails();
     await toggleDetails();
     expect(button("Approve").disabled).toBe(false);
@@ -222,8 +267,9 @@ describe("feed proposal details", () => {
           <PhoneFeed />
         </UnlockContext.Provider>);
       await click(button(title));
-      // Details come first, so the locked label says what is missing.
-      expect(button("Read the details first").disabled).toBe(true);
+      // Details come first, so the first answer button opens them, even while locked.
+      expect(button("Show details").disabled).toBe(false);
+      expect(button("Unlock to approve")).toBeUndefined();
       await toggleDetails();
       expect(callsTo("/proposal")).toEqual([["/m/api/proposal", expect.objectContaining({
         method: "POST", body: JSON.stringify({ id: brief.id }),
