@@ -308,14 +308,15 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
         <div className="feed-actions" id={answersId} hidden={decision && !expanded} ref={actionsRef}>
           {decision ? (
             <>
+              {/* Separate keys: Approve mounts fresh, so focus on Show details never carries into it. */}
               {gate ? (
-                <button type="button" className="feed-primary" aria-controls={detailsOpen ? `${answersId}-details` : undefined}
+                <button key="details-gate" type="button" className="feed-primary" aria-controls={detailsOpen ? `${answersId}-details` : undefined}
                   disabled={busy || gate.disabled}
                   onClick={(event) => { if (event.detail <= 1) showDetails(); }}>
                   {gate.label}
                 </button>
               ) : (
-                <button type="button" className="feed-primary" aria-keyshortcuts="A" disabled={busy || unlocking}
+                <button key="approve" type="button" className="feed-primary" aria-keyshortcuts="A" disabled={busy || unlocking}
                   onClick={(event) => pressed(event, { id, action: "approve" })}>
                   {locked ? "Unlock to approve" : "Approve"}
                 </button>
