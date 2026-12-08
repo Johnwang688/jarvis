@@ -147,10 +147,14 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
   const detailsOpen = open && expanded && !!proposalId && openProposal === proposalId;
   const details = proposalLoad?.reference === proposalId ? proposalLoad : undefined;
   const needsDetails = decision && !!proposalId && (!detailsOpen || details?.state !== "ready");
+  const cardRef = useRef<HTMLElement>(null);
   const actionsRef = useRef<HTMLDivElement>(null);
   const detailsRef = useRef<HTMLDetailsElement>(null);
   // Set by "Show details": once the details have loaded, scroll them into view under the answers.
-  const [reveal, setReveal] = useState<HTMLButtonElement | null>(null);
+  const [reveal, setReveal] = useState<{ button: HTMLButtonElement; proposal: string } | null>(null);
+  // The button whose press may still move focus onto the loaded details. Any focus or press
+  // elsewhere while they load clears it, so focus never comes back to the card on its own.
+  const focusClaim = useRef<HTMLButtonElement | null>(null);
 
   // Approve and Edit stay off until the owner has opened Details and they have loaded. The
   // first answer button opens them instead of sitting disabled with an instruction on it.
@@ -185,17 +189,46 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
   function showDetails(button: HTMLButtonElement) {
     if (!open || !proposalId) return;
     if (!detailsOpen || details?.state === "error") void setDetails(true);
-    setReveal(button);
+    focusClaim.current = button;
+    setReveal({ button, proposal: proposalId });
   }
 
+  // While a reveal is pending, focus arriving anywhere but its own button, or a press outside
+  // this card, means the owner has moved on. A button that turns disabled loses focus to the
+  // page without a focusin, so the ordinary click-and-wait still keeps the claim.
   useEffect(() => {
-    if (!reveal || !detailsOpen || details?.state === "loading") return;
+    if (!reveal) return;
+    const button = reveal.button;
+    const release = (event: Event) => {
+      const target = event.target;
+      const kept = event.type === "focusin" ? target === button
+        : target instanceof Node && !!cardRef.current?.contains(target);
+      if (!kept && focusClaim.current === button) focusClaim.current = null;
+    };
+    const events = ["focusin", "pointerdown", "mousedown"];
+    for (const type of events) document.addEventListener(type, release, true);
+    return () => {
+      for (const type of events) document.removeEventListener(type, release, true);
+    };
+  }, [reveal]);
+
+  useEffect(() => {
+    if (!reveal) return;
+    if (reveal.proposal !== proposalId || !detailsOpen) {
+      // The proposal changed, or the details or the brief closed, before they loaded.
+      focusClaim.current = null;
+      setReveal(null);
+      return;
+    }
+    if (details?.state === "loading") return;
+    const claimed = focusClaim.current === reveal.button;
+    focusClaim.current = null;
     setReveal(null);
     const panel = detailsRef.current;
     const actions = actionsRef.current;
     if (!panel || !actions) return;
     const focused = document.activeElement;
-    if (!focused || focused === document.body || focused === reveal) {
+    if (claimed && (!focused || focused === document.body || focused === reveal.button)) {
       panel.querySelector("summary")?.focus({ preventScroll: true });
     }
     // Scroll the list only as far as it takes to show the details, never past the answers.
@@ -208,7 +241,7 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
     const above = actions.getBoundingClientRect().top - view.top - 4;
     const by = Math.min(below, above);
     if (by > 0) scroller.scrollTop += by;
-  }, [reveal, detailsOpen, details?.state]);
+  }, [reveal, proposalId, detailsOpen, details?.state]);
 
   async function answer(body: Extract<FeedWrite, { route: "answer" }>["body"]) {
     if (!open) return;
@@ -274,7 +307,7 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
   }
 
   return (
-    <article className={`feed-card${urgent ? " feed-priority" : ""}${compact ? " feed-compact" : ""}`} tabIndex={open && decision ? 0 : undefined}
+    <article ref={cardRef} className={`feed-card${urgent ? " feed-priority" : ""}${compact ? " feed-compact" : ""}`} tabIndex={open && decision ? 0 : undefined}
       aria-labelledby={headingId} data-collapsed={!expanded || undefined} onKeyDown={onKeyDown} onClick={onRowClick}>
       <header className="feed-ask">
         <Heading id={headingId}>

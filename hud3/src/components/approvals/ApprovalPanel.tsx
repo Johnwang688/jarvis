@@ -64,13 +64,14 @@ function conflictingLabels(rows: ApprovalRow[]) {
 }
 
 function briefBody(text: string) {
-  // Retain line endings so the lines and indentation within the brief stay intact.
-  const lines = visibleText(text).split(/(?<=\n)|(?<=\r)(?!\n)/u);
+  // Retain line endings so the lines and indentation within the brief stay intact. Unicode
+  // line and paragraph separators end lines too.
+  const lines = visibleText(text).split(/(?<=[\n\u2028\u2029])|(?<=\r)(?!\n)/u);
   const first = lines.findIndex((line) => line.trim());
   if (first === -1) return "";
   let last = lines.length - 1;
   while (!lines[last].trim()) last--;
-  return lines.slice(first, last + 1).join("").replace(/(?:\r\n|[\r\n])$/u, "");
+  return lines.slice(first, last + 1).join("").replace(/(?:\r\n|[\r\n\u2028\u2029])$/u, "");
 }
 
 function Field({ row, full = false, brief = false }: { row: ApprovalRow; full?: boolean; brief?: boolean }) {

@@ -38,9 +38,13 @@ export function WorkView({ work, filter, listRequest = 0, onFilterChange }: {
   const reply = useReply(selected);
   const showingDetail = opened !== null && opened.threadId === selected && opened.listRequest === listRequest;
 
+  // A failed or pending poll lists no threads but says nothing about the opened one, so it
+  // keeps the detail to come back to. Only a loaded list without it, or the badge asking
+  // for the list, closes it.
+  const listed = work !== undefined && typeof work !== "string";
   useEffect(() => {
-    if (!showingDetail && opened) setOpened(null);
-  }, [opened, showingDetail]);
+    if (opened && (opened.listRequest !== listRequest || (listed && opened.threadId !== selected))) setOpened(null);
+  }, [opened, listRequest, listed, selected]);
 
   useEffect(() => {
     if (!selected) return;
