@@ -135,8 +135,8 @@ describe("feed proposal details", () => {
     await act(async () => respond(json({ proposal })));
     expect(button("Approve").disabled).toBe(false);
     expect(button("Approve").getAttribute("aria-keyshortcuts")).toBe("A");
-    // Focus lands on the details, not on the button that has just become Approve.
-    expect(document.activeElement).toBe(disclosure().querySelector("summary"));
+    // Focus is never moved into the card for the owner (the A key approves there).
+    expect(article.contains(document.activeElement)).toBe(false);
     expect(callsTo("/feed/answer")).toHaveLength(0);
     // The second press of a double-click on Show details is never an approval.
     await act(async () => button("Approve").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 })));

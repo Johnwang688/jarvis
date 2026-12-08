@@ -14,12 +14,12 @@ const proposal = {
   action: { tool: "work_start", card: { title: "Start a coding thread", rows: [{ label: "Project", value: "example" }] } },
 };
 
-// While Details load, Chrome blurs the now-disabled button to the page (no focusin); a press
-// elsewhere on the page also leaves focus on the page. Only the first may pull focus back.
+// While Details load, Chrome blurs the now-disabled button to the page; a press elsewhere also
+// leaves focus on the page. Either way, loading never moves focus into the card.
 it.each([
-  ["the button is blurred as it turns disabled", false, true],
-  ["the owner presses outside the card", true, false],
-] as const)("when %s, Details focus follows only the owner's own wait", async (_name, pressOutside, reclaims) => {
+  ["the button is blurred as it turns disabled", false],
+  ["the owner presses outside the card", true],
+] as const)("when %s, loading Details leaves focus where it was", async (_name, pressOutside) => {
   let respond!: (value: Response) => void;
   const pending = new Promise<Response>((resolve) => { respond = resolve; });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -45,13 +45,12 @@ it.each([
     await act(async () => respond(Response.json({ proposal })));
     expect(action().textContent).toBe("Approve");
     const summary = box.querySelector("summary");
-    expect(document.activeElement === summary).toBe(reclaims);
-    if (!reclaims) {
-      await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", {
-        key: "a", bubbles: true, cancelable: true,
-      })));
-      expect(write).not.toHaveBeenCalled();
-    }
+    expect(document.activeElement === summary).toBe(false);
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "a", bubbles: true, cancelable: true,
+    })));
+    expect(write).not.toHaveBeenCalled();
   } finally {
     act(() => root.unmount());
     box.remove();
