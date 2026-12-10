@@ -9,6 +9,7 @@ export interface WorkThread {
   project: string;
   title: string;
   message?: boolean;
+  digest?: boolean;
   status: string;
   waiting_on_owner: boolean;
   started_at: number;
@@ -46,11 +47,12 @@ function isProject(value: unknown): value is WorkProject {
 
 function isThread(value: unknown): value is WorkThread {
   if (!record(value)) return false;
-  const { thread_id, project, title, message, status, waiting_on_owner, started_at, updated_at } = value;
+  const { thread_id, project, title, message, digest, status, waiting_on_owner, started_at, updated_at } = value;
   return typeof thread_id === "string" && thread_id.length >= 1 && thread_id.length <= 256
     && typeof project === "string" && projectName.test(project)
     && typeof title === "string" && title.length >= 1 && title.length <= 200
     && (message === undefined || typeof message === "boolean")
+    && (digest === undefined || typeof digest === "boolean")
     && typeof status === "string" && threadStatus.test(status)
     && typeof waiting_on_owner === "boolean"
     && typeof started_at === "number" && Number.isFinite(started_at)
@@ -107,6 +109,32 @@ async function postWork(name: "workShow" | "workSend", body: object, fallback: s
     throw new Error(message || fallback);
   }
   return value;
+}
+
+export const WORK_CLOSE_ERROR = "Could not dismiss. Try again.";
+
+/** Dismiss a daily digest. It leaves the lists; the T3 thread is untouched. */
+export const WORK_CLOSE_TIMEOUT_MS = 15_000;
+
+export async function closeDigest(threadId: string): Promise<void> {
+  // A request that never answers must not leave every Dismiss button disabled.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), WORK_CLOSE_TIMEOUT_MS);
+  try {
+    const response = await apiFetch("workClose", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ thread_id: threadId }),
+      cache: "no-store",
+      redirect: "error",
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(WORK_CLOSE_ERROR);
+  } catch {
+    throw new Error(WORK_CLOSE_ERROR);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export const WORK_DETAIL_ERROR = "Work detail is unavailable.";

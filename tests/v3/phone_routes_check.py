@@ -27,7 +27,7 @@ from jarvis.v3.work import Ledger, Registry, WorkError
 DATA_ROUTES = (
     ("GET", "status"), ("GET", "feed"), ("POST", "feed/answer"), ("POST", "feed/feedback"), ("POST", "proposal"),
     ("GET", "chat"), ("POST", "chat/events"), ("POST", "chat/send"), ("POST", "chat/stop"),
-    ("POST", "chat/new"), ("GET", "approvals"), ("POST", "approvals/answer"), ("GET", "work"),
+    ("POST", "chat/new"), ("GET", "approvals"), ("POST", "approvals/answer"), ("GET", "work"), ("POST", "work/close"),
 )
 BRIEF_FIELDS = {
     "id", "kind", "rank", "due", "ask", "why_now", "recommend", "options", "default", "context",

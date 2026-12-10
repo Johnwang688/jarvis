@@ -9,6 +9,7 @@ from jarvis.tools import secrets
 from jarvis.v3 import daily_briefs
 from jarvis.v3.claude_jobs import JobResult
 from jarvis.v3.feed import Feed
+from jarvis.v3.messages import Result as DeliveryResult
 
 
 class BriefPromptRegressionCheck(unittest.TestCase):
@@ -27,7 +28,8 @@ class BriefPromptRegressionCheck(unittest.TestCase):
 
         result = daily_briefs.run("morning", feed=self.feed, budget=self.budget,
                                   now=self.now.timestamp(), state_dir=self.root / "daily-briefs",
-                                  calendar=calendar, run_job=self.runner)
+                                  calendar=calendar, run_job=self.runner,
+                                  messages=Mock(**{"send.return_value": DeliveryResult("refused")}))
         self.assertEqual(result.outcome, "posted")
         return self.feed.get(result.brief_id), self.runner.call_args.args[1]
 

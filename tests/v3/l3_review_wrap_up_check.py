@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from jarvis.v3 import daily_briefs
 from jarvis.v3.feed import Feed
+from jarvis.v3.messages import Result as DeliveryResult
 
 
 class WrapUpCheck(unittest.TestCase):
@@ -29,6 +30,7 @@ class WrapUpCheck(unittest.TestCase):
                 result = daily_briefs.run(
                     "evening", now=now.timestamp(), state_dir=root / "briefs", feed=feed,
                     budget=budget, run_job=run_job, activity=lambda *_: {"notes updated": 2}, learning=learning,
+                    messages=Mock(**{"send.return_value": DeliveryResult("refused")}),
                 )
                 run_job.assert_not_called()
                 self.assertEqual(result.outcome, "posted")
