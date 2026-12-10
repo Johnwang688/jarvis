@@ -10,6 +10,7 @@ from jarvis.tools import secrets
 from jarvis.v3 import daily_briefs, jobs
 from jarvis.v3.claude_jobs import JobResult
 from jarvis.v3.feed import Feed
+from jarvis.v3.messages import Result as DeliveryResult
 
 
 CHICAGO = ZoneInfo("America/Chicago")
@@ -51,7 +52,8 @@ class BriefScheduleRegressionCheck(unittest.TestCase):
                 budget = Mock()
                 budget.admit.return_value.ok = True
                 daily_briefs.run("evening", feed=feed, budget=budget, calendar=calendar,
-                                 state_dir=self.root / advance_during, run_job=runner)
+                                 state_dir=self.root / advance_during, run_job=runner,
+                                 messages=Mock(**{"send.return_value": DeliveryResult("refused")}))
                 if advance_during == "calendar":
                     runner.assert_not_called()
                 self.assertEqual([brief["created"] for brief in feed.snapshot()["briefs"]], [])

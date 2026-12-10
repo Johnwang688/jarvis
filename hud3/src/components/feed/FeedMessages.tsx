@@ -1,5 +1,6 @@
+import { useState } from "react";
 import { WorkNotice, WorkRow } from "../work/WorkRows";
-import type { WorkResult, WorkThread } from "../work/workApi";
+import { closeDigest, WORK_CLOSE_ERROR, type WorkResult, type WorkThread } from "../work/workApi";
 
 function messageStatus({ status, waiting_on_owner }: WorkThread) {
   // A message that was not delivered says so even if T3 also reports a pending request.
@@ -28,29 +29,54 @@ function messageStatus({ status, waiting_on_owner }: WorkThread) {
   }
 }
 
-function MessageList({ work }: { work: WorkResult | undefined }) {
+function MessageList({ work, dismissible }: { work: WorkResult | undefined; dismissible: boolean }) {
+  // A dismissed row leaves at once; the next read of the list confirms it.
+  const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
+  const [busy, setBusy] = useState<string>();
+  const [error, setError] = useState("");
   if (!work || typeof work === "string") return <WorkNotice work={work} />;
-  const messages = work.threads.filter((thread) => thread.message === true)
+  const messages = work.threads.filter((thread) => thread.message === true && !gone.has(thread.thread_id))
     .sort((a, b) => b.started_at - a.started_at).slice(0, 12);
   if (!messages.length) return <p>No messages yet.</p>;
 
+  async function dismiss(threadId: string) {
+    setBusy(threadId);
+    setError("");
+    try {
+      await closeDigest(threadId);
+      setGone((current) => new Set(current).add(threadId));
+    } catch {
+      setError(WORK_CLOSE_ERROR);
+    } finally {
+      setBusy(undefined);
+    }
+  }
+
   const now = Date.now() / 1000;
   return (
-    <ul>
-      {messages.map((thread) => (
-        <WorkRow key={thread.thread_id} thread={thread} {...messageStatus(thread)}
-          age={now - thread.started_at} showProject />
-      ))}
-    </ul>
+    <>
+      <ul>
+        {messages.map((thread) => (
+          <WorkRow key={thread.thread_id} thread={thread} {...messageStatus(thread)}
+            age={now - thread.started_at} showProject>
+            {dismissible && thread.digest === true && (
+              <button type="button" className="work-dismiss" disabled={busy !== undefined}
+                onClick={() => void dismiss(thread.thread_id)}>Dismiss</button>
+            )}
+          </WorkRow>
+        ))}
+      </ul>
+      {error && <p className="feed-error" role="status">{error}</p>}
+    </>
   );
 }
 
-export function FeedMessages({ work }: { work: WorkResult | undefined }) {
+export function FeedMessages({ work, dismissible = false }: { work: WorkResult | undefined; dismissible?: boolean }) {
   return (
     <section className="feed-messages" aria-labelledby="feed-messages">
       <h3 id="feed-messages">Messages</h3>
       <p>Read and answer these in T3.</p>
-      <MessageList work={work} />
+      <MessageList work={work} dismissible={dismissible} />
     </section>
   );
 }

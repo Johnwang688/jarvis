@@ -127,6 +127,22 @@ class Thread:
     drive: bool = False
     # A message thread outside the daily message cap (D1 "started" notices).
     uncapped: bool = False
+    # The owner or a newer digest closed it. It stays in the ledger for the cap and the notice key.
+    closed: bool = False
+
+
+# A thread that starts further ahead of the clock than this was never real.
+_FUTURE_SKEW_S = 86_400
+
+
+def digest_kind(thread) -> str | None:
+    """The kind of a daily digest ("Morning brief", "Evening wrap-up", "Learning digest"), else None."""
+    fallback = thread.fallback
+    if thread.message and isinstance(fallback, dict) and fallback.get("kind") == "digest":
+        ask = fallback.get("ask")
+        if isinstance(ask, str):
+            return ask.partition(" · ")[0] or None
+    return None
 
 
 def _checked(call, *args, **kwargs):
@@ -429,6 +445,8 @@ def _event(row):
     if kind == "screen_task" and row.keys() == {"v", "kind", "at"}:
         return row
     _checked(t3_client._arg, row.get("thread_id"))
+    if kind == "close" and row.keys() == _EVENT_FIELDS:
+        return row
     if (kind == "start" and _START_FIELDS <= row.keys() <= _START_FIELDS | {
         "message", "notice_key", "fallback", "relay_sha256", "delegated", "origin", "drive", "uncapped",
     }):
@@ -497,7 +515,9 @@ def _fold(lines, screen_starts=None):
             ))
         elif thread_id in threads:
             thread = threads[thread_id]
-            if row["kind"] == "fallback":
+            if row["kind"] == "close":
+                threads[thread_id] = replace(thread, closed=True)
+            elif row["kind"] == "fallback":
                 threads[thread_id] = replace(thread, fallback_status=thread.fallback_status or row["status"])
             else:
                 categories = thread.noticed_categories
@@ -616,6 +636,59 @@ class Ledger:
 
     def record_fallback(self, thread_id, *, status, at) -> None:
         self._append(dict(v=1, kind="fallback", thread_id=thread_id, status=status, at=at))
+
+    def record_close(self, thread_id, *, at) -> None:
+        self._append(dict(v=1, kind="close", thread_id=thread_id, at=at))
+
+    def close_superseded(self, thread, *, at) -> int:
+        """Close every other open digest of the same kind as `thread`, which has just been recorded."""
+        kind = digest_kind(thread)
+        if kind is None:
+            return 0
+        older = [other for other in self._read().values()
+                 if other.thread_id != thread.thread_id and not other.closed and digest_kind(other) == kind]
+        for other in older:
+            self.record_close(other.thread_id, at=at)
+        return len(older)
+
+    def close_stale_digests(self, *, at) -> int:
+        """Close the digests that piled up: every open one but the newest real digest of each kind.
+
+        A digest dated ahead of the clock is never the newest. The ledger is copied first, and
+        only when something will close, so a second run does nothing.
+        """
+        groups = {}
+        for thread in self._read().values():
+            kind = digest_kind(thread)
+            if kind is not None and not thread.closed:
+                groups.setdefault(kind, []).append(thread)
+        stale = []
+        for group in groups.values():
+            real = [thread for thread in group if thread.started_at <= at + _FUTURE_SKEW_S]
+            newest = max(real, key=lambda thread: thread.started_at, default=None)
+            stale += [thread for thread in group if thread is not newest]
+        if not stale:
+            return 0
+        self._backup(at)
+        for thread in stale:
+            self.record_close(thread.thread_id, at=at)
+        return len(stale)
+
+    def _backup(self, at):
+        name = self.path.name + ".bak-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(at))
+        try:
+            with _directory(self.path) as directory:
+                with _file(directory, self.path.name, os.O_RDONLY) as fd:
+                    fcntl.flock(fd, fcntl.LOCK_SH)
+                    raw = _read(fd, _LEDGER_LIMIT)
+                copy = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600, dir_fd=directory)
+                with os.fdopen(copy, "wb") as stream:
+                    stream.write(raw)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.fsync(directory)
+        except OSError:
+            raise WorkError("Work ledger could not be backed up.") from None
 
     def record_status(self, thread_id, *, status, waiting_on_owner, at) -> None:
         self._append(dict(v=1, kind="status", thread_id=thread_id, status=status,
@@ -893,6 +966,7 @@ class WorkService:
     def start_message(self, message, *, at, notice_key=None, fallback=None, uncapped=False) -> Thread:
         from .messages import Message, thread_prompt
 
+        self._check_not_future(at)
         mark = self._message_mark(message, notice_key, uncapped)
         project, builtin = self._registry.message_project(message.project)
         target = None if builtin else self._message_target(project)
@@ -916,8 +990,13 @@ class WorkService:
         return self._start(project, _title(message.subject, message=True), thread_prompt(message), None, {},
                            at=at, target=target, mark=mark)
 
+    def _check_not_future(self, at):
+        if at is not None and at > self._clock() + _FUTURE_SKEW_S:
+            raise WorkError("A thread cannot start in the future.")
+
     def _start(self, project, title, brief, branch, options, *, guard=None, at=None, target=None, mark=None,
                prompt=None):
+        self._check_not_future(at)
         raw = _message(brief)
         if prompt is not None:
             # The plan's text limit applies to the brief. Hash the full text T3 receives.
@@ -953,6 +1032,9 @@ class WorkService:
 
     def threads(self, project=None) -> list[Thread]:
         return self._ledger.threads(project)
+
+    def close_superseded_digests(self, thread) -> int:
+        return self._ledger.close_superseded(thread, at=self._clock())
 
     def show(self, thread_id, *, messages=4) -> t3_client.State:
         thread = self._ledger.get(thread_id)
