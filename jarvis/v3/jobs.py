@@ -677,6 +677,28 @@ def default_jobs(*, feed_root=None, index_path=None, google_token=None, chats_ro
                 raise _JobNotStarted
             raise RuntimeError("Daily brief failed.")
 
+    from .security_scan import IDLE_S as security_scan_idle_s
+
+    security_scanner = None
+
+    def security_due(now, last_run):
+        from . import security_scan
+
+        return security_scan.Scanner().job_due(now, last_run)
+
+    def run_security_scan():
+        nonlocal security_scanner
+        from . import security_scan
+
+        if security_scanner is None:
+            from .t3_client import T3
+            from .work import WorkService
+
+            security_scanner = security_scan.Scanner(feed=get_feed(), budget=get_budget(),
+                                                     work=WorkService(t3=T3(timeout=15)))
+        if any(outcome.outcome == "error" for outcome in security_scanner.tick()):
+            raise RuntimeError("Security scan failed.")
+
     return [Job("feed", feed_tick, every_s=60),
             Job("skill-curator", curate, due=curator_due, needs_idle_s=idle_required),
             Job("transcripts", ingest_transcripts, every_s=300),
@@ -692,4 +714,5 @@ def default_jobs(*, feed_root=None, index_path=None, google_token=None, chats_ro
             Job("consolidate", consolidate, due=consolidate_due),
             Job("morning-brief", partial(post_brief, "morning"), due=partial(brief_due, "morning")),
             Job("learning-digest", post_learning, due=learning_due),
-            Job("evening-wrap", partial(post_brief, "evening"), due=partial(brief_due, "evening"))]
+            Job("evening-wrap", partial(post_brief, "evening"), due=partial(brief_due, "evening")),
+            Job("security-scan", run_security_scan, due=security_due, needs_idle_s=security_scan_idle_s)]
