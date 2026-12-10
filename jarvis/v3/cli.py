@@ -236,10 +236,12 @@ def work_registry(args) -> int:
             projects = service.projects()
             count = len(service.threads())
             for project in projects:
-                print(f"{project.name}  {project.path}  {project.provider}  {project.model}  {project.base or '-'}")
+                print(f"{project.name}  {project.path}  {project.provider}  {project.model}  {project.base or '-'}"
+                      f"  effort={project.effort or 'default'}")
             print(f"Threads: {count}")
         elif args.action == "add":
-            project = registry.add(args.name, args.path, provider=args.provider, model=args.model, base=args.base)
+            project = registry.add(args.name, args.path, provider=args.provider, model=args.model, base=args.base,
+                                   effort=args.effort)
             if not args.no_t3:
                 try:
                     T3().project_add(project.path, title=project.name)
@@ -856,6 +858,7 @@ def add_commands(sub, *, voice=True):
     add.add_argument("--provider", required=True)
     add.add_argument("--model", required=True)
     add.add_argument("--base")
+    add.add_argument("--effort", help="reasoning effort: minimal, low, medium, high, xhigh or max")
     add.add_argument("--no-t3", action="store_true", help="skip registering the folder with T3")
     work_sub.add_parser("remove", help="remove a registered project").add_argument("name")
 

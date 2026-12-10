@@ -843,10 +843,10 @@ def work_start(
 
 @_work_tool
 def delegate(
-    task: Annotated[str, "Task for Sol, 1 to 4,000 characters after trimming."],
-    project: Annotated[str | None, "Registered project name, or omit for the general workspace."] = None,
+    task: Annotated[str, "Task for the background agent, 1 to 4,000 characters after trimming."],
+    project: Annotated[str | None, "Registered project name. Name it whenever the task is about one of the owner's projects; omit it only for work outside every registered project."] = None,
 ) -> str:
-    """Hand work to GPT-6.2 Sol to do in the background."""
+    """Hand work to Claude Opus 5.5 to do in the background."""
     grant = _take_grant("delegate", dict(task=task, project=project))
     if grant is None:
         return "Error: Handing off a task requires approval."
@@ -856,7 +856,7 @@ def delegate(
     origin = "phone" if turn.phone_input() else turn.origin
     thread = turn.work.start_delegate(grant.preview, origin=origin, guard=_not_stopping(turn))
     turn.delegated += 1
-    result = f'Handed off to Sol: "{thread.title}".'
+    result = f'Handed off to Claude: "{thread.title}".'
     return result if project is None else f"{result} in {project}"
 
 

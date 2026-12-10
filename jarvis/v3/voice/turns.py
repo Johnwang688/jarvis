@@ -42,7 +42,7 @@ _TARGETS = {
 _SPOKEN = {
     "app_open": ("App", "Open {}"),
     "folder_open": ("Project", "Open the folder for {}"),
-    "delegate": ("Project", "Hand this to Sol in {}"),
+    "delegate": ("Project", "Hand this to Claude in {}"),
     "link_open": ("URL", "Open a link to {}"),
 }
 LOG = logging.getLogger(__name__)
@@ -67,7 +67,7 @@ def _approval_sentence(item):
         label, words = _SPOKEN[item["tool"]]
         value = " ".join(str(rows.get(label) or "").split())
         if item["tool"] == "delegate" and value == GENERAL_WORKSPACE:
-            return "Hand this to Sol. Approve?"
+            return "Hand this to Claude. Approve?"
         if item["tool"] == "link_open":
             try:
                 value = urlsplit(value).hostname or ""

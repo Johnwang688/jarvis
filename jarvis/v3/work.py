@@ -61,6 +61,8 @@ _INVISIBLE_PATH = re.compile(
 )
 _CREDENTIAL_DIRS = (".config/jarvis", ".ssh", ".gnupg", ".claude", ".codex", ".t3")
 _PROJECT_FIELDS = {"path", "provider", "model", "base"}
+# A registry row may also carry an effort; a plan never does (stored previews keep loading).
+_ROW_FIELDS = _PROJECT_FIELDS | {"effort"}
 _PLAN_FIELDS = _PROJECT_FIELDS | {"project", "title", "brief", "branch"}
 _EVENT_FIELDS = {"v", "kind", "thread_id", "at"}
 _START_FIELDS = _EVENT_FIELDS | {"run_id", "project", "title", "branch", "brief_sha256"}
@@ -69,9 +71,31 @@ _WORKSPACE_PROJECT = "jarvis-workspace"
 GENERAL_WORKSPACE = "General workspace"
 _MESSAGE_PROVIDER = "codex"
 _MESSAGE_MODEL = "gpt-6.2-sol"
-_DELEGATE_PROVIDER = "codex"
-_DELEGATE_MODEL = "gpt-6.2-sol"
-DELEGATE_MODEL_LABEL = "GPT-6.2 Sol"
+_DELEGATE_PROVIDER = "claudeAgent"
+_DELEGATE_MODEL = "claude-opus-5-5"
+DELEGATE_MODEL_LABEL = "Claude Opus 5.5"
+# Driver threads from before delegations moved to Claude were Sol threads.
+_DRIVE_PROVIDER = "codex"
+_DRIVE_MODEL = "gpt-6.2-sol"
+_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
+_DEFAULT_CLAUDE_EFFORT = "high"
+WORKFLOW_RULES = (
+    "- When the task involves code, follow /claude-workflows as the orchestrator: write the task card, "
+    "route building to the cheapest tier that fits, name the model on every subagent, and have the Sol "
+    "verifier review at high effort.\n"
+    "- Read the repo's AGENTS.md and CLAUDE.md before changing anything.\n"
+    "- Work in a git worktree on its own branch, never in the owner's own checkout and never on main. "
+    "If you were not started in a worktree, make one with `git worktree add` on a new branch from origin/main.\n"
+    "- Finish every code change, even a two-line fix, by committing on your branch, pushing the branch, and "
+    "opening a PR with `gh pr create`. Uncommitted work is not done. If you cannot open a PR, say exactly why.\n"
+    "- Never push to main, deploy to production or write to a live database without the owner's say. "
+    "Do not read or print credential files.\n"
+    "- RAM: the machine has 32 GB and WSL is capped at 22 GB. Run heavy builds, test suites and Codex inside "
+    "`systemd-run --user --scope -p MemoryMax=5G -p MemorySwapMax=0`, and no more than about two at once.\n"
+    "- End with a short, plain summary: what changed, the PR URL and its merge state, and what is left.\n"
+    "- If the task is not about code, just do it."
+)
+WORKFLOW_PREAMBLE = "How to work in this thread (from Jarvis):\n" + WORKFLOW_RULES
 DELEGATE_TASK_LIMIT = 4_000
 DELEGATE_DAILY_LIMIT = 12
 DELEGATE_DAY_ERROR = "Only 12 tasks may be handed off per day."
@@ -102,6 +126,7 @@ class Project:
     provider: str
     model: str
     base: str | None
+    effort: str | None = None
 
 
 @dataclass(frozen=True)
@@ -189,7 +214,13 @@ def _resolve_path(value):
     return _checked(t3_client._project, path)
 
 
-def _project(name, path, provider, model, base):
+def _effort(value):
+    if value is not None and (not isinstance(value, str) or value not in _EFFORTS):
+        raise WorkError("Invalid effort.")
+    return value
+
+
+def _project(name, path, provider, model, base, effort=None):
     _checked(t3_client._project, path)
     # A registered directory can disappear. Keep its entry removable and
     # check that the canonical path still exists before handing it to T3.
@@ -199,7 +230,7 @@ def _project(name, path, provider, model, base):
     _allowed_path(stored)
     return Project(
         _name(name), path, _checked(t3_client._arg, provider), _checked(t3_client._arg, model),
-        None if base is None else _checked(t3_client._arg, base),
+        None if base is None else _checked(t3_client._arg, base), _effort(effort),
     )
 
 
@@ -317,7 +348,10 @@ class Registry:
             rows = data["projects"]
             if type(rows) is not dict or len(rows) > _PROJECT_LIMIT:
                 raise ValueError
-            if any(type(row) is not dict or row.keys() != _PROJECT_FIELDS for row in rows.values()):
+            if any(type(row) is not dict or row.keys() not in (_PROJECT_FIELDS, _ROW_FIELDS)
+                   for row in rows.values()):
+                raise ValueError
+            if any("effort" in row and row["effort"] is None for row in rows.values()):
                 raise ValueError
             return {name: _project(name, **row) for name, row in rows.items()}
         except (OSError, ValueError, TypeError, RuntimeError, WorkError):
@@ -325,7 +359,8 @@ class Registry:
         raise WorkError("Project registry is malformed.")
 
     def _replace(self, directory, projects):
-        rows = {name: {key: value for key, value in asdict(project).items() if key != "name"}
+        rows = {name: {key: value for key, value in asdict(project).items()
+                       if key != "name" and not (key == "effort" and value is None)}
                 for name, project in projects.items()}
         raw = (json.dumps({"v": 1, "projects": rows}, ensure_ascii=False) + "\n").encode("utf-8")
         if len(raw) > _REGISTRY_LIMIT:
@@ -365,7 +400,8 @@ class Registry:
         for project in self.list():
             if project.name == name:
                 return project
-        raise WorkError("Unknown work project.")
+        names = ", ".join(sorted(project.name for project in self.list())) or "none"
+        raise WorkError(f"Unknown work project. Registered projects: {names}.")
 
     def message_project(self, name) -> tuple[Project, bool]:
         projects = {project.name: project for project in self.list()}
@@ -393,8 +429,8 @@ class Registry:
                     raise WorkError(f"The {label} directory must be private.")
         return str(path)
 
-    def add(self, name, path, *, provider, model, base=None) -> Project:
-        project = _project(name, _resolve_path(path), provider, model, base)
+    def add(self, name, path, *, provider, model, base=None, effort=None) -> Project:
+        project = _project(name, _resolve_path(path), provider, model, base, effort)
         try:
             with self._locked(fcntl.LOCK_EX, create=True) as directory:
                 projects = self._read(directory)
@@ -772,20 +808,26 @@ class WorkService:
                 raise WorkError("Invalid work branch in start plan.")
             options = {"worktree": project.base, "branch": branch}
         prompt = None
+        wire = f"{WORKFLOW_PREAMBLE}\n\n{brief}"
         if proposal is not None:
             from .messages import proposal_prompt
 
             title = _title(proposal.subject, message=True)
-            prompt = proposal_prompt(proposal, brief)
-        return self._start(project, title, brief, branch, options, prompt=prompt, **kwargs)
+            # The directive stays first: it tells the agent to wait for the owner.
+            prompt = (f"{proposal_prompt(proposal, brief)}\n\n"
+                      f"If the owner agrees, do the proposed work this way:\n{WORKFLOW_RULES}")
+        return self._start(project, title, brief, branch, options, prompt=prompt, wire=wire, **kwargs)
 
     def _delegate_project(self, name):
         if name is None:
             return self._registry.builtin_workspace()
-        names = [project.name for project in self.projects()]
-        if name not in names:
-            raise WorkError(f"Unknown work project. Registered projects: {', '.join(names) or 'none'}.")
-        return replace(self.current_project(name), provider=_DELEGATE_PROVIDER, model=_DELEGATE_MODEL)
+        project = self.current_project(name)
+        if project.base is None:
+            raise WorkError(f"Project {name} has no worktree base, so the hand-off would run in the owner's "
+                            "own folder. Register it with --base first.")
+        # A Claude project's own effort carries over; a Codex effort belongs to a different model.
+        return replace(project, provider=_DELEGATE_PROVIDER, model=_DELEGATE_MODEL,
+                       effort=project.effort if project.provider == _DELEGATE_PROVIDER else None)
 
     def plan_delegate(self, task, project=None):
         title = _delegation_task(task)
@@ -984,29 +1026,43 @@ class WorkService:
         if target is None:
             raise WorkError("T3 could not confirm the exact Jarvis message project.")
 
-        project = replace(project, provider=_MESSAGE_PROVIDER, model=_MESSAGE_MODEL)
+        project = replace(project, provider=_MESSAGE_PROVIDER, model=_MESSAGE_MODEL, effort=None)
         if fallback is not None:
             mark["fallback"] = _fallback_fields(fallback)
         return self._start(project, _title(message.subject, message=True), thread_prompt(message), None, {},
                            at=at, target=target, mark=mark)
+
+    @staticmethod
+    def _model_options(project) -> dict:
+        if project.provider == "claudeAgent":
+            return {"effort": project.effort or _DEFAULT_CLAUDE_EFFORT}
+        if project.provider == "codex" and project.effort is not None:
+            return {"reasoningEffort": project.effort}
+        return {}
 
     def _check_not_future(self, at):
         if at is not None and at > self._clock() + _FUTURE_SKEW_S:
             raise WorkError("A thread cannot start in the future.")
 
     def _start(self, project, title, brief, branch, options, *, guard=None, at=None, target=None, mark=None,
-               prompt=None):
+               prompt=None, wire=None):
         self._check_not_future(at)
         raw = _message(brief)
         if prompt is not None:
             # The plan's text limit applies to the brief. Hash the full text T3 receives.
             raw = _checked(t3_client._message, prompt)
+        # Without a prompt the hash is of the plan brief alone, even when `wire` adds the workflow
+        # preamble: executor._recover matches started threads by sha256(plan["brief"]).
         brief_sha256 = hashlib.sha256(raw).hexdigest()
+        text = prompt if prompt is not None else (brief if wire is None else wire)
+        start_args = dict(options)
+        model_options = self._model_options(project)
+        if model_options:
+            start_args["options"] = model_options
         if guard is not None:
             guard()
-        run = _checked(self._t3.start, target if target is not None else project.path,
-                       brief if prompt is None else prompt, provider=project.provider,
-                       model=project.model, title=title, **options)
+        run = _checked(self._t3.start, target if target is not None else project.path, text,
+                       provider=project.provider, model=project.model, title=title, **start_args)
         at = self._clock() if at is None else at
         thread_id, run_id = run.thread_id, run.run_id
         if not all(isinstance(value, str) and _T3_ID.fullmatch(value) for value in (thread_id, run_id)):
@@ -1046,7 +1102,7 @@ class WorkService:
             # reads back has that shape blanked, and the other fields come from its own ledger.
             if state.status not in t3_client.RUNNING | t3_client.SETTLED:
                 raise WorkError("T3 returned an invalid thread status.")
-            return replace(state, title=thread.title, provider=_DELEGATE_PROVIDER, model=_DELEGATE_MODEL,
+            return replace(state, title=thread.title, provider=_DRIVE_PROVIDER, model=_DRIVE_MODEL,
                            messages=scrub_drive_messages(state.messages))
         return state
 

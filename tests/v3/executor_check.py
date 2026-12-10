@@ -24,7 +24,7 @@ from jarvis.v3.jobs import default_jobs
 from jarvis.v3.policy import Policy, set_rule
 from jarvis.v3.proposals import Draft, ProposalStore, action_sha256
 from jarvis.v3.t3_client import Run
-from jarvis.v3.work import Ledger, Registry, WorkService
+from jarvis.v3.work import WORKFLOW_PREAMBLE, Ledger, Registry, WorkService
 
 
 MARKER = "fake private thread brief marker"
@@ -273,7 +273,7 @@ class ExecutorChecks(unittest.TestCase):
         self.assertEqual(self.t3.starts, [])
         self.answer(revision)
         self.executor.sweep()
-        self.assertEqual([call[1] for call in self.t3.starts], [expected])
+        self.assertEqual([call[1] for call in self.t3.starts], [f"{WORKFLOW_PREAMBLE}\n\n{expected}"])
 
     def test_09_running_claim_recovers_only_a_matching_later_ledger_start(self):
         for mismatch in (None, "timestamp", "project", "title", "brief_sha256", "message", "ambiguous"):
@@ -647,7 +647,7 @@ class ExecutorChecks(unittest.TestCase):
         good = self.add("good", text="Fake independent work.")
 
         def fail_on_marker(_path, message):
-            if message == MARKER:
+            if message == f"{WORKFLOW_PREAMBLE}\n\n{MARKER}":
                 raise RuntimeError(message)
 
         self.t3.before_start = fail_on_marker
