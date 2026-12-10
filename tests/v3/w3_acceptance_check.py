@@ -38,7 +38,7 @@ from jarvis.v3.work import WorkError
 
 WORK = "/v3/owner/work"
 MARKERS = ("/home/user/marker-path", "marker-provider", "marker-model", "marker-base", "jarvis/marker-branch", "ab" * 32, "marker-run")
-THREAD_KEYS = {"thread_id", "project", "title", "message", "status", "waiting_on_owner", "started_at", "updated_at"}
+THREAD_KEYS = {"thread_id", "project", "title", "message", "digest", "status", "waiting_on_owner", "started_at", "updated_at"}
 
 
 @dataclass(frozen=True)
@@ -63,6 +63,8 @@ class FakeThread:
     brief_sha256: str = MARKERS[5]
     run_id: str = MARKERS[6]
     message: bool = False
+    fallback: dict | None = None
+    closed: bool = False
 
 
 class FakeRegistry:
@@ -141,9 +143,9 @@ class Shape(Base):
         self.assertEqual(set(body), {"projects", "threads"})
         self.assertEqual(body["projects"], [{"name": "alpha"}, {"name": "beta"}])
         self.assertEqual(body["threads"], [
-            {"thread_id": "thread-002", "project": "gone", "title": "Fixture title 2", "message": True, "status": "completed", "waiting_on_owner": False,
+            {"thread_id": "thread-002", "project": "gone", "title": "Fixture title 2", "message": True, "digest": False, "status": "completed", "waiting_on_owner": False,
              "started_at": 1_700_000_002.0, "updated_at": 1_700_000_502.5},
-            {"thread_id": "thread-001", "project": "alpha", "title": "Fixture title 1", "message": False, "status": "running", "waiting_on_owner": True,
+            {"thread_id": "thread-001", "project": "alpha", "title": "Fixture title 1", "message": False, "digest": False, "status": "running", "waiting_on_owner": True,
              "started_at": 1_700_000_001.0, "updated_at": 1_700_000_501.5},
         ])
         self.assertTrue(all(set(row) == THREAD_KEYS for row in body["threads"]))
@@ -245,7 +247,9 @@ class Owner(Base):
         self.assertIs(route.owner, True)
         show = ("POST", WORK + "/show")
         send = ("POST", WORK + "/send")
-        self.assertEqual({key for key in owner_routes.ROUTES if key[1].startswith(WORK)}, {("GET", WORK), show, send})
+        close = ("POST", WORK + "/close")
+        self.assertEqual({key for key in owner_routes.ROUTES if key[1].startswith(WORK)},
+                         {("GET", WORK), show, send, close})
         self.assertIs(owner_routes.ROUTES[show].owner, True)
         self.assertIs(owner_routes.ROUTES[send].owner, True)
         self.assertNotIn(("GET", WORK), owner_routes.PUBLIC)

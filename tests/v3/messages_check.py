@@ -155,7 +155,7 @@ class Delivery(unittest.TestCase):
     def test_unknown_project_uses_private_general_project_across_service_instances(self):
         message = Message("Ready to review", "The fixture is ready.", "missing")
         self.assertEqual(self.messages.send(message).thread.project, "jarvis")
-        fresh = MessageService(WorkService(t3=self.t3), clock=self.clock)
+        fresh = MessageService(WorkService(t3=self.t3, clock=self.clock), clock=self.clock)
         self.assertEqual(fresh.send(Message("Another update", "A short update.")).outcome, "sent")
         folder = self.data / "messages"
         self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
@@ -221,7 +221,7 @@ class Delivery(unittest.TestCase):
 
     def test_concurrent_senders_share_the_ledger_cap(self):
         def send(_):
-            service = MessageService(WorkService(t3=self.t3), clock=self.clock, cap_per_day=1)
+            service = MessageService(WorkService(t3=self.t3, clock=self.clock), clock=self.clock, cap_per_day=1)
             return service.send(Message("Ready to review", "The fixture is ready.")).outcome
 
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -375,7 +375,7 @@ class Delivery(unittest.TestCase):
             result = self.messages.send(Message("A fixture message", "A short update."))
         self.assertEqual(result.outcome, "sent")
         ledger = Ledger(self.ledger.path)
-        fresh = MessageService(WorkService(ledger=ledger, t3=self.t3), clock=self.clock, cap_per_day=1)
+        fresh = MessageService(WorkService(ledger=ledger, t3=self.t3, clock=self.clock), clock=self.clock, cap_per_day=1)
         self.assertEqual(ledger.get(result.thread.thread_id), result.thread)
         self.assertEqual(fresh.send(Message("Another fixture", "A short update.")).outcome, "refused")
         self.t3.start.assert_called_once()

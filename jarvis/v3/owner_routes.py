@@ -164,7 +164,7 @@ def _proposal_details(body, feed, get_proposals):
 
 def _work_snapshot(body, get_work):
     """Read recorded work. Starting, steering, watching and T3 calls are out of scope."""
-    from .work import WorkError
+    from .work import WorkError, digest_kind
 
     try:
         registry, ledger = get_work()
@@ -174,7 +174,9 @@ def _work_snapshot(body, get_work):
         return 503, {"error": "Service Unavailable"}
 
     projects = sorted(projects, key=lambda project: project.name)[:32]
-    threads = sorted(threads, key=lambda thread: thread.started_at, reverse=True)[:WORK_THREAD_CAP]
+    # Closed digests stay in the ledger but leave the owner's lists.
+    threads = sorted((thread for thread in threads if not thread.closed),
+                     key=lambda thread: thread.started_at, reverse=True)[:WORK_THREAD_CAP]
     return 200, {
         "projects": [{"name": project.name} for project in projects],
         "threads": [
@@ -183,6 +185,7 @@ def _work_snapshot(body, get_work):
                 "project": thread.project,
                 "title": thread.title,
                 "message": thread.message,
+                "digest": digest_kind(thread) is not None,
                 "status": thread.status,
                 "waiting_on_owner": thread.waiting_on_owner,
                 "started_at": thread.started_at,
@@ -191,6 +194,27 @@ def _work_snapshot(body, get_work):
             for thread in threads
         ],
     }
+
+
+def _work_close(body, get_work):
+    """Close one digest. Only the owner's list changes: the T3 thread and the ledger stay."""
+    from .work import WorkError, digest_kind
+
+    thread_id = _string_field(body, "thread_id")
+    if thread_id is None:
+        return 400, {"error": "Expected a thread ID."}
+    try:
+        _, ledger = get_work()
+        thread = next((thread for thread in ledger.threads() if thread.thread_id == thread_id), None)
+        if thread is None:
+            return 404, {"error": "Work thread not found."}
+        if digest_kind(thread) is None:
+            return 409, {"error": "Only digests can be closed."}
+        if not thread.closed:
+            ledger.record_close(thread_id, at=time.time())
+    except WorkError:
+        return 503, {"error": "Service Unavailable"}
+    return 200, {"closed": True}
 
 
 def _string_field(body, key):
@@ -712,6 +736,7 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/v3/owner/computer/do"): Route(_computer_do, with_computer=True),
     ("GET", "/v3/owner/work"): Route(_work_snapshot, with_work=True),
     ("POST", "/v3/owner/work/show"): Route(_work_show, with_work_service=True),
+    ("POST", "/v3/owner/work/close"): Route(_work_close, with_work=True),
     ("POST", "/v3/owner/work/send"): Route(_work_send, with_work_service=True, with_error_detail=True),
     ("GET", "/v3/owner/vault"): Route(_vault_list, with_vault=True),
     ("POST", "/v3/owner/vault/read"): Route(_vault_read, with_vault=True),

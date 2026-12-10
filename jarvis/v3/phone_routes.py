@@ -94,6 +94,7 @@ PHONE_ROUTES = {
     ("GET", "/m/api/approvals"): _owner("GET", "approvals", _read),
     ("POST", "/m/api/approvals/answer"): _owner("POST", "approvals/answer", _approval_answer),
     ("GET", "/m/api/work"): _owner("GET", "work", _read),
+    ("POST", "/m/api/work/close"): _owner("POST", "work/close", _session),
 }
 
 
