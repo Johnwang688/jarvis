@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { resetReplies } from "../src/components/work/replyStore";
-import { WorkView } from "../src/components/work/WorkView";
+import { WorkHarness } from "./workHarness";
 
 it("re-enables a stalled reply after returning to Work and preserves its draft", async () => {
   vi.useFakeTimers();
@@ -27,7 +27,7 @@ it("re-enables a stalled reply after returning to Work and preserves its draft",
   });
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
-  const view = <WorkView work={work} filter="all" onFilterChange={() => {}} />;
+  const view = <WorkHarness work={work} open="fixture-stalled" />;
   const textarea = () => host.querySelector<HTMLTextAreaElement>('textarea[name="reply"]')!;
   const button = () => host.querySelector<HTMLButtonElement>(".work-reply button[type=submit]")!;
   const draft = "Run the fixture checks.";

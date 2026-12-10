@@ -214,12 +214,13 @@ describe("the top bar", () => {
     expect(panel("status").textContent).not.toContain("7384");
   });
 
-  it("puts Work beside Briefs and chat, with the status in the bar", async () => {
+  it("puts Work, the Jarvis chat in the centre, then Briefs, with the status in the bar", async () => {
     await mount();
     const grid = box.querySelector(".agent-grid")!;
-    expect([...grid.children].map((el) => el.className)).toEqual(["agent-view", "agent-side"]);
+    expect([...grid.children].map((el) => el.className)).toEqual(["agent-view", "agent-center", "agent-side"]);
     expect(grid.querySelector(".agent-view > [data-panel]")).toBe(panel("work"));
-    expect([...grid.querySelectorAll<HTMLElement>(".agent-side > [data-panel]")].map((p) => p.dataset.panel)).toEqual(["briefs", "chat"]);
+    expect([...grid.querySelectorAll<HTMLElement>(".agent-center > [data-panel]")].map((p) => p.dataset.panel)).toEqual(["chat"]);
+    expect([...grid.querySelectorAll<HTMLElement>(".agent-side > [data-panel]")].map((p) => p.dataset.panel)).toEqual(["briefs"]);
     expect(box.querySelector(".agent-top")!.contains(panel("status"))).toBe(true);
     expect(box.querySelector(".agent-top")!.contains(box.querySelector("[data-orb]"))).toBe(true);
   });

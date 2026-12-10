@@ -34,16 +34,26 @@ it("allows just one in-flight reply to a thread across shell tab changes", async
     await act(async () => host.querySelector<HTMLButtonElement>("[data-detail] button[type=submit]")!.click());
   };
 
+  const openRow = async () => {
+    await vi.waitFor(() => expect(host.querySelector('[data-thread-id="fixture-thread"]')).not.toBeNull());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-thread-id="fixture-thread"]')!.click());
+    await vi.waitFor(() => expect(host.querySelector('textarea[name="reply"]')).not.toBeNull());
+  };
+
   try {
     await act(async () => root.render(<App />));
-    await vi.waitFor(() => expect(host.querySelector('textarea[name="reply"]')).not.toBeNull());
+    await openRow();
     await typeAndSend();
     expect(send).toHaveBeenCalledTimes(1);
 
+    // The opened thread lives in the centre, so a tab change leaves it open.
     await act(async () => tab("Cron").click());
+    expect(host.querySelector("[data-detail]")).not.toBeNull();
+    // Closing and reopening it remounts the panel; the send lock still holds.
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Close thread"]')!.click());
     expect(host.querySelector("[data-detail]")).toBeNull();
     await act(async () => tab("Work").click());
-    await vi.waitFor(() => expect(host.querySelector('textarea[name="reply"]')).not.toBeNull());
+    await openRow();
     await typeAndSend();
     expect(send).toHaveBeenCalledTimes(1);
   } finally {

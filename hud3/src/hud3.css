@@ -139,30 +139,71 @@
 .agent-status div { display: flex; flex-wrap: wrap; gap: 4px; }
 .agent-status dd { color: var(--text-2); font-variant-numeric: tabular-nums; }
 
+/* Three columns: the active view, the Jarvis chat in the centre, the briefs.
+   The Work tab is a thread list and stays narrow; Vault, Skills and Cron are
+   wider views and share the room with the chat. */
 .agent-grid {
+  --agent-gap: clamp(8px, 1vw, 14px);
   min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 320px;
+  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr) 320px;
   grid-template-rows: minmax(0, 1fr);
-  gap: clamp(8px, 1vw, 14px);
+  grid-template-areas: "view center side";
+  gap: var(--agent-gap);
 }
 
-.agent-view, .agent-side { min-width: 0; min-height: 0; }
+.agent-grid:not([data-tab="work"]) { grid-template-columns: minmax(0, 1.2fr) minmax(360px, 1fr) 320px; }
+
+.agent-view { grid-area: view; }
+.agent-center { grid-area: center; }
+.agent-side { grid-area: side; }
+.agent-view, .agent-center, .agent-side { min-width: 0; min-height: 0; }
 .agent-view > .agent-panel { height: 100%; overflow-y: auto; }
 
 .agent-side {
   display: flex;
   flex-direction: column;
-  gap: clamp(8px, 1vw, 14px);
+  gap: var(--agent-gap);
 }
 
-.agent-side > .agent-feed { max-height: max(45%, calc(100% - 280px)); }
-/* An open approval needs the chat's room more than the briefs do: in a short window the
-   briefs give way so the card and Send stay on screen. */
-.agent-side:has(.approval-card) > .agent-feed { max-height: max(56px, calc(100% - 400px)); }
-.agent-side > .agent-chat { flex: 1; gap: 6px; padding: 10px; }
-.agent-side .chat-composer textarea { height: 2.6rem; }
+.agent-side > .agent-feed { flex: 1 1 auto; }
+
+/* The centre is the Jarvis chat alone, or an opened thread (left) beside the
+   Jarvis chat (right). The chat is always the last, right-hand panel. */
+.agent-center {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: var(--agent-gap);
+}
+
+.agent-center[data-split] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.agent-center > .agent-chat { gap: 6px; }
+/* The thread matches the chat's padding so the two headers line up. */
+.agent-center > .work-detail { padding: clamp(10px, 1.1vw, 16px); }
+
+.work-detail-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.work-detail-bar h2 { margin: 0; font-size: 14px; }
+
+.panel-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--text-2);
+}
+
+.panel-close:focus-visible { outline: 2px solid var(--accent-hi); outline-offset: 2px; }
 
 .agent-panel {
   min-width: 0;
@@ -272,7 +313,7 @@
 
 .agent-view > [data-panel="work"] {
   display: grid;
-  grid-template-columns: min(310px, 38%) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   gap: clamp(8px, 1vw, 14px);
   padding: 0;
@@ -530,13 +571,34 @@
   .agent-top-actions { position: relative; }
 }
 
+/* Narrower windows: the view and the briefs stack on the left, the centre
+   keeps the full height on the right. */
+@media (max-width: 1099px) {
+  .agent-grid, .agent-grid:not([data-tab="work"]) {
+    grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1.4fr) minmax(0, 1fr);
+    grid-template-areas: "view center" "side center";
+  }
+
+  .agent-grid:not([data-tab="work"]) { grid-template-columns: minmax(0, 1fr) minmax(320px, 1fr); }
+}
+
+/* Phone widths: one column. The centre shows one panel at a time: an opened
+   thread takes the centre until its close button returns the Jarvis chat. */
 @media (max-width: 680px) {
   .agent-top-actions { flex-wrap: wrap; justify-content: flex-end; }
 
-  .agent-grid {
+  .agent-grid, .agent-grid:not([data-tab="work"]) {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) minmax(0, 2.5fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 2.2fr) minmax(0, .8fr);
+    grid-template-areas: "view" "center" "side";
   }
+
+  .agent-center[data-split] { grid-template-columns: minmax(0, 1fr); }
+  .agent-center[data-split] > .agent-chat { display: none; }
+  /* An approval card never hides behind the thread: the two panels stack. */
+  .agent-center[data-split]:has(.approval-card) { grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+  .agent-center[data-split]:has(.approval-card) > .agent-chat { display: flex; }
 }
 
 /* Feed cards sit on the pane with their controls above the brief text. The

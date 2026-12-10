@@ -7,6 +7,7 @@ import { FeedPanel } from "./components/feed/FeedPanel";
 import { SkillsView } from "./components/skills/SkillsView";
 import { VaultView } from "./components/vault/VaultView";
 import { needsOwner, type WorkFilter } from "./components/work/WorkList";
+import { ThreadPanel } from "./components/work/ThreadPanel";
 import { WorkView } from "./components/work/WorkView";
 import { useWork } from "./components/work/useWork";
 import { VoicePanel } from "./components/voice/VoicePanel";
@@ -16,6 +17,13 @@ const tabs = [
 ] as const;
 type View = typeof tabs[number][0];
 const viewKey = "hud3.view";
+// The thread open beside the Jarvis chat, if any. One at a time: opening
+// another thread replaces it, and the Jarvis chat itself never closes.
+const openKey = "hud3.open";
+
+function readOpen(): string | null {
+  try { return sessionStorage.getItem(openKey) || null; } catch { return null; }
+}
 
 function readView(): { tab: View; filter: WorkFilter } {
   try {
@@ -74,6 +82,7 @@ export default function App() {
   const [boot] = useState(bootAllowed);
   const [{ tab, filter }, setView] = useState(readView);
   const [decisions, setDecisions] = useState(0);
+  const [open, setOpen] = useState(readOpen);
   const tabButtons = useRef<(HTMLButtonElement | null)[]>([]);
   const waiting = work && typeof work !== "string" ? work.threads.filter(needsOwner).length : 0;
   const needsYou = waiting + decisions;
@@ -83,6 +92,33 @@ export default function App() {
       sessionStorage.setItem(viewKey, JSON.stringify({ tab, filter }));
     } catch { /* Storage is optional. */ }
   }, [tab, filter]);
+
+  useEffect(() => {
+    try {
+      if (open) sessionStorage.setItem(openKey, open);
+      else sessionStorage.removeItem(openKey);
+    } catch { /* Storage is optional. */ }
+  }, [open]);
+
+  // A thread that left T3's list (removed, or a stale id from storage) closes.
+  const known = !work || typeof work === "string" || !open
+    || work.threads.some((thread) => thread.thread_id === open && !thread.message);
+  useEffect(() => {
+    if (!known) setOpen(null);
+  }, [known]);
+
+  function closeThread() {
+    const closing = open;
+    const panel = document.querySelector("[data-detail]");
+    const hadFocus = !!panel && panel.contains(document.activeElement);
+    setOpen(null);
+    // Focus goes back to the thread's row when the close button had it; the
+    // row is absent while another tab shows, and then focus is left alone.
+    if (hadFocus && closing) {
+      requestAnimationFrame(() => [...document.querySelectorAll<HTMLElement>("button[data-thread-id]")]
+        .find((row) => row.dataset.threadId === closing)?.focus());
+    }
+  }
 
   function selectTab(next: View) {
     setView((view) => view.tab === next ? view : { ...view, tab: next });
@@ -125,9 +161,9 @@ export default function App() {
           </section>
         </div>
       </header>
-      <div className="agent-grid">
+      <div className="agent-grid" data-tab={tab}>
         <div className="agent-view" role="tabpanel" id="hud3-view" aria-labelledby={`tab-${tab}`} tabIndex={0}>
-          {tab === "work" && <WorkView work={work} filter={filter}
+          {tab === "work" && <WorkView work={work} filter={filter} open={known ? open : null} onOpen={setOpen}
             onFilterChange={(next) => setView((view) => ({ ...view, filter: next }))} />}
           {tab === "vault" && <VaultView />}
           {tab === "skills" && <SkillsView />}
@@ -138,9 +174,14 @@ export default function App() {
             </section>
           )}
         </div>
+        {/* The Jarvis chat is the centre box. An opened thread splits it: the
+            thread on the left, the Jarvis chat always on the right. */}
+        <div className="agent-center" data-split={open && known ? "" : undefined}>
+          {open && known && <ThreadPanel key={open} threadId={open} onClose={closeThread} />}
+          <ChatPanel key="jarvis" onApprovalsChange={setApprovals} />
+        </div>
         <div className="agent-side">
           <FeedPanel work={work} onDecisionsChange={setDecisions} />
-          <ChatPanel onApprovalsChange={setApprovals} />
         </div>
       </div>
     </main>
