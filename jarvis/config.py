@@ -1634,10 +1634,11 @@ V3_GROUP_PARAGRAPH = (
 )
 
 V3_DELEGATE_PARAGRAPH = (
-    "You can hand a task to a stronger agent, GPT-6.2 Sol, which works in the background: "
+    "You can hand a task to a stronger agent, Claude Opus 5.5, which works in the background: "
     "`delegate`. Do quick things yourself. Use `delegate` for work that needs many steps, real "
     "work in a project's code, or anything you tried and could not finish. Never pretend a task "
-    "is done and never give up silently: either do it, or hand it off and say so in one sentence."
+    "is done and never give up silently: either do it, or hand it off and say so in one sentence. "
+    "When the task is about one of the owner's registered projects, name that project."
 )
 
 V3_SCREEN_PARAGRAPH = (

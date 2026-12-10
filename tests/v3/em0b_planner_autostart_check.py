@@ -16,6 +16,7 @@ from em0b_review_check import Scenario
 from planner_check import basis, proposal, reply
 from jarvis import config
 from jarvis.v3 import planner, policy
+from jarvis.v3.work import WORKFLOW_PREAMBLE
 from jarvis.v3.executor import Executor
 from jarvis.v3.messages import MessageService
 from jarvis.v3.policy import Policy
@@ -80,7 +81,7 @@ class AutoStart(unittest.TestCase):
         plan = row["action"]["preview"]
         (path, wire, options), = self.work_starts()
         self.assertEqual(path, self.demo.path)
-        self.assertEqual(wire, plan["brief"])
+        self.assertEqual(wire, f"{WORKFLOW_PREAMBLE}\n\n{plan['brief']}")
         self.assertNotIn("DO NOT START UNTIL THE OWNER AGREES", wire)
         self.assertEqual(options, dict(provider="codex", model="test-model", title="Review the regression",
                                        worktree="main", branch=plan["branch"]))
@@ -259,7 +260,7 @@ class AutoStart(unittest.TestCase):
         self.assertTrue(row["tainted"])
         self.assertEqual(row["state"], "done")
         (_, wire, _), = self.work_starts()
-        self.assertTrue(wire.startswith(planner.TAINTED_THREAD_HEADER))
+        self.assertTrue(wire.startswith(f"{WORKFLOW_PREAMBLE}\n\n{planner.TAINTED_THREAD_HEADER}"))
         self.assertIn(planner.UNTRUSTED_SOURCES_HEADING, wire)
 
     # 9. A crash after the T3 start never starts a second thread.

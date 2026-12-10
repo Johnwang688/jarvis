@@ -622,8 +622,8 @@ class ScreenChatCheck(chat_fixture.Base):
                             chat_fixture.reply("Finished."))
         service.send("Hand off these tasks.")
         results = self.finish(service)
-        self.assertEqual(results[:3], [RESULT, 'Handed off to Sol: "Check the fixture.".',
-                                      'Handed off to Sol: "Check the fixture.".'])
+        self.assertEqual(results[:3], [RESULT, 'Handed off to Claude: "Check the fixture.".',
+                                      'Handed off to Claude: "Check the fixture.".'])
         self.assertTrue(all("Only 3 tasks" in result for result in results[3:]), results)
         self.assertEqual(len(results), 5)
         self.assertEqual(len([event for event in service.events(0)["events"] if event["kind"] == "auto"]), 3)

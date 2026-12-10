@@ -20,7 +20,7 @@ _TITLES = {
     "calendar_update": "Update a calendar event",
     "calendar_delete": "Delete a calendar event",
     "work_start": "Start a coding thread",
-    "delegate": "Hand off to Sol",
+    "delegate": "Hand off to Claude",
     "screen_task": "Hand a desk PC screen task to Codex",
     "work_send": "Send to a coding thread",
     "app_open": "Open an app",

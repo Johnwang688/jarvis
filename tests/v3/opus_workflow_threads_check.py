@@ -305,9 +305,12 @@ class Registry_(Fixture):
         for effort in ("turbo", "", "-high", "HIGH", 5):
             with self.subTest(effort=effort), self.assertRaises(WorkError):
                 self.add("bad", effort=effort)
+        self.assertFalse(self.registry_path.exists())
+        self.registry_path.parent.mkdir(mode=0o700, parents=True)
         self.registry_path.write_text(json.dumps({"v": 1, "projects": {"fps": {
             "path": str(self.folder), "provider": "claudeAgent", "model": "claude-opus-5-5",
             "base": None, "effort": "turbo"}}}) + "\n")
+        self.registry_path.chmod(0o600)
         with self.assertRaises(WorkError) as caught:
             self.registry.list()
         self.assertEqual(str(caught.exception), "Project registry is malformed.")
