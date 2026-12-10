@@ -48,3 +48,6 @@ Sol's failing tests for these are kept outside the branch, in the lead's cache f
 - A backup whose sync fails leaves a timestamped copy that was not confirmed.
 - Two overlapping closes of one digest can append two close events.
 - The ledger itself accepts a close for a non-digest; only the route refuses it.
+- A digest dismissed in the second or so while the watcher reads a failed relay's history can still post its
+  fallback card once (review round 2; a lock around the check and the post would close it).
+- The cleanup's retry count is three ticks in all, counting the first failure.
