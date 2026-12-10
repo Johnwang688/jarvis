@@ -352,6 +352,21 @@
   text-transform: uppercase;
 }
 .work-group ul { display: grid; gap: 6px; list-style: none; }
+/* Done threads fold at the bottom of the list until the owner opens them. */
+.work-fold > summary { width: fit-content; cursor: pointer; color: var(--text-muted); }
+.work-fold > summary > h3 { display: inline; margin: 0; }
+.work-fold[open] > summary { margin-bottom: 6px; }
+.work-fold-count, .feed-fold-count {
+  margin-inline-start: 6px;
+  color: var(--text-muted);
+  font: 11px/1.4 var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.work-fold > summary:focus-visible, .feed-fold > summary:focus-visible {
+  outline: 2px solid var(--accent-hi);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
 .work-group .work-row { display: block; padding: 0; border: 0; }
 
 .work-group [data-state="running"], .work-state[data-state="running"] { --work-state-color: var(--accent); }
@@ -674,6 +689,19 @@
 .feed-list, .feed-recent { min-width: 0; display: grid; gap: 6px; }
 .feed-recent { border-top: 1px solid var(--rim); padding-top: 10px; }
 .feed-recent > h3 { font-size: 12px; color: var(--text-2); }
+/* Got it and Done briefs fold at the bottom of the box, closed by default. */
+.feed-fold { display: block; min-width: 0; border-top: 1px solid var(--rim); padding-top: 6px; }
+.feed-fold > summary { width: fit-content; cursor: pointer; color: var(--text-2); font-size: 12px; }
+.feed-fold > summary > :is(h3, h4) { display: inline; font: inherit; color: inherit; }
+.feed-fold[open] > summary { margin-bottom: 6px; }
+.feed-messages .feed-fold { margin-top: 4px; padding-top: 4px; }
+.feed-messages .work-got-it {
+  min-height: 22px;
+  margin-inline-start: auto;
+  padding: 1px 8px;
+  font-size: 11px;
+  align-self: center;
+}
 .agent-feed [hidden] { display: none; }
 
 /* A brief is a row, like a line in an inbox: the ask, then one line of why.

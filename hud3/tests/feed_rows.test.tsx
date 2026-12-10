@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FeedPanel } from "../src/components/feed/FeedPanel";
 import type { Brief, FeedSnapshot } from "../src/components/feed/feedApi";
+import { resetGotIt } from "../src/components/feed/gotIt";
 
 const decision: Brief = {
   id: "brief-1", kind: "decision", rank: 4, due: null,
@@ -30,6 +31,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("fetch", fetchMock);
   fetchMock.mockReset();
+  resetGotIt();
   box = document.body.appendChild(document.createElement("div"));
   root = createRoot(box);
 });
@@ -72,7 +74,7 @@ describe("a brief row", () => {
     const row = card(decision.ask);
     expect(row.hasAttribute("data-collapsed")).toBe(false);
     expect(toggle(decision.ask).getAttribute("aria-expanded")).toBe("true");
-    expect(labels(row)).toEqual([decision.ask, "Approve", "Edit", "Other…", "Not now", "Too long", "Missing context"]);
+    expect(labels(row)).toEqual([decision.ask, "Approve", "Edit", "Other…", "Not now", "Got it", "Too long", "Missing context"]);
     expect(shown(row, "details")).toHaveLength(1);
     await act(async () => toggle(decision.ask).click());
     expect(row.hasAttribute("data-collapsed")).toBe(true);

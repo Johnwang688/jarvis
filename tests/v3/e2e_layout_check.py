@@ -220,7 +220,10 @@ class Layout(window.Window):
         summary.press("Space")
         self.expect(full_brief).to_be_visible()
         row.get_by_role("button", name="Approve").click()
-        self.expect(row.get_by_text("Approved", exact=True)).to_be_visible()
+        # An answered brief moves into the folded Done section (#562).
+        done = self.feed_panel.locator("details.feed-recent")
+        done.locator(":scope > summary").click()
+        self.expect(done.get_by_role("article", name=ASK).get_by_text("Approved", exact=True)).to_be_visible()
 
     def test_a_full_work_list_scrolls_inside_its_panel(self):
         self.start_daemon()

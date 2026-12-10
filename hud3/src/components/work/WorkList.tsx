@@ -64,17 +64,27 @@ export function ThreadList({ work, filter, groups, selected, onSelect }: {
   const now = Date.now() / 1000;
   return (
     <div className="work-list">
-      {Object.entries(groups).map(([heading, threads]) => threads.length > 0 && (
-        <div key={heading} className="work-group">
-          <h3>{heading}</h3>
+      {Object.entries(groups).map(([heading, threads]) => {
+        if (!threads.length) return null;
+        const rows = (
           <ul>
             {threads.map((thread) => (
               <WorkRow key={thread.thread_id} thread={thread} {...statusLabel(thread)} age={now - thread.updated_at}
                 selection={{ active: thread.thread_id === selected, select: onSelect }} />
             ))}
           </ul>
-        </div>
-      ))}
+        );
+        // Done threads sit last, folded until the owner opens them.
+        if (heading === "Done") {
+          return (
+            <details key={heading} className="work-group work-fold" data-group="done">
+              <summary><h3>{heading}</h3><span className="work-fold-count">{threads.length}</span></summary>
+              {rows}
+            </details>
+          );
+        }
+        return <div key={heading} className="work-group"><h3>{heading}</h3>{rows}</div>;
+      })}
     </div>
   );
 }
