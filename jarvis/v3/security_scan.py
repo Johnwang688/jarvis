@@ -726,14 +726,23 @@ class Git:
             names = [name for name in self.changed_files(snapshot, old_sha, new_sha) if not credential_name(name)]
         except SecurityError:
             return ""
-        if not names:
-            return ""
-        code, out = self._git([git_dir, "--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv",
-                               "--no-renames", old_sha, new_sha, "--pathspec-from-file=-", "--pathspec-file-nul"],
-                              isolated=True, stdin="\0".join(names).encode("utf-8", "replace") + b"\0")
-        if code != 0:
-            return ""
-        return out.decode("utf-8", "replace")
+        # `git diff` has no pathspec-from-file, and a pathspec matches by prefix (a file that became a folder would
+        # pull a credential file's hunk back in). So diff one exact name at a time and keep only the block whose
+        # header is exactly that name; a name git would quote (control characters, quotes) is skipped.
+        blocks, size = [], 0
+        for name in names[:MAX_CHANGED_LISTED]:
+            code, out = self._git([git_dir, "-c", "core.quotepath=false", "--literal-pathspecs", "diff", "--no-color",
+                                   "--no-ext-diff", "--no-textconv", "--no-renames", old_sha, new_sha, "--", name],
+                                  isolated=True)
+            if code != 0:
+                continue
+            text = out.decode("utf-8", "replace")
+            if text.startswith(f"diff --git a/{name} b/{name}\n") and text.count("\ndiff --git ") == 0:
+                blocks.append(text)
+                size += len(text)
+                if size >= DIFF_CAP_BYTES:
+                    break
+        return "".join(blocks)
 
 
 # ----------------------------------------------------------------------- tools
