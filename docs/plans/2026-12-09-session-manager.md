@@ -80,3 +80,18 @@ Deferred (edge cases; failing tests kept outside the suite in `2026-12-09-sessio
 - **A Neon child that ignores SIGTERM outlives the timeout.** `timeout` sends SIGTERM at its deadline
   and the subprocess timeout kills only the wrapper. `agy` exits on SIGTERM and has its own
   `--print-timeout`, so this needs a hung writer that also ignores signals. Test: `neon_sigterm.py`.
+
+## Review r2 (GPT-6.2 Sol, high, fixes only): deferred
+
+r2 confirmed every r1 fix (all r1 tests pass, approval age and queue order preserved). It found two
+new MEDIUM cases, deferred under the two-round limit because neither is big damage. Tests:
+`2026-12-09-session-manager-parked/r2_feed_fallback_and_pr_timeouts.py`.
+
+- **The plain-text feed fallback drops non-thread text.** When a title holds text the feed refuses
+  (an emoji joiner), the retry also blanks an open initiative question in `why_now` and the wrap's
+  pickup line. The full brief from `session_status` and the saved wrap still carry them.
+- **Closed PRs are asked about every tick.** With merged-only caching, each closed PR costs one `gh`
+  call per minute; when GitHub is unreachable each waits its 15 s timeout, delaying the scheduler's
+  other jobs. Cache closed states for a few minutes, or bound the gh calls per tick.
+- r2's mutant: changing the automatic low-memory failure reason from `memory` to `failed` passes the
+  r1 tests (the reason is only shown in the proposal's news line).
