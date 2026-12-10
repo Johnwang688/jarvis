@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { WorkView } from "../src/components/work/WorkView";
+import { WorkHarness } from "./workHarness";
 
 const NOW = Date.UTC(2030, 0, 2, 12) / 1000;
 const threads = ["fixture-one", "fixture-two"].map((thread_id) => ({
@@ -49,7 +49,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const mount = () => act(async () => root.render(<WorkView work={snapshot} filter="all" onFilterChange={() => {}} />));
+const mount = () => act(async () => root.render(<WorkHarness work={snapshot} open="fixture-one" />));
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const row = (id: string) => host.querySelector<HTMLButtonElement>(`[data-thread-id="${id}"]`)!;
 const pane = () => host.querySelector("[data-detail]")!;

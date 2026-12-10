@@ -13,7 +13,7 @@ it("marks a thread the watcher declared gone as an error in the Done group", () 
     status: "gone", waiting_on_owner: false, started_at: 1, updated_at: 2,
   }] };
   try {
-    act(() => root.render(<WorkView work={work} filter="all" onFilterChange={() => {}} />));
+    act(() => root.render(<WorkView work={work} filter="all" onFilterChange={() => {}} open={null} onOpen={() => {}} />));
     const row = rootHost.querySelector('[data-thread-id="fixture-gone"]')!.closest("li")!;
     expect(row.closest(".work-group")?.querySelector("h3")?.textContent).toBe("Done");
     expect(row.dataset.state).toBe("error");

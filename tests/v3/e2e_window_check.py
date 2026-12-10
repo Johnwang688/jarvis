@@ -496,10 +496,9 @@ class Window(unittest.TestCase):
         self.expect(messages.get_by_role("button", name="Got it", exact=True)).to_have_count(3)
         self.expect(messages.locator(
             "button:not(.work-got-it),a,input,select,textarea,iframe,summary,[tabindex],[contenteditable]")).to_have_count(0)
-        work.get_by_role("button", name="Needs you", exact=True).focus()
+        # The Jarvis chat sits between Work and Briefs (#563), so start from the first row:
         # Tab passes through the three rows' Got it buttons, then reaches the filters.
-        self.page.keyboard.press("Tab")
-        self.expect(messages.get_by_role("button", name="Got it", exact=True).first).to_be_focused()
+        messages.get_by_role("button", name="Got it", exact=True).first.focus()
         for _ in range(3):
             self.page.keyboard.press("Tab")
         self.expect(self.feed_panel.get_by_role("button", name="Decisions", exact=True)).to_be_focused()

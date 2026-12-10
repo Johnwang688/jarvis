@@ -54,7 +54,7 @@ export function ThreadList({ work, filter, groups, selected, onSelect }: {
   onSelect(threadId: string): void;
 }) {
   if (!work || typeof work === "string") return <WorkNotice work={work} />;
-  if (!selected) {
+  if (!Object.values(groups).some((threads) => threads.length)) {
     if (!work.projects.length && !work.threads.some((thread) => !thread.message)) {
       return <p>No projects registered. Use <code>jarvis work add</code>.</p>;
     }
