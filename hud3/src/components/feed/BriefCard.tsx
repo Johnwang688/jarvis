@@ -289,6 +289,12 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
           )}
         </div>
       )}
+      {!open && gotIt && onGotIt && (
+        // A closed brief under Got it can still go back to Done.
+        <div className="feed-actions">
+          <button type="button" className="feed-got-it" onClick={() => onGotIt(false)}>Move back</button>
+        </div>
+      )}
       {draft && (
         <form className="feed-editor" onSubmit={submit}>
           <label>

@@ -201,7 +201,9 @@ describe("writes", () => {
     expect((section as HTMLDetailsElement).open).toBe(false);
     expect(cards(section)).toEqual(cards());
     expect(cards(section)[0].textContent).toContain(brief.ask);
-    expect(section.querySelector(".feed-actions")).toBeNull();
+    // A closed brief offers no answers; one under Got it can only move back.
+    expect([...section.querySelectorAll(".feed-actions button")].map((item) => item.textContent))
+      .toEqual(label === "Got it" ? ["Move back"] : []);
   });
 
   it("records each feedback tag once, including on recent briefs", async () => {

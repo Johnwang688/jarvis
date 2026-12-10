@@ -42,7 +42,8 @@ function MessageList({ work, dismissible, acknowledge }: { work: WorkResult | un
   // Rows the owner marked "got it" fold into a section at the bottom of the box.
   const marked = (thread: WorkThread) => acknowledge && marks.has(threadMark(thread.thread_id));
   const messages = all.filter((thread) => !marked(thread)).slice(0, 12);
-  const seen = all.filter(marked).slice(0, 12);
+  // The daemon's list is already bounded, so every marked row stays reachable.
+  const seen = all.filter(marked);
   if (!messages.length && !seen.length) return <p>No messages yet.</p>;
 
   async function dismiss(threadId: string) {

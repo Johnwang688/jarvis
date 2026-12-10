@@ -162,6 +162,12 @@ describe("briefs", () => {
     expect(asks(section("feed-got-it")!)).toEqual([news.ask]);
     expect(section("feed-recent")).toBeNull();
     expect(box.querySelector('[role="status"]')?.textContent).toBe("No open briefs.");
+
+    // The acknowledged notice is closed now, and Move back returns it to Done.
+    await click("Move back", section("feed-got-it")!);
+    expect(section("feed-got-it")).toBeNull();
+    expect(asks(section("feed-recent")!)).toEqual([news.ask]);
+    expect(section("feed-recent")!.querySelector(".feed-actions")).toBeNull();
   });
 
   it("says where the rest went when every open brief is marked", async () => {
@@ -212,6 +218,15 @@ describe("messages", () => {
     act(() => button("Move back", section("feed-messages-got-it")!).click());
     expect(titles(box3())).toEqual(["Fixture m-1"]);
     expect(titles(section("feed-messages-got-it")!)).toEqual(["Fixture m-2"]);
+  });
+
+  it("keeps every marked message reachable, beyond the twelve the main list shows", () => {
+    const many: WorkResult = { projects: [{ name: "alpha" }], threads: Array.from({ length: 13 }, (_, i) =>
+      thread(`n-${i + 1}`, "completed", { message: true, started_at: NOW / 1000 - (i + 1) * 60 })) };
+    act(() => root.render(<FeedMessages work={many} acknowledge />));
+    for (let i = 0; i < 13; i += 1) act(() => button("Got it", box3()).click());
+    expect(box3().textContent).toContain("Nothing new.");
+    expect(titles(section("feed-messages-got-it")!)).toHaveLength(13);
   });
 
   it("the phone's list (no acknowledge) offers no Got it and ignores marks", () => {

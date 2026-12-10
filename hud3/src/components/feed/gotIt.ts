@@ -64,6 +64,8 @@ export function setGotIt(mark: string, on: boolean) {
   const raw = JSON.stringify(kept);
   try {
     localStorage.setItem(KEY, raw);
+    // Storage now holds every mark again, so other windows' changes count.
+    memoryOnly = false;
   } catch {
     memoryOnly = true;
   }
