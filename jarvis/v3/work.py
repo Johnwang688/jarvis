@@ -966,6 +966,7 @@ class WorkService:
     def start_message(self, message, *, at, notice_key=None, fallback=None, uncapped=False) -> Thread:
         from .messages import Message, thread_prompt
 
+        self._check_not_future(at)
         mark = self._message_mark(message, notice_key, uncapped)
         project, builtin = self._registry.message_project(message.project)
         target = None if builtin else self._message_target(project)
@@ -989,10 +990,13 @@ class WorkService:
         return self._start(project, _title(message.subject, message=True), thread_prompt(message), None, {},
                            at=at, target=target, mark=mark)
 
-    def _start(self, project, title, brief, branch, options, *, guard=None, at=None, target=None, mark=None,
-               prompt=None):
+    def _check_not_future(self, at):
         if at is not None and at > self._clock() + _FUTURE_SKEW_S:
             raise WorkError("A thread cannot start in the future.")
+
+    def _start(self, project, title, brief, branch, options, *, guard=None, at=None, target=None, mark=None,
+               prompt=None):
+        self._check_not_future(at)
         raw = _message(brief)
         if prompt is not None:
             # The plan's text limit applies to the brief. Hash the full text T3 receives.

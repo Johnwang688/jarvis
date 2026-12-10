@@ -37,3 +37,14 @@ and filled the list, and the age (`now - started_at`) was negative, which the ph
 
 The leaked threads still exist inside T3 itself. Closing only hides them
 from Jarvis's lists. The owner can archive them in T3.
+
+## Deferred (review round 1, low impact)
+
+Sol's failing tests for these are kept outside the branch, in the lead's cache folder
+(`stuckdigest-r1.report.md`). None can happen with ordinary use.
+
+- Cleanup skips a ledger that holds only recovered starts (`message-starts.jsonl` with no main file).
+- A digest dated less than a day ahead of the clock can displace the newest past digest in the cleanup.
+- A backup whose sync fails leaves a timestamped copy that was not confirmed.
+- Two overlapping closes of one digest can append two close events.
+- The ledger itself accepts a close for a non-digest; only the route refuses it.
