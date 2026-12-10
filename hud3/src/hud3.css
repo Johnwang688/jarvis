@@ -180,8 +180,9 @@
 
 .agent-center[data-split] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .agent-center > .agent-chat { gap: 6px; }
-/* The thread matches the chat's padding so the two headers line up. */
-.agent-center > .work-detail { padding: clamp(10px, 1.1vw, 16px); }
+/* The thread matches the chat's padding so the two headers line up, and long
+   branch names and paths wrap as they did inside the Work panel. */
+.agent-center > .work-detail { padding: clamp(10px, 1.1vw, 16px); overflow-wrap: anywhere; }
 
 .work-detail-bar {
   flex: none;
@@ -596,9 +597,10 @@
 
   .agent-center[data-split] { grid-template-columns: minmax(0, 1fr); }
   .agent-center[data-split] > .agent-chat { display: none; }
-  /* An approval card never hides behind the thread: the two panels stack. */
-  .agent-center[data-split]:has(.approval-card) { grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+  /* An approval card never hides behind the thread: while one is up the chat
+     takes the centre, and the thread comes back once it is answered. */
   .agent-center[data-split]:has(.approval-card) > .agent-chat { display: flex; }
+  .agent-center[data-split]:has(.approval-card) > .work-detail { display: none; }
 }
 
 /* Feed cards sit on the pane with their controls above the brief text. The

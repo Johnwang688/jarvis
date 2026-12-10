@@ -114,9 +114,13 @@ export default function App() {
     setOpen(null);
     // Focus goes back to the thread's row when the close button had it; the
     // row is absent while another tab shows, and then focus is left alone.
+    // Focus the owner has already moved elsewhere is never taken back.
     if (hadFocus && closing) {
-      requestAnimationFrame(() => [...document.querySelectorAll<HTMLElement>("button[data-thread-id]")]
-        .find((row) => row.dataset.threadId === closing)?.focus());
+      requestAnimationFrame(() => {
+        if (document.activeElement && document.activeElement !== document.body) return;
+        [...document.querySelectorAll<HTMLElement>("button[data-thread-id]")]
+          .find((row) => row.dataset.threadId === closing)?.focus();
+      });
     }
   }
 

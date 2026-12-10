@@ -257,9 +257,7 @@ class Layout(window.Window):
                 # Each row is one focusable control (F3), with nothing focusable nested inside it.
                 self.assertEqual(scroll_list.locator("[data-thread-id]").locator(controls).count(), 0)
 
-    def test_an_opened_thread_splits_the_centre_with_the_chat_on_the_right(self):
-        self.start_daemon()
-        self.open_window()
+    def route_threads(self):
         now = time.time()
         threads = [{"thread_id": f"thread-{n}", "project": "project-0", "title": f"Fixture title {n}",
                     "status": "running", "waiting_on_owner": False, "started_at": now - n, "updated_at": now - n}
@@ -268,12 +266,19 @@ class Layout(window.Window):
             "projects": [{"name": "project-0"}], "threads": threads,
         }))
         by_id = {thread["thread_id"]: thread for thread in threads}
+        # A long unbroken branch and path must wrap, never scroll the thread sideways.
         self.page.route(self.origin + "/v3/owner/work/show", lambda route: route.fulfill(json={
             **by_id[route.request.post_data_json["thread_id"]], "pending_requests": 0, "provider": "fake",
-            "model": "fake", "run_count": 1, "settled_at": None, "branch": None, "drive": False,
-            "messages": [{"role": "assistant", "text": "Fixture thread message."}],
+            "model": "fake", "run_count": 1, "settled_at": None, "branch": "jarvis/" + "longbranch" * 12,
+            "drive": False,
+            "messages": [{"role": "assistant", "text": "Fixture thread message. /fixture/" + "deeppath" * 30}],
         }))
         self.page.reload(wait_until="load")
+
+    def test_an_opened_thread_splits_the_centre_with_the_chat_on_the_right(self):
+        self.start_daemon()
+        self.open_window()
+        self.route_threads()
         work = self.page.get_by_role("region", name="Work", exact=True)
         thread = self.page.get_by_role("region", name="Thread", exact=True)
         close = thread.get_by_role("button", name="Close thread")
@@ -294,6 +299,9 @@ class Layout(window.Window):
                 self.assertLessEqual(right, chat[0], "the thread should be left of the chat")
                 self.assertEqual((top, bottom), (chat[1], chat[3]))
                 self.assertGreater(right - left, 200)
+                for part in (".work-detail-content", ".work-messages"):
+                    scroll, client = thread.locator(part).evaluate("el => [el.scrollWidth, el.clientWidth]")
+                    self.assertLessEqual(scroll, client + 1, f"{part} scrolls sideways")
                 close_box = close.evaluate(rect)
                 self.assertLessEqual(right - close_box[2], 24, "the close button sits at the top right")
                 self.assertLessEqual(close_box[1] - top, 24, "the close button sits at the top right")
@@ -306,6 +314,25 @@ class Layout(window.Window):
         self.expect(thread).to_have_count(0)
         self.expect(self.chat_panel).to_be_visible()
         self.expect(work.locator('[data-thread-id="thread-1"]')).to_be_focused()
+
+    def test_an_approval_card_shows_over_an_open_thread_at_phone_width(self):
+        card = self.request_vault_add("The note was saved.")
+        self.route_threads()
+        self.expect(card.get_by_role("heading", name="Add a vault entry")).to_be_visible(timeout=window.WAIT_MS)
+        work = self.page.get_by_role("region", name="Work", exact=True)
+        thread = self.page.get_by_role("region", name="Thread", exact=True)
+        work.locator('[data-thread-id="thread-1"]').click()
+        self.measure(390, 640, "approval-phone")
+        self.expect(thread).to_be_hidden()
+        self.expect(card.get_by_role("button", name="Deny")).to_be_in_viewport()
+        self.expect(card.get_by_role("button", name="Approve")).to_be_in_viewport()
+        card.get_by_role("button", name="Deny").click()
+        # Once the card is answered the thread takes the centre again (the chat is hidden, not gone).
+        self.expect(self.page.locator(".approval-card")).to_have_count(0, timeout=window.WAIT_MS)
+        self.expect(thread).to_be_visible()
+        self.expect(self.chat_panel).to_be_hidden()
+        self.measure(1280, 720, "approval-answered")
+        self.expect_idle()
 
     def test_an_approval_card_stays_on_screen(self):
         self.request_vault_add("The note was saved.")
