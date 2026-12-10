@@ -92,6 +92,7 @@ class Watcher:
         self._messages = messages
         self._announce = announce
         self._cursor = None
+        self._cleaned = False
 
     def _observe(self, thread):
         try:
@@ -177,9 +178,22 @@ class Watcher:
             self._feed.post(dict(thread.fallback, idempotency_key=key), actor="jarvis")
         return True
 
+    def _close_piled_digests(self):
+        # Once per start: close the digests that piled up before newer ones closed their elders.
+        if self._cleaned:
+            return
+        self._cleaned = True
+        try:
+            closed = self._ledger.close_stale_digests(at=self._clock())
+            if closed:
+                LOG.info("Closed %d stale digests.", closed)
+        except Exception:
+            LOG.warning("Stale digests could not be closed.")
+
     def run(self) -> Result:
         polled = recorded = posted = errors = 0
         changes = []
+        self._close_piled_digests()
         try:
             started = self._clock()
             threads = self._ledger.threads()

@@ -19,6 +19,7 @@ const routes = {
   approvals: ["/v3/owner/approvals", "/m/api/approvals"],
   approvalsAnswer: ["/v3/owner/approvals/answer", "/m/api/approvals/answer"],
   work: ["/v3/owner/work", "/m/api/work"],
+  workClose: ["/v3/owner/work/close", "/m/api/work/close"],
   workShow: ["/v3/owner/work/show", null],
   workSend: ["/v3/owner/work/send", null],
   vault: ["/v3/owner/vault", null],
