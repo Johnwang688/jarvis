@@ -1570,7 +1570,7 @@ class Scanner:
         except Exception as exc:
             self._say(f"security-scan {repo.name}: could not post to the feed ({type(exc).__name__})")
         merged = dict(old)
-        started = {t["fingerprint"] for t in threads if t["status"] == "started"}
+        started = {t["fingerprint"] for t in threads if t["status"] in ("started", "queued")}
         stamp = _iso(now)
         for finding in findings:
             previous = old.get(finding.fingerprint) if isinstance(old.get(finding.fingerprint), dict) else {}
@@ -1608,6 +1608,8 @@ class Scanner:
             project = next((p for p in self._get_work().projects() if os.path.realpath(p.path) == wanted), None)
         except Exception:
             project = None
+        from .work import StartQueued
+
         for finding in todo:
             entry = {"fingerprint": finding.fingerprint, "status": "skipped", "title": finding.title, "line": ""}
             if project is None:
@@ -1617,8 +1619,12 @@ class Scanner:
                 title = title if len(title) <= 80 else title[:79].rstrip() + "…"
                 try:
                     work = self._get_work()
-                    work.start(work.plan_start(project.name, title, _thread_brief(repo.name, head, finding)))
-                    entry.update(status="started", line=f"{finding.title}: fix thread started in project {project.name}.")
+                    try:
+                        work.start(work.plan_start(project.name, title, _thread_brief(repo.name, head, finding)))
+                        entry.update(status="started", line=f"{finding.title}: fix thread started in project {project.name}.")
+                    except StartQueued:
+                        entry.update(status="queued", line=f"{finding.title}: fix thread queued until memory "
+                                     f"frees up in project {project.name}.")
                     try:
                         self._mark_threaded(repo.name, finding)
                     except Exception:
