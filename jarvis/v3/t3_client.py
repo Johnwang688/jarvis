@@ -108,6 +108,25 @@ def _arg(value, limit=256, *, allow_dash=False) -> str:
     return value
 
 
+_OPTION_ID = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
+
+
+def _option_args(options) -> list[str]:
+    if options is None:
+        return []
+    if not isinstance(options, dict):
+        raise T3Error("arguments")
+    args = []
+    for key, value in options.items():
+        if not isinstance(key, str) or _OPTION_ID.fullmatch(key) is None:
+            raise T3Error("arguments")
+        value = _arg(value, limit=64)
+        if any(char.isspace() for char in value):
+            raise T3Error("arguments")
+        args.extend(("--option", f"{key}={value}"))
+    return args
+
+
 def _message(value: str) -> bytes:
     if not isinstance(value, str) or not value.strip() or "\x00" in value:
         raise T3Error("arguments")
@@ -329,9 +348,13 @@ class T3:
             raise T3Error("project_state")
         return rows[0][0]
 
-    def start(self, project, message, *, provider, model, title=None, worktree=None, branch=None) -> Run:
-        """Start a thread. The title is visible in the local process list."""
+    def start(self, project, message, *, provider, model, title=None, worktree=None, branch=None,
+              options=None) -> Run:
+        """Start a thread. The title is visible in the local process list.
+
+        `options` maps a model option id to its value; each becomes `--option id=value`."""
         args = ["--provider", _arg(provider), "--model", _arg(model)]
+        args.extend(_option_args(options))
         if title is not None:
             title = _arg(title, limit=320, allow_dash=True)
             if title.startswith("-"):

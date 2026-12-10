@@ -261,7 +261,7 @@ class Work(unittest.TestCase):
                 thread = self.service.start(plan)
                 options = {} if branch is None else {"worktree": "main", "branch": branch}
                 self.assertEqual(self.t3.mock_calls, [
-                    call.start(str(self.folder), brief, provider="codex", model="demo-model",
+                    call.start(str(self.folder), f"{work.WORKFLOW_PREAMBLE}\n\n{brief}", provider="codex", model="demo-model",
                                title="Fix example", **options),
                 ])
                 self.assertEqual(thread, Thread("thread-1", "demo", "Fix example", 12.5, branch,

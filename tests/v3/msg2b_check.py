@@ -20,7 +20,9 @@ from jarvis.v3.messages import (
 from jarvis.v3.policy import Policy
 from jarvis.v3.proposals import ProposalError, ProposalStore
 from jarvis.v3.t3_client import State
-from jarvis.v3.work import Ledger, WorkError
+from jarvis.v3.work import WORKFLOW_RULES, Ledger, WorkError
+
+SUFFIX = f"\n\nIf the owner agrees, do the proposed work this way:\n{WORKFLOW_RULES}"
 
 
 NOTICE = hashlib.sha256(b"proposal:fake-proposal").hexdigest()
@@ -138,7 +140,7 @@ class ProposalDelivery(unittest.TestCase):
     def test_ledger_and_project_options_and_failed_relay(self):
         fx = self.fx
         thread = fx.work.start_proposal(self.message, self.plan, at=fx.clock(), notice_key=NOTICE)
-        wire = proposal_prompt(self.message, self.plan["brief"])
+        wire = proposal_prompt(self.message, self.plan["brief"]) + SUFFIX
         fx.t3.start.assert_called_once_with(self.folder, wire, provider="fixture-provider",
                                             model="fixture-model", title=self.message.subject,
                                             worktree="main", branch=self.plan["branch"])
@@ -190,7 +192,7 @@ class ProposalDelivery(unittest.TestCase):
         plan = fx.work.plan_start("example", START["title"], brief, worktree=False)
         thread = fx.work.start_proposal(self.message, plan, at=fx.clock(), notice_key=NOTICE)
         self.assertIsNone(thread.branch)
-        fx.t3.start.assert_called_once_with(self.folder, proposal_prompt(self.message, brief),
+        fx.t3.start.assert_called_once_with(self.folder, proposal_prompt(self.message, brief) + SUFFIX,
                                             provider="fixture-provider", model="fixture-model",
                                             title=self.message.subject)
 
@@ -228,7 +230,7 @@ class PlannerMessages(unittest.TestCase):
                                        title="Proposal: Review the regression", worktree="main",
                                        branch=plan["branch"]))
         self.assertRegex(wire, r"\n--- PROPOSED WORK [0-9a-f]{12}\. DO NOT START UNTIL THE OWNER AGREES\. ---\n"
-                         + re.escape(plan["brief"]) + r"\n--- END OF PROPOSED WORK [0-9a-f]{12} ---\Z")
+                         + re.escape(plan["brief"]) + r"\n--- END OF PROPOSED WORK [0-9a-f]{12} ---" + re.escape(SUFFIX) + r"\Z")
         self.assertIn("This proposal is based on text from outside sources", wire)
         self.assertNotIn("The brief begins:", wire)
         self.assertEqual(self.t3.starts[1][:2], (self.demo.path, thread_prompt(ask_message(
