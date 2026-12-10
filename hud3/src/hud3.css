@@ -612,16 +612,16 @@
 
   /* An open thread or an approval card is what the owner came to read: the
      centre gets most of the height and Work and Briefs keep a strip each. */
-  .agent-grid:has(> .agent-center[data-split]), .agent-grid:has(.approval-card) {
+  .agent-grid:has(> .agent-center[data-split]), .agent-grid:has(.approval-card:not([data-expired])) {
     grid-template-rows: minmax(0, .5fr) minmax(0, 3fr) minmax(0, .5fr);
   }
 
   .agent-center[data-split] { grid-template-columns: minmax(0, 1fr); }
   .agent-center[data-split] > .agent-chat { display: none; }
   /* An approval card never hides behind the thread: while one is up the chat
-     takes the centre, and the thread comes back once it is answered. */
-  .agent-center[data-split]:has(.approval-card) > .agent-chat { display: flex; }
-  .agent-center[data-split]:has(.approval-card) > .work-detail { display: none; }
+     takes the centre, and the thread comes back once it is answered or expires. */
+  .agent-center[data-split]:has(.approval-card:not([data-expired])) > .agent-chat { display: flex; }
+  .agent-center[data-split]:has(.approval-card:not([data-expired])) > .work-detail { display: none; }
 }
 
 /* Feed cards sit on the pane with their controls above the brief text. The
