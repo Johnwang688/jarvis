@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FeedPanel } from "../src/components/feed/FeedPanel";
 import type { Brief, FeedSnapshot, FeedbackTag } from "../src/components/feed/feedApi";
+import { resetGotIt } from "../src/components/feed/gotIt";
 
 const path = "/v3/owner/feed";
 const decision: Brief = {
@@ -34,6 +35,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("fetch", fetchMock);
   fetchMock.mockReset();
+  resetGotIt();
   hidden = false;
   vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
   box = document.body.appendChild(document.createElement("div"));
@@ -70,6 +72,10 @@ function recent() {
   return box.querySelector<HTMLElement>('[aria-labelledby="feed-recent"]')!;
 }
 
+function gotItSection() {
+  return box.querySelector<HTMLElement>('[aria-labelledby="feed-got-it"]')!;
+}
+
 async function click(label: string, scope: ParentNode = box) {
   await act(async () => button(label, scope).click());
 }
@@ -95,7 +101,7 @@ describe("briefs", () => {
     await mount();
     const [first, second, third] = cards();
     expect([...first.querySelectorAll(".feed-actions button")].map((item) => item.textContent))
-      .toEqual(["Approve", "Edit", "Other…", "Not now"]);
+      .toEqual(["Approve", "Edit", "Other…", "Not now", "Got it"]);
     const text = first.textContent!;
     const fields = ["Publish the sample report?", "Due", "Rank 1", "Why now", "Recommend", "the checklist is complete",
       "Other options", "If you ignore it", "No action. Closes after", "Context"];
@@ -170,7 +176,7 @@ describe("writes", () => {
     ["Not now", "not_now", "dismissed", decision, undefined],
     ["Got it", "not_now", "dismissed", news, undefined],
     ["Got it", "not_now", "dismissed", digest, undefined],
-  ] as const)("%s sends %s and moves the card to Recent (%#)", async (label, action, state, brief, text) => {
+  ] as const)("%s sends %s and moves the card to Done or Got it (%#)", async (label, action, state, brief, text) => {
     returns([brief]);
     await mount();
     fetchMock.mockResolvedValueOnce(json({ brief: { ...brief, state }, executed: false }));
@@ -188,9 +194,14 @@ describe("writes", () => {
 
     expectPost("answer", { id: brief.id, action, ...(text ? { text } : {}) });
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(cards(recent())).toEqual(cards());
-    expect(cards(recent())[0].textContent).toContain(brief.ask);
-    expect(recent().querySelector(".feed-actions")).toBeNull();
+    // A notice's Got it acknowledges it and folds it under Got it, not Done.
+    const section = label === "Got it" ? gotItSection() : recent();
+    expect(label === "Got it" ? recent() : gotItSection()).toBeNull();
+    expect(section.tagName).toBe("DETAILS");
+    expect((section as HTMLDetailsElement).open).toBe(false);
+    expect(cards(section)).toEqual(cards());
+    expect(cards(section)[0].textContent).toContain(brief.ask);
+    expect(section.querySelector(".feed-actions")).toBeNull();
   });
 
   it("records each feedback tag once, including on recent briefs", async () => {
