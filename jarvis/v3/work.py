@@ -902,6 +902,15 @@ class StartQueue:
         with self._edit() as (queue, _failures):
             return queue.pop(0) if queue else None
 
+    def cancel(self, entry_id) -> bool:
+        """Remove the entry with this id when it is still queued."""
+        with self._edit() as (queue, _failures):
+            for index, (entry, _payload) in enumerate(queue):
+                if entry.id == entry_id:
+                    del queue[index]
+                    return True
+        return False
+
     def _record_failure(self, entry, detail):
         with self._edit() as (_queue, failures):
             failures.append((entry, detail[:500], float(self._clock())))
@@ -974,6 +983,9 @@ class WorkService:
 
     def queued_starts(self) -> list[QueuedStart]:
         return self._queue.list()
+
+    def cancel_queued(self, entry_id) -> bool:
+        return self._queue.cancel(entry_id)
 
     def queue_failures(self) -> list[tuple[QueuedStart, str, float]]:
         return self._queue.failures()

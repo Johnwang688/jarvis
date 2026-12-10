@@ -27,6 +27,7 @@ from jarvis import config, untrusted
 
 from . import manager, resources, work_status
 from .approval_card import card_text
+from .feed import FeedError
 from .work import WorkError, _directory, _file, _NOFOLLOW, _read, _unique_object
 
 
@@ -38,6 +39,7 @@ BRIEF_LIMIT = 6000
 MAX_THREADS = 20
 LOG = logging.getLogger(__name__)
 _SESSION_COUNT = 200
+_PR_ROWS = 2000
 _FILE_LIMIT = 8 * 1024 * 1024
 _ID = re.compile(r"[0-9a-f]{12}")
 _PR_URL = re.compile(r"https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+/pull/\d+")
@@ -117,7 +119,7 @@ def _session(row):
     row["posted_at"] = _stamp(row["posted_at"], optional=True)
     row["initiatives"] = _strings(row["initiatives"], 100)
     row["threads"] = _strings(row["threads"], 500)
-    if type(row["prs"]) is not list or len(row["prs"]) > _SESSION_COUNT:
+    if type(row["prs"]) is not list or len(row["prs"]) > _PR_ROWS:
         raise ValueError
     prs = []
     for pair in row["prs"]:
@@ -455,7 +457,7 @@ class SessionService:
         return ids
 
     def _members(self, session, initiatives):
-        """The session's threads in the ledger, newest first, at most MAX_THREADS."""
+        """The session's threads in the ledger, waiting ones first, then newest first, at most MAX_THREADS."""
         named = self._named(session, initiatives)
         members = []
         for thread in self.work.threads():
@@ -464,6 +466,7 @@ class SessionService:
                     and not getattr(thread, "message", False) and not getattr(thread, "drive", False)):
                 members.append(thread)
         members.sort(key=lambda thread: thread.started_at, reverse=True)
+        members.sort(key=lambda thread: work_status.category(thread.status, thread.waiting_on_owner) != "waiting")
         return members[:MAX_THREADS]
 
     def owns(self, thread) -> bool:
@@ -508,7 +511,7 @@ class SessionService:
             return None
         if state not in ("open", "merged", "closed"):
             return None
-        if state != "open":
+        if state == "merged":
             self._final[url] = state
         return state
 
@@ -535,7 +538,17 @@ class SessionService:
                               category, _line(thread.status), url, self._state_of(url) if url else None,
                               excerpt, "")
             views.append(replace(view, next_step=_step(view)))
-        return views, tuple(sorted(prs.items()))
+        return views, self._bounded_prs(prs, {thread.thread_id for thread in threads})
+
+    @staticmethod
+    def _bounded_prs(prs, current):
+        """Keep the current members' entries plus the newest others, so the saved file stays readable."""
+        items = sorted(prs.items())
+        if len(items) <= _SESSION_COUNT:
+            return tuple(items)
+        keep = [item for item in items if item[0] in current]
+        others = [item for item in items if item[0] not in current]
+        return tuple(sorted(keep + others[max(0, len(others) - max(0, _SESSION_COUNT - len(keep))):]))
 
     def _state(self, session, *, detail):
         initiatives = self._initiatives(session)
@@ -611,7 +624,8 @@ class SessionService:
         steps = {}
         if type(answer.get("next")) is list:
             for item in answer["next"]:
-                if type(item) is dict and item.get("thread_id") in known and item["thread_id"] not in steps:
+                if (type(item) is dict and type(item.get("thread_id")) is str and item["thread_id"] in known
+                        and item["thread_id"] not in steps):
                     step = self._text(item.get("step"), _STEP_LIMIT)
                     if step:
                         steps[item["thread_id"]] = step
@@ -686,10 +700,21 @@ class SessionService:
         lines.append(f"Pick up next time: {pickup}")
         return _clip("\n".join(lines), BRIEF_LIMIT)
 
-    def _fields(self, state, *, ask, why_now, rank, key):
-        context = [{"label": _line(f"{v.title}: {v.next_step}", 120), "ref": v.pr_url or v.thread_id}
-                   for v in state.views]
-        context += [{"label": _line(f"Queued: {e.title}", 120), "ref": f"queued start {e.id}"} for e in state.queued]
+    def _fields(self, state, *, ask, why_now, rank, key, plain=False):
+        if plain:
+            # Retry text for a feed that refused the titles: ASCII only, no titles.
+            def ascii_line(text, limit):
+                return _line("".join(c for c in text if " " <= c <= "~"), limit)
+
+            context = [{"label": ascii_line(f"{v.project}: a thread: {v.next_step}", 120),
+                        "ref": v.pr_url or v.thread_id} for v in state.views]
+            context += [{"label": "Queued: a start", "ref": f"queued start {e.id}"} for e in state.queued]
+            ask, why_now = ascii_line(ask, 120), ("A thread is waiting on you." if state.waiting else "")
+        else:
+            context = [{"label": _line(f"{v.title}: {v.next_step}", 120), "ref": v.pr_url or v.thread_id}
+                       for v in state.views]
+            context += [{"label": _line(f"Queued: {e.title}", 120), "ref": f"queued start {e.id}"}
+                        for e in state.queued]
         return {"kind": "news", "rank": rank, "ask": _line(ask, 120), "why_now": _line(why_now, 200),
                 "context": context[:_FEED_CONTEXT], "idempotency_key": key}
 
@@ -702,6 +727,12 @@ class SessionService:
         if state.queued:
             return f"{_line(state.queued[0].title, 120)} is queued until memory frees up."
         return ""
+
+    def _supersede(self, feed_id, state, **fields):
+        try:
+            return self.feed.supersede(feed_id, self._fields(state, **fields))
+        except FeedError:
+            return self.feed.supersede(feed_id, self._fields(state, plain=True, **fields))
 
     # -- the verbs ----------------------------------------------------------------------------
 
@@ -746,11 +777,13 @@ class SessionService:
             state = self._state(session, detail=True)
             headline, _ = self._compose(session, state)
             text = self._render(session, state, headline)
-            fields = self._fields(
-                state, ask=f"Session: {_line(session.goal, 300)}: {headline}", why_now=self._why_now(state),
-                rank=2 if state.waiting or state.questions else 4,
+            stored = self.store.get(session.id)
+            if stored is None or stored.ended_at is not None:
+                return "idle"
+            posted = self._supersede(
+                session.feed_id, state, ask=f"Session: {_line(session.goal, 300)}: {headline}",
+                why_now=self._why_now(state), rank=2 if state.waiting or state.questions else 4,
                 key=f"session:{session.id}:{session.revision + 1}")
-            posted = self.feed.supersede(session.feed_id, fields)
             feed_id = posted["id"] if type(posted) is dict and isinstance(posted.get("id"), str) else None
         except SessionError:
             raise
@@ -767,7 +800,8 @@ class SessionService:
         _, pickup = self._compose(session, state, wrap=True)
         pickup = pickup or self._pickup(state)
         wrap = self._wrap_text(session, state, pickup, self._clock())
-        self.store.end(session.id, wrap)
+        # A tick may have posted a newer item while the wrap was written: close the one on record now.
+        ended = self.store.end(session.id, wrap)
         note = _clip("Session wrap: " + pickup, manager.NOTE_LIMIT)
         for row in state.initiatives:
             try:
@@ -776,9 +810,8 @@ class SessionService:
                 continue
         if self.feed is not None:
             try:
-                self.feed.supersede(session.feed_id, self._fields(
-                    state, ask=f"Session wrap: {_line(session.goal, 300)}", why_now=pickup, rank=4,
-                    key=f"session:{session.id}:wrap"))
+                self._supersede(ended.feed_id, state, ask=f"Session wrap: {_line(session.goal, 300)}",
+                                why_now=pickup, rank=4, key=f"session:{session.id}:wrap")
             except Exception:
                 LOG.warning("The session wrap could not be posted.", exc_info=True)
         return wrap

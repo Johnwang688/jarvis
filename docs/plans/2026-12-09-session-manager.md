@@ -60,3 +60,23 @@ See the task cards in the PR description. Summary:
   `NeonWriter`, `default_writer()`, `default_pr_state()`.
 - Chat and voice tools `session_start`, `session_status`, `session_end` (`chat.SESSION_TOOLS`).
 - Job `session` (every 60 s): drain one queued start, then tick the open session.
+
+## Review r1 (GPT-6.2 Sol, high): fixed and deferred
+
+Sol r1 found 10 counterexamples, all confirmed failing. Fixed in this PR (tests in
+`tests/v3/sm1_r1_*_check.py`): proposal starts no longer use the start queue (an approved proposal
+waits for its next sweep, an automatic one fails with reason `memory`), waiting threads are never cut
+by the 20-thread brief limit, feed text the feed refuses falls back to plain text, a tick never posts
+after the session ended, a wrap closes the item a tick posted while the wrap was written, malformed
+Neon thread ids are ignored, only merged PR states are cached, and the saved PR list stays readable.
+
+Deferred (edge cases; failing tests kept outside the suite in `2026-12-09-session-manager-parked/`):
+
+- **Delegate memory recheck after the delegation lock.** A hand-off that passes the memory gate and
+  then waits on the delegation lock starts even if memory fell below the floor meanwhile. Needs a
+  start racing another hand-off at the moment memory drops. Test:
+  `delegate_lock_wait.py::test_delegate_rechecks_memory_after_waiting_for_the_delegation_lock`
+  (the other two tests in that file are the fixed findings, in their pre-fix form).
+- **A Neon child that ignores SIGTERM outlives the timeout.** `timeout` sends SIGTERM at its deadline
+  and the subprocess timeout kills only the wrapper. `agy` exits on SIGTERM and has its own
+  `--print-timeout`, so this needs a hung writer that also ignores signals. Test: `neon_sigterm.py`.
