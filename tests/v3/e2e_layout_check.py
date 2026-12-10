@@ -36,15 +36,16 @@ MEASURE = """() => {
 
 
 class Layout(window.Window):
-    def assert_columns(self, seen):
+    def assert_columns(self, seen, *, split=False):
         """Work, then the Jarvis chat in the centre, then Briefs (owner, 2026-12-09).
 
-        At 1100 px and wider they are three columns. Narrower, Work sits above
-        Briefs on the left and the chat keeps the full height on the right.
+        At 1100 px and wider they are three columns (1440 px with a thread open).
+        Narrower, Work sits above Briefs on the left and the chat keeps the full
+        height on the right.
         """
         work, briefs, chat = (seen["panels"][name] for name in ("work", "briefs", "chat"))
         self.assertLessEqual(work[2], chat[0], "Work should be left of the chat")
-        if seen["view"][0] >= 1100:
+        if seen["view"][0] >= (1440 if split else 1100):
             self.assertLessEqual(chat[2], briefs[0], "Briefs should be right of the chat")
             self.assertEqual(work[1], chat[1])
             self.assertEqual(chat[1], briefs[1])
@@ -293,12 +294,14 @@ class Layout(window.Window):
             with self.subTest(view=(width, height)):
                 seen = self.measure(width, height, "split")
                 self.assert_one_screen(seen, inside=("chat", "briefs", "status", "work"))
-                self.assert_columns(seen)
+                self.assert_columns(seen, split=True)
                 left, top, right, bottom = thread.evaluate(rect)
                 chat = seen["panels"]["chat"]
                 self.assertLessEqual(right, chat[0], "the thread should be left of the chat")
                 self.assertEqual((top, bottom), (chat[1], chat[3]))
-                self.assertGreater(right - left, 200)
+                # Neither half of the split is squeezed (audit A11: 210 px at 1100 before).
+                self.assertGreaterEqual(right - left, 270)
+                self.assertGreaterEqual(chat[2] - chat[0], 270)
                 for part in (".work-detail-content", ".work-messages"):
                     scroll, client = thread.locator(part).evaluate("el => [el.scrollWidth, el.clientWidth]")
                     self.assertLessEqual(scroll, client + 1, f"{part} scrolls sideways")
@@ -307,8 +310,11 @@ class Layout(window.Window):
                 self.assertLessEqual(close_box[1] - top, 24, "the close button sits at the top right")
 
         # A phone-width window shows one panel at a time: the thread, until it closes.
-        self.measure(390, 844, "split-phone")
+        seen = self.measure(390, 844, "split-phone")
         self.expect(thread).to_be_visible()
+        # The thread gets most of the height (audit A12).
+        left, top, right, bottom = thread.evaluate(rect)
+        self.assertGreater(bottom - top, 0.55 * (seen["view"][1] - seen["panels"]["work"][1]))
         self.expect(self.chat_panel).to_be_hidden()
         close.click()
         self.expect(thread).to_have_count(0)

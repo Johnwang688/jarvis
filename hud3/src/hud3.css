@@ -205,6 +205,7 @@
 }
 
 .panel-close:focus-visible { outline: 2px solid var(--accent-hi); outline-offset: 2px; }
+@media (pointer: coarse) { .panel-close { width: 44px; height: 44px; } }
 
 .agent-panel {
   min-width: 0;
@@ -584,6 +585,20 @@
   .agent-grid:not([data-tab="work"]) { grid-template-columns: minmax(0, 1fr) minmax(320px, 1fr); }
 }
 
+/* An opened thread needs the room: below 1440 px the split takes the same
+   two-column layout, so neither half of the centre is squeezed. */
+@media (min-width: 1100px) and (max-width: 1439px) {
+  .agent-grid:has(> .agent-center[data-split]) {
+    grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1.4fr) minmax(0, 1fr);
+    grid-template-areas: "view center" "side center";
+  }
+
+  .agent-grid:not([data-tab="work"]):has(> .agent-center[data-split]) {
+    grid-template-columns: minmax(0, 1fr) minmax(560px, 1.3fr);
+  }
+}
+
 /* Phone widths: one column. The centre shows one panel at a time: an opened
    thread takes the centre until its close button returns the Jarvis chat. */
 @media (max-width: 680px) {
@@ -593,6 +608,12 @@
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) minmax(0, 2.2fr) minmax(0, .8fr);
     grid-template-areas: "view" "center" "side";
+  }
+
+  /* An open thread or an approval card is what the owner came to read: the
+     centre gets most of the height and Work and Briefs keep a strip each. */
+  .agent-grid:has(> .agent-center[data-split]), .agent-grid:has(.approval-card) {
+    grid-template-rows: minmax(0, .5fr) minmax(0, 3fr) minmax(0, .5fr);
   }
 
   .agent-center[data-split] { grid-template-columns: minmax(0, 1fr); }
