@@ -134,7 +134,7 @@ export function ChatPanel({ onApprovalsChange }: { onApprovalsChange?: (count: n
             onClick={() => void submit({ route: "new" })}>New chat</button>
         )}
       </header>
-      {pollError && <p className="chat-error" role="status">Chat unavailable. Retrying…</p>}
+      {pollError && <p className="chat-error load-error" role="status">Chat unavailable. Retrying…</p>}
       {!chat && !pollError && <p role="status">Loading chat…</p>}
       {chat && (
         <>

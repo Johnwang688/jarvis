@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { focusAfterSwap } from "../paneFocus";
 import { archiveEntry, editEntry, listVault, readEntry, type VaultEntry, type VaultRow } from "./vaultApi";
 
 const kinds = [
@@ -43,6 +44,8 @@ export function VaultView() {
   const [kind, setKind] = useState<KindFilter>("all");
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
+  // A narrow view shows the list or the entry, one at a time; a wide view shows both and ignores this.
+  const [pane, setPane] = useState<"list" | "entry">("list");
   const [entry, setEntry] = useState<VaultEntry | null>(null);
   const [entryError, setEntryError] = useState("");
   const [action, setAction] = useState<EntryAction | null>(null);
@@ -81,6 +84,8 @@ export function VaultView() {
     const request = new AbortController();
     readRequest.current = request;
     setSelected(ref);
+    setPane("entry");
+    focusAfterSwap(document, '[data-panel="vault"] .library-back');
     setEntry(null);
     setEntryError("");
     setAction(null);
@@ -186,13 +191,14 @@ export function VaultView() {
   const error = action?.type === "edit" && !writing ? action.error : entryError;
 
   return (
-    <section className="library-view" data-panel="vault" aria-labelledby="panel-vault">
+    <section className="library-view" data-panel="vault" data-pane={selected ? pane : "list"} aria-labelledby="panel-vault">
       <nav className="agent-panel library-column vault-kinds" aria-labelledby="vault-kinds">
         <h2 className="library-heading" id="vault-kinds">Kinds</h2>
         {kinds.map(([value, label]) => (
           <button key={value} type="button" aria-pressed={kind === value} disabled={writing}
             onClick={() => setKind(value)}>
-            {label}<span className="vault-count">{(value === "all" ? rows?.length : counts.get(value)) ?? 0}</span>
+            {/* No counts until the list has loaded: zeros during a load error read as an empty vault. */}
+            {label}{rows && <span className="vault-count">{(value === "all" ? rows.length : counts.get(value)) ?? 0}</span>}
           </button>
         ))}
       </nav>
@@ -200,7 +206,7 @@ export function VaultView() {
         <h2 className="library-heading" id="panel-vault">Vault</h2>
         <input type="search" aria-label="Search memory" placeholder="Search memory…" value={query}
           onInput={(event) => setQuery(event.currentTarget.value)} />
-        {listError && <p role="status">{listError}</p>}
+        {listError && <p className="load-error" role="status">{listError}</p>}
         {!rows && !listError && <p role="status">Loading vault…</p>}
         {rows && !filtered.length && <p>No matching entries.</p>}
         {filtered.map((row) => row.readable ? (
@@ -220,6 +226,10 @@ export function VaultView() {
         ))}
       </div>
       <div className="agent-panel library-column library-detail" data-entry role="region" aria-label="Vault entry">
+        {selected && <button type="button" className="library-back" onClick={() => {
+          setPane("list");
+          focusAfterSwap(document, '[data-panel="vault"] .library-card[aria-pressed="true"]');
+        }}>Back to entries</button>}
         {!selected && <p>Select an entry to read it.</p>}
         {selected && !entry && !entryError && <p role="status">Loading entry…</p>}
         {entry && <>

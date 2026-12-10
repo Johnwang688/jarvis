@@ -8,7 +8,7 @@ const NUMBER_SETTINGS = [
   { name: "follow_up_s", id: "voice-follow", label: "Follow-up (seconds)", step: "any",
     invalid: "Enter the follow-up time in seconds." },
   { name: "end_silence_ms", id: "voice-end-silence", label: "Wait after you stop (ms)", step: 50,
-    invalid: "Enter the wait in milliseconds.", hint: "Shorter replies sooner, but may cut you off if you pause." },
+    invalid: "Enter the wait in milliseconds.", hint: "A shorter wait replies sooner but may cut you off when you pause." },
 ] as const;
 
 function seconds(value: number | null, divisor = 1) {
@@ -170,7 +170,7 @@ export function VoicePanel() {
         <h2 id="panel-voice">Voice</h2>
         {state && <span className="voice-state" data-state={state}>{STATES[state]}</span>}
       </div>
-      {unreachable && <p className="voice-error" role="status">Voice status is unavailable.</p>}
+      {unreachable && <p className="voice-error load-error" role="status">Voice status is unavailable.</p>}
       {!snapshot && !unreachable && <p>Checking…</p>}
       {snapshot && (
         <>

@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { surface } from "../../api";
 import { useUnlock } from "../UnlockContext";
 import { proposalConflict, readProposal, type Brief, type FeedWrite, type ProposalDetails } from "./feedApi";
@@ -151,13 +151,25 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
   const detailsOpen = open && expanded && !!proposalId && openProposal === proposalId;
   const details = proposalLoad?.reference === proposalId ? proposalLoad : undefined;
   const needsDetails = decision && !!proposalId && (!detailsOpen || details?.state !== "ready");
+  const actionsRef = useRef<HTMLDivElement>(null);
+  const detailsRef = useRef<HTMLDetailsElement>(null);
+  // Set by "Show details": once the details have loaded, scroll them into view under the answers.
+  // Focus is never moved for the owner: it could land in this card after they had moved on, where
+  // the A key approves (owner decision 2026-12-07).
+  const [reveal, setReveal] = useState<string | null>(null);
 
-  async function toggleDetails(event: MouseEvent<HTMLElement>) {
-    // Update visibility and action readiness together on summary activation.
-    event.preventDefault();
+  // Approve and Edit stay off until the owner has opened Details and they have loaded. The
+  // first answer button opens them instead of sitting disabled with an instruction on it.
+  const gate = !needsDetails ? null
+    : !detailsOpen ? { label: "Show details", disabled: false }
+    : details?.state === "error" ? { label: "Retry details", disabled: false }
+    : details?.state === "conflict" ? { label: "Proposal changed", disabled: true }
+    : { label: "Loading details…", disabled: true };
+
+  async function setDetails(show: boolean) {
     if (!proposalId) return;
-    setOpenProposal(detailsOpen ? undefined : proposalId);
-    if (detailsOpen || (details && details.state !== "error")) return;
+    setOpenProposal(show ? proposalId : undefined);
+    if (!show || (details && details.state !== "error")) return;
     const loading = { reference: proposalId, state: "loading" } as const;
     setProposalLoad(loading);
     try {
@@ -169,6 +181,42 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
       setProposalLoad((current) => current === loading ? { ...loading, state } : current);
     }
   }
+
+  function toggleDetails(event: MouseEvent<HTMLElement>) {
+    // Update visibility and action readiness together on summary activation.
+    event.preventDefault();
+    void setDetails(!detailsOpen);
+  }
+
+  function showDetails() {
+    if (!open || !proposalId) return;
+    if (!detailsOpen || details?.state === "error") void setDetails(true);
+    setReveal(proposalId);
+  }
+
+  useEffect(() => {
+    if (!reveal) return;
+    if (reveal !== proposalId || !detailsOpen) {
+      // The proposal changed, or the details or the brief closed, before they loaded.
+      setReveal(null);
+      return;
+    }
+    if (details?.state === "loading") return;
+    setReveal(null);
+    const panel = detailsRef.current;
+    const actions = actionsRef.current;
+    if (!panel || !actions) return;
+    // Scroll the list only as far as it takes to show the details, never past the answers.
+    let scroller = panel.parentElement;
+    while (scroller && !(scroller.scrollHeight > scroller.clientHeight
+      && /auto|scroll/.test(getComputedStyle(scroller).overflowY))) scroller = scroller.parentElement;
+    if (!scroller) return;
+    const view = scroller.getBoundingClientRect();
+    const below = panel.getBoundingClientRect().bottom - view.bottom;
+    const above = actions.getBoundingClientRect().top - view.top - 4;
+    const by = Math.min(below, above);
+    if (by > 0) scroller.scrollTop += by;
+  }, [reveal, proposalId, detailsOpen, details?.state]);
 
   async function answer(body: Extract<FeedWrite, { route: "answer" }>["body"]) {
     if (!open) return false;
@@ -222,8 +270,8 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
     if (!open || !decision || !expanded || busy || event.defaultPrevented || event.repeat || event.nativeEvent.isComposing
       || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
     const target = event.target;
-    if (!(target instanceof HTMLElement) || target !== document.activeElement
-      || !event.currentTarget.contains(target) || target.isContentEditable
+    if (!(target instanceof HTMLElement) || !event.currentTarget.contains(target)
+      || target !== document.activeElement || target.isContentEditable
       || target.closest("input, textarea, select, [contenteditable]")) return;
 
     switch (event.key.toLowerCase()) {
@@ -263,13 +311,22 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
         )}
       </header>
       {open && (
-        <div className="feed-actions" id={answersId} hidden={decision && !expanded}>
+        <div className="feed-actions" id={answersId} hidden={decision && !expanded} ref={actionsRef}>
           {decision ? (
             <>
-              <button type="button" className="feed-primary" aria-keyshortcuts="A" disabled={busy || unlocking || needsDetails}
-                onClick={(event) => pressed(event, { id, action: "approve" })}>
-                {needsDetails ? "Read the details first" : locked ? "Unlock to approve" : "Approve"}
-              </button>
+              {/* Separate keys: Approve mounts fresh, so focus on Show details never carries into it. */}
+              {gate ? (
+                <button key="details-gate" type="button" className="feed-primary" aria-controls={detailsOpen ? `${answersId}-details` : undefined}
+                  disabled={busy || gate.disabled}
+                  onClick={(event) => { if (event.detail <= 1) showDetails(); }}>
+                  {gate.label}
+                </button>
+              ) : (
+                <button key="approve" type="button" className="feed-primary" aria-keyshortcuts="A" disabled={busy || unlocking}
+                  onClick={(event) => pressed(event, { id, action: "approve" })}>
+                  {locked ? "Unlock to approve" : "Approve"}
+                </button>
+              )}
               <button type="button" aria-keyshortcuts="E" aria-expanded={editor === "edit"} disabled={busy || unlocking || needsDetails}
                 onClick={(event) => { if (surface() === "window" || event.detail <= 1) startEditor("edit"); }}>
                 {locked ? "Unlock to edit" : "Edit"}
@@ -315,6 +372,16 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
           </div>
         </form>
       )}
+      {/* Details sit right under the answers they unlock, above the rest of the brief. */}
+      {open && expanded && proposalId && (
+        <details key={proposalId} id={`${answersId}-details`} ref={detailsRef} className="feed-context feed-proposal" open={detailsOpen}>
+          <summary onClick={toggleDetails}>Details</summary>
+          {details?.state === "loading" && <p role="status">Loading proposal details…</p>}
+          {details?.state === "error" && <p role="status">Could not load proposal details.</p>}
+          {details?.state === "conflict" && <p role="status">This proposal changed. It cannot be approved.</p>}
+          {details?.state === "ready" && <ProposalRows proposal={details.proposal} />}
+        </details>
+      )}
       {error && <p className="feed-error" role="status">{error}</p>}
       {brief.why_now && <p className="feed-why"><strong>Why now</strong> <bdi>{display(brief.why_now)}</bdi></p>}
       <div className="feed-more" id={moreId} hidden={!expanded}>
@@ -328,15 +395,6 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
       )}
       {brief.default && (
         <p><strong>If you ignore it</strong> <DefaultOutcome fallback={brief.default} kind={brief.kind} /></p>
-      )}
-      {open && expanded && proposalId && (
-        <details key={proposalId} className="feed-context feed-proposal" open={detailsOpen}>
-          <summary onClick={toggleDetails}>Details</summary>
-          {details?.state === "loading" && <p role="status">Loading proposal details…</p>}
-          {details?.state === "error" && <p role="status">Could not load proposal details.</p>}
-          {details?.state === "conflict" && <p role="status">This proposal changed. It cannot be approved.</p>}
-          {details?.state === "ready" && <ProposalRows proposal={details.proposal} />}
-        </details>
       )}
       <BriefContext sources={brief.context} />
       <div className="feed-feedback" role="group" aria-label="Brief feedback">

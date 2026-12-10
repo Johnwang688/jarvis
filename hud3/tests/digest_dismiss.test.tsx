@@ -22,7 +22,7 @@ const rows = () => [...messages().querySelectorAll(".work-row")].map((row) => ro
 it("shows each digest's real age", async () => {
   serve([message("morning", "Morning brief")]);
   await phone.mount();
-  expect(rows()[0]).toContain("3 h 0 min ago");
+  expect(rows()[0]).toContain("3 h ago");
 });
 
 it("offers Dismiss on digests only", async () => {

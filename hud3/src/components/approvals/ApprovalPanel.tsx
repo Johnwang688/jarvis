@@ -63,12 +63,23 @@ function conflictingLabels(rows: ApprovalRow[]) {
   return false;
 }
 
-function Field({ row, full = false }: { row: ApprovalRow; full?: boolean }) {
+function briefBody(text: string) {
+  // Retain line endings so the lines and indentation within the brief stay intact. Unicode
+  // line and paragraph separators end lines too.
+  const lines = visibleText(text).split(/(?<=[\n\u2028\u2029])|(?<=\r)(?!\n)/u);
+  const first = lines.findIndex((line) => line.trim());
+  if (first === -1) return "";
+  let last = lines.length - 1;
+  while (!lines[last].trim()) last--;
+  return lines.slice(first, last + 1).join("").replace(/(?:\r\n|[\r\n\u2028\u2029])$/u, "");
+}
+
+function Field({ row, full = false, brief = false }: { row: ApprovalRow; full?: boolean; brief?: boolean }) {
   const format = full ? visibleText : preview;
   return (
-    <div className="approval-field">
+    <div className={brief ? "approval-field approval-brief" : "approval-field"}>
       <dt><bdi>{format(row.label)}</bdi>{row.source === "page" && " (text from the page)"}</dt>
-      <dd><bdi>{format(row.value)}</bdi></dd>
+      <dd><bdi>{brief ? briefBody(row.value) : format(row.value)}</bdi></dd>
     </div>
   );
 }
@@ -264,7 +275,7 @@ function ApprovalCard({ shown, ready, busy, answer }: {
       <dl className="approval-summary" data-browser={!!browserAction || undefined}>
         {rows.map((row, index) =>
           row === target || row.label === "Revision" ? null : <Field key={index} row={row}
-            full={!!browserAction} />)}
+            full={!!browserAction} brief={row.label === "Brief"} />)}
       </dl>
       <dl className="approval-policy">
         {policy.map((row) => <Field key={row.label} row={row} />)}

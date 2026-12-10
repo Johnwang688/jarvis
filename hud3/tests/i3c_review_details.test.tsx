@@ -37,6 +37,8 @@ afterEach(() => {
 });
 
 const disclosure = () => host.querySelector<HTMLDetailsElement>(".feed-proposal")!;
+// While Details are unread the first answer button opens them; it is Approve only once they have loaded.
+const primary = () => host.querySelector<HTMLButtonElement>(".feed-actions .feed-primary")!;
 const shortcut = (key: string) =>
   host.querySelector<HTMLButtonElement>(`button[aria-keyshortcuts="${key}"]`)!;
 
@@ -64,7 +66,8 @@ async function toggleDetails() {
 it.each(["window", "phone"] as const)("keeps actions disabled if details finish hidden on %s", async (surface) => {
   let respond!: (response: Response) => void;
   const fetch = await mount(() => new Promise<Response>((resolve) => { respond = resolve; }), surface);
-  expect(shortcut("A")).toHaveProperty("disabled", true);
+  expect(shortcut("A")).toBeNull();
+  expect(primary().textContent).toBe("Show details");
   expect(shortcut("E")).toHaveProperty("disabled", true);
   await toggleDetails();
   expect(fetch.mock.calls.some(([path]) => path.endsWith("/proposal"))).toBe(true);
@@ -72,13 +75,13 @@ it.each(["window", "phone"] as const)("keeps actions disabled if details finish 
   expect(disclosure().open).toBe(false);
   await act(async () => respond(Response.json({ proposal })));
   expect(disclosure().open).toBe(false);
-  expect([shortcut("A").disabled, shortcut("E").disabled]).toEqual([true, true]);
+  expect([shortcut("A"), primary().textContent, shortcut("E").disabled]).toEqual([null, "Show details", true]);
 });
 
 it("keeps actions disabled when a decision receives a cardless proposal", async () => {
   await mount(async () => Response.json({ proposal: { ...proposal, action: null } }));
   await toggleDetails();
-  expect([shortcut("A").disabled, shortcut("E").disabled]).toEqual([true, true]);
+  expect([shortcut("A"), primary().textContent, shortcut("E").disabled]).toEqual([null, "Retry details", true]);
 });
 
 it("shows the proposal basis as plain text after the taint notice", async () => {
