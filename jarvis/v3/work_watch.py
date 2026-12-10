@@ -83,7 +83,7 @@ def _brief(thread, status, waiting, category, *, titled=True):
 
 class Watcher:
     def __init__(self, *, ledger, t3, feed, clock=time.time,
-                 max_per_run=MAX_PER_RUN, budget_s=BUDGET_S, messages=None, announce=None):
+                 max_per_run=MAX_PER_RUN, budget_s=BUDGET_S, messages=None, announce=None, fold=None):
         self._ledger = ledger
         self._t3 = t3
         self._feed = feed
@@ -92,6 +92,7 @@ class Watcher:
         self._budget_s = budget_s
         self._messages = messages
         self._announce = announce
+        self._fold = fold
         self._cursor = None
         self._cleaned = False
         self._cleanup_tries = 0
@@ -121,7 +122,17 @@ class Watcher:
             pass
         return []
 
+    def _folded(self, thread):
+        """True when a session brief carries this thread, so it gets no feed line of its own."""
+        try:
+            return self._fold is not None and bool(self._fold(thread))
+        except Exception:
+            return False
+
     def _post_brief(self, thread, status, waiting, category, *, key=None):
+        if self._folded(thread):
+            return
+
         def post(titled):
             fields = _brief(thread, status, waiting, category, titled=titled)
             if key is not None:
@@ -179,7 +190,7 @@ class Watcher:
         key = f"message-relay:{_completion_key(thread)}"
         if thread.fallback is None:
             self._post_brief(thread, "failed", False, "stopped", key=key)
-        else:
+        elif not self._folded(thread):
             self._feed.post(dict(thread.fallback, idempotency_key=key), actor="jarvis")
         return True
 

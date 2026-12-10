@@ -762,6 +762,10 @@ class VoiceBrainCheck(unittest.TestCase):
             "initiative_update": {"initiative_id": "000000000000", "note": "Example note."},
             "initiative_ask": {"initiative_id": "000000000000", "question": "Example question?"},
             "initiative_answer": {"initiative_id": "000000000000", "question_id": "q1", "answer": "Example."},
+            # SM-1 session tools: error cases only, so typed and voice runs see the same empty board.
+            "session_start": {"goal": " "},
+            "session_status": {},
+            "session_end": {},
             "message_list": {},
             "message_read": {"number": 1},
             "skill_names": {},

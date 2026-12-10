@@ -594,10 +594,33 @@ def default_jobs(*, feed_root=None, index_path=None, google_token=None, chats_ro
 
             ledger, t3 = Ledger(path), T3(timeout=15)
             messages = MessageService(WorkService(ledger=ledger, t3=t3), clock=time.time)
+            sessions = []
+
+            def fold(thread):
+                # An open dev session folds its threads' feed lines into its own item.
+                try:
+                    if not sessions:
+                        from .sessions import SessionService
+
+                        sessions.append(SessionService(work=WorkService(ledger=ledger, t3=t3)))
+                    return sessions[0].owns(thread)
+                except Exception:
+                    return False
+
             work_watcher = Watcher(ledger=ledger, t3=t3, feed=get_feed(), messages=messages,
-                                   announce=announce)
+                                   announce=announce, fold=fold)
         if work_watcher.run().outcome == "error":
             raise RuntimeError("Work watch failed.")
+
+    def run_session():
+        base = Path(config.V3_DIR)
+        if not ((base / "work" / "queued-starts.json").exists() or (base / "manager" / "sessions.json").exists()):
+            return None
+        from .sessions import run_tick
+        from .t3_client import T3
+        from .work import WorkService
+
+        return run_tick(work=WorkService(t3=T3(timeout=15)), feed=get_feed())
 
     def consolidate_due(now, last_run):
         from .consolidate import due
@@ -709,6 +732,7 @@ def default_jobs(*, feed_root=None, index_path=None, google_token=None, chats_ro
             cli_job("github", "gh", 600),
             Job("triggers", run_triggers, every_s=300),
             Job("work-watch", watch_work, every_s=120),
+            Job("session", run_session, every_s=60),
             Job("planner", run_planner, every_s=300),
             Job("executor", run_executor, every_s=60),
             Job("consolidate", consolidate, due=consolidate_due),

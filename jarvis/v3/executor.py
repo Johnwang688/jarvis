@@ -19,6 +19,7 @@ import threading
 import time
 
 from ._paths import open_directory
+from .work import StartQueued
 
 
 LOG = logging.getLogger(__name__)
@@ -36,6 +37,7 @@ _NEWS = {
     "calendar_disconnected": "Google Calendar is not connected.",
     "calendar_past": "The calendar block's start time has passed.",
     "vault_blocked": "The vault note was blocked by the content scanner.",
+    "memory": "The computer is low on memory, so the thread was not started.",
     "failed": "The proposal could not be completed.",
     "unknown": "The action may or may not have run before the executor stopped.",
 }
@@ -55,6 +57,10 @@ class _Refused(Exception):
 
 class _Stopped(Exception):
     """The executor stopped before admitting this action."""
+
+
+class _MemoryHeld(Exception):
+    """The start queue took the work; the executor retries on its own schedule instead."""
 
 
 class Worker:
@@ -302,7 +308,14 @@ class Executor(Worker):
         if _TOOLS.get(proposal["kind"]) != tool:
             raise _Refused("binding")
         if tool == "work_start":
-            return self._work.start(action["preview"], guard=guard).thread_id
+            try:
+                return self._work.start(action["preview"], guard=guard).thread_id
+            except StartQueued as exc:
+                # The queue's replay skips this executor's guard, so a proposal never waits in it.
+                cancel = getattr(self._work, "cancel_queued", None)
+                if cancel is not None:
+                    cancel(exc.entry.id)
+                raise _MemoryHeld from None
         if tool == "work_send":
             return self._work.send(**action["args"], guard=guard).thread_id
         if tool == "calendar_create":
@@ -332,7 +345,7 @@ class Executor(Worker):
             self._check_stop()
             if reason is None:
                 result = self._perform(proposal, brief, approved_at)
-        except _Stopped:
+        except (_Stopped, _MemoryHeld):
             self._store.release_claim(pid)
             return None
         except _Refused as exc:
@@ -370,6 +383,8 @@ class Executor(Worker):
                     or not auto_claimed(proposal)):
                 raise _Refused("binding")
             result = self._run_action(proposal, guard)
+        except _MemoryHeld:
+            reason = "memory"
         except _Refused as exc:
             reason = str(exc)
         except Exception:

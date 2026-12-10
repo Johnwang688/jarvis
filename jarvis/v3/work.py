@@ -32,7 +32,7 @@ from uuid import uuid4
 
 from jarvis import config, untrusted
 
-from . import codex_screen, t3_client
+from . import codex_screen, resources, t3_client
 from ._paths import open_directory
 from .work_status import (
     FINAL as _FINAL_STATUSES, category as work_category, scrub_drive_messages,
@@ -154,6 +154,33 @@ class Thread:
     uncapped: bool = False
     # The owner or a newer digest closed it. It stays in the ledger for the cap and the notice key.
     closed: bool = False
+
+
+@dataclass(frozen=True)
+class QueuedStart:
+    """A coding-thread start held back because memory was low (SM-1)."""
+    id: str
+    kind: str
+    title: str
+    project: str
+    queued_at: float
+    reason: str
+
+
+@dataclass(frozen=True)
+class QueueEvent:
+    entry: QueuedStart
+    outcome: str
+    thread: Thread | None
+    detail: str
+
+
+class StartQueued(WorkError):
+    """The start was queued until memory frees up. The text is safe to show to the owner."""
+
+    def __init__(self, message: str, entry: QueuedStart):
+        super().__init__(message)
+        self.entry = entry
 
 
 # A thread that starts further ahead of the clock than this was never real.
@@ -745,9 +772,154 @@ class Ledger:
         return thread
 
 
+_QUEUE_LIMIT = 2 * 1024 * 1024
+_QUEUE_ENTRIES = 50
+_QUEUE_FAILURES = 20
+_QUEUE_ID = re.compile(r"[0-9a-f]{12}")
+_QUEUE_KINDS = ("start", "delegate")
+_QUEUE_PAYLOAD_KEYS = {"start": {"plan"}, "delegate": {"preview", "origin"}}
+_QUEUE_ENTRY_FIELDS = {"id", "kind", "title", "project", "queued_at", "reason"}
+
+
+def _queued(row):
+    if (type(row) is not dict or not _QUEUE_ENTRY_FIELDS <= row.keys()
+            or not all(type(row[key]) is str for key in ("id", "kind", "title", "project", "reason"))
+            or type(row["queued_at"]) not in (int, float) or not _QUEUE_ID.fullmatch(row["id"])
+            or row["kind"] not in _QUEUE_KINDS):
+        raise ValueError
+    return QueuedStart(**{key: row[key] for key in _QUEUE_ENTRY_FIELDS})
+
+
+class StartQueue:
+    """Coding-thread starts held back for memory: one private file, oldest first.
+
+    Taking an entry removes it before its replay is tried, so a crash in the middle of a start can lose
+    the entry. The last failed replays are kept for the session brief."""
+
+    def __init__(self, path, *, clock=time.time):
+        self.path = Path(path)
+        self._clock = clock
+
+    @contextmanager
+    def _locked(self, *, write=False):
+        with _directory(self.path, create=write) as directory:
+            # Lock the directory inode because each write replaces the file inode.
+            fcntl.flock(directory, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+            yield directory
+
+    def _read(self, directory):
+        try:
+            with _file(directory, self.path.name, os.O_RDONLY) as fd:
+                before = os.fstat(fd).st_ctime_ns
+                raw = _read(fd, _QUEUE_LIMIT)
+                if before != os.fstat(fd).st_ctime_ns:
+                    raise WorkError("Start queue changed during the read.")
+        except FileNotFoundError:
+            return [], []
+        try:
+            data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object)
+            if not _version_one(data) or data.keys() != {"v", "queue", "failures"}:
+                raise ValueError
+            rows, failed = data["queue"], data["failures"]
+            if (type(rows) is not list or len(rows) > _QUEUE_ENTRIES
+                    or type(failed) is not list or len(failed) > _QUEUE_FAILURES):
+                raise ValueError
+            queue = []
+            for row in rows:
+                payload = row.get("payload") if type(row) is dict else None
+                entry = _queued(row)
+                if type(payload) is not dict or payload.keys() != _QUEUE_PAYLOAD_KEYS[entry.kind]:
+                    raise ValueError
+                queue.append((entry, payload))
+            failures = []
+            for row in failed:
+                detail, at = row.get("detail"), row.get("failed_at")
+                if type(detail) is not str or type(at) not in (int, float):
+                    raise ValueError
+                failures.append((_queued(row), detail, float(at)))
+            return queue, failures
+        except (ValueError, TypeError, AttributeError, RecursionError):
+            raise WorkError("Start queue is malformed.") from None
+
+    def _replace(self, directory, queue, failures):
+        rows = [dict(asdict(entry), payload=payload) for entry, payload in queue]
+        failed = [dict(asdict(entry), detail=detail, failed_at=at) for entry, detail, at in failures]
+        raw = (json.dumps({"v": 1, "queue": rows, "failures": failed}, ensure_ascii=False,
+                          allow_nan=False) + "\n").encode("utf-8")
+        if len(raw) > _QUEUE_LIMIT:
+            raise WorkError("The start queue is full.")
+        tmp = ".queued-" + uuid4().hex
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp, self.path.name, src_dir_fd=directory, dst_dir_fd=directory)
+            os.fsync(directory)
+        finally:
+            with suppress(FileNotFoundError):
+                os.unlink(tmp, dir_fd=directory)
+
+    @contextmanager
+    def _edit(self):
+        try:
+            with self._locked(write=True) as directory:
+                queue, failures = self._read(directory)
+                yield queue, failures
+                self._replace(directory, queue, failures)
+        except OSError:
+            raise WorkError("Start queue could not be updated safely.") from None
+
+    def _load(self):
+        try:
+            with self._locked() as directory:
+                return self._read(directory)
+        except FileNotFoundError:
+            return [], []
+        except OSError:
+            raise WorkError("Start queue could not be read safely.") from None
+
+    def add(self, kind, payload, *, title, project, reason) -> QueuedStart:
+        if kind not in _QUEUE_KINDS or type(payload) is not dict or payload.keys() != _QUEUE_PAYLOAD_KEYS[kind]:
+            raise WorkError("Invalid queued start.")
+        with self._edit() as (queue, _failures):
+            if len(queue) >= _QUEUE_ENTRIES:
+                raise WorkError("The start queue is full.")
+            entry = QueuedStart(secrets.token_hex(6), kind, title, project, float(self._clock()), reason)
+            queue.append((entry, payload))
+        return entry
+
+    def list(self) -> list[QueuedStart]:
+        return [entry for entry, _payload in self._load()[0]]
+
+    def failures(self) -> list[tuple[QueuedStart, str, float]]:
+        return self._load()[1]
+
+    def _take(self):
+        """Remove the oldest entry and return it with its payload, or None when the queue is empty."""
+        with self._edit() as (queue, _failures):
+            return queue.pop(0) if queue else None
+
+    def cancel(self, entry_id) -> bool:
+        """Remove the entry with this id when it is still queued."""
+        with self._edit() as (queue, _failures):
+            for index, (entry, _payload) in enumerate(queue):
+                if entry.id == entry_id:
+                    del queue[index]
+                    return True
+        return False
+
+    def _record_failure(self, entry, detail):
+        with self._edit() as (_queue, failures):
+            failures.append((entry, detail[:500], float(self._clock())))
+            del failures[:-_QUEUE_FAILURES]
+
+
 class WorkService:
     def __init__(self, *, registry=None, ledger=None, t3=None, clock=time.time, token=secrets.token_hex,
-                 screen_runner=codex_screen.run_task, announce=None):
+                 screen_runner=codex_screen.run_task, announce=None, memory_gate=None, queue=None):
         directory = Path(config.V3_DIR) / "work"
         self._registry = Registry(directory / "projects.json") if registry is None else registry
         self._ledger = Ledger(directory / "threads.jsonl") if ledger is None else ledger
@@ -756,6 +928,8 @@ class WorkService:
         self._token = token
         self._screen_runner = screen_runner
         self._announce = announce
+        self._memory_gate = memory_gate
+        self._queue = StartQueue(directory / "queued-starts.json", clock=clock) if queue is None else queue
         self._screen_lock = Lock()
         self._screen_stop = None
 
@@ -788,9 +962,56 @@ class WorkService:
     def start(self, plan: dict, *, guard=None) -> Thread:
         """Start the planned thread. `guard`, when given, is called last, just
         before T3 is asked: it raises to stop a start that is no longer wanted."""
+        project = self._checked_plan(plan)
+        if guard is not None:
+            guard()
+        self._hold_for_memory("start", {"plan": plan}, plan["title"], plan["project"])
+        return self._start_plan(plan, project, guard=guard)
+
+    def _checked_plan(self, plan):
         if type(plan) is not dict or plan.keys() != _PLAN_FIELDS:
             raise WorkError("Invalid work start plan.")
-        return self._start_plan(plan, self.current_project(plan["project"]), guard=guard)
+        return self.current_project(plan["project"])
+
+    def _hold_for_memory(self, kind, payload, title, project):
+        """Queue the start and raise StartQueued when memory is below the floor."""
+        gate = (self._memory_gate or resources.memory_gate)()
+        if gate.ok:
+            return
+        entry = self._queue.add(kind, payload, title=title, project=project, reason=gate.reason)
+        raise StartQueued(f'Queued: {gate.reason}. Jarvis will start "{title}" when memory frees up.', entry)
+
+    def queued_starts(self) -> list[QueuedStart]:
+        return self._queue.list()
+
+    def cancel_queued(self, entry_id) -> bool:
+        return self._queue.cancel(entry_id)
+
+    def queue_failures(self) -> list[tuple[QueuedStart, str, float]]:
+        return self._queue.failures()
+
+    def drain_queue(self) -> QueueEvent | None:
+        """Start the oldest queued start when memory allows. A replay that cannot start is recorded, not raised."""
+        waiting = self._queue.list()
+        if not waiting:
+            return None
+        gate = (self._memory_gate or resources.memory_gate)()
+        if not gate.ok:
+            return QueueEvent(waiting[0], "waiting", None, gate.reason)
+        taken = self._queue._take()
+        if taken is None:
+            return None
+        entry, payload = taken
+        try:
+            if entry.kind == "start":
+                thread = self._start_plan(payload["plan"], self._checked_plan(payload["plan"]))
+            else:
+                self._check_origin(payload["origin"])
+                thread = self._start_handoff(payload["preview"], payload["origin"], None)
+        except WorkError as exc:
+            self._queue._record_failure(entry, str(exc))
+            return QueueEvent(entry, "failed", None, str(exc))
+        return QueueEvent(entry, "started", thread, "")
 
     def _start_plan(self, plan, project, *, proposal=None, **kwargs):
         if any(plan[key] != getattr(project, key) for key in _PROJECT_FIELDS):
@@ -836,9 +1057,17 @@ class WorkService:
         self._ledger.check_delegate_day(self._clock())
         return dict(plan, task=task, named=project is not None)
 
-    def start_delegate(self, preview, *, origin, guard=None):
+    @staticmethod
+    def _check_origin(origin):
         if not isinstance(origin, str) or origin not in _DELEGATE_ORIGINS:
             raise WorkError("Invalid delegation plan.")
+
+    def start_delegate(self, preview, *, origin, guard=None):
+        self._check_origin(origin)
+        plan = self._handoff_plan(preview)
+        if guard is not None:
+            guard()
+        self._hold_for_memory("delegate", {"preview": preview, "origin": origin}, plan["title"], plan["project"])
         return self._start_handoff(preview, origin, guard)
 
     def plan_screen_task(self, task):
@@ -936,7 +1165,8 @@ class WorkService:
         except WorkError:
             return False
 
-    def _start_handoff(self, preview, origin, guard):
+    @staticmethod
+    def _handoff_plan(preview):
         if (type(preview) is not dict or preview.keys() != _PLAN_FIELDS | {"task", "named"}
                 or type(preview["named"]) is not bool):
             raise WorkError("Invalid delegation plan.")
@@ -944,6 +1174,10 @@ class WorkService:
         plan = {key: preview[key] for key in _PLAN_FIELDS}
         if plan["title"] != _delegation_task(task) or plan["brief"] != f"{DELEGATE_PROMPT}\n\n{task}":
             raise WorkError("Invalid delegation plan.")
+        return plan
+
+    def _start_handoff(self, preview, origin, guard):
+        plan = self._handoff_plan(preview)
         with self._ledger.delegation():
             at = self._clock()
             self._ledger.check_delegate_day(at)
