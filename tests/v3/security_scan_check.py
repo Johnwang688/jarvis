@@ -39,8 +39,9 @@ SCOPE_PREFIX = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=4G", 
 NINE = {"fingerprint", "severity", "file", "line", "title", "evidence",
         "exploit_scenario", "fix_sketch", "confidence"}
 CREDENTIAL_FILES = [".env", ".env.local", ".env.production", "config/.env", "server.pem", "deep/dir/server.pem",
-                    "deploy.key", "id_rsa", "cert.p12", "credentials.json", "credentials-prod.json"]
-KEPT_FILES = [".env.example", ".env.sample", ".env.template", "README.md", "src/app.py"]
+                    "deploy.key", "id_rsa", "cert.p12", "credentials.json", "credentials-prod.json",
+                    ".env.sample", ".env.template"]
+KEPT_FILES = [".env.example", "README.md", "src/app.py"]
 
 
 def sha(n):

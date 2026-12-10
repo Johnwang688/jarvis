@@ -172,7 +172,7 @@ def scrub(text) -> str:
 
 def _clean(value, cap: int) -> str:
     """One scrubbed line of at most `cap` characters."""
-    text = untrusted.strip_invisible(str(value or ""))[: cap * 2]
+    text = untrusted.strip_invisible(str(value or ""))
     return untrusted.one_line(scrub(text), cap)
 
 
@@ -521,12 +521,12 @@ def _tool_env(extra=None) -> dict:
     return env
 
 
-def run_scoped(argv, *, cwd=None, timeout_s=600, env=None) -> tuple[int, bytes]:
-    """Run `argv` with no stdin, stderr dropped, and a hard timeout. Returns (returncode, stdout)."""
-    proc = subprocess.Popen(list(argv), cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, start_new_session=True)
+def run_scoped(argv, *, cwd=None, timeout_s=600, env=None, stdin=None) -> tuple[int, bytes]:
+    """Run `argv` with no stdin (or the given bytes), stderr dropped, and a hard timeout. Returns (returncode, stdout)."""
+    proc = subprocess.Popen(list(argv), cwd=cwd, env=env, stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
     try:
-        out, _ = proc.communicate(timeout=timeout_s + 15)
+        out, _ = proc.communicate(stdin, timeout=timeout_s + 15)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -557,11 +557,19 @@ _CREDENTIAL_NAMES = (re.compile(r"\.env", re.I), re.compile(r".+\.(?:pem|key|p12
 _SAFE_ENV_SUFFIXES = (".example", ".sample", ".template")
 
 
-def credential_name(name: str) -> bool:
-    base = os.path.basename(name)
+def _own_rule(base: str) -> bool:
     if base.lower().startswith(".env.") and base.lower().endswith(_SAFE_ENV_SUFFIXES):
         return False
     return any(pattern.fullmatch(base) for pattern in _CREDENTIAL_NAMES)
+
+
+def credential_name(name: str) -> bool:
+    """This job's rule or the shared one (`jarvis.tools.secrets`), on the name and on each folder above it."""
+    from jarvis.tools.secrets import is_protected  # late: the daemon must start without the tools package
+
+    text = str(name)
+    parts = [part for part in text.replace("\\", "/").split("/") if part] or [text]
+    return any(_own_rule(part) or is_protected(part) for part in {os.path.basename(text), *parts})
 
 
 def _glob_regex(pattern: str):
@@ -600,18 +608,6 @@ def history_dir(snapshot) -> Path:
     return snapshot.with_name(snapshot.name + ".history")
 
 
-def _filter_patch(text: str) -> str:
-    blocks = re.split(r"(?m)^(?=diff --git )", text)
-    kept = []
-    for block in blocks:
-        head = block.split("\n", 1)[0]
-        names = re.findall(r" [ab]/(\S+)", head)
-        if any(credential_name(name) for name in names):
-            continue
-        kept.append(block)
-    return "".join(kept)
-
-
 class Git:
     """Git through an injectable runner. Never touches the owner's working tree or index and never
     runs anything from the target: hooks are off and the snapshot reads no global git config."""
@@ -631,9 +627,10 @@ class Git:
             env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
         return env
 
-    def _git(self, args, *, cwd=None, timeout_s=60, isolated=False, extra=()) -> tuple[int, bytes]:
+    def _git(self, args, *, cwd=None, timeout_s=60, isolated=False, extra=(), stdin=None) -> tuple[int, bytes]:
         argv = ["git", *self.BASE, *extra, *args]
-        return self._run(argv, cwd=cwd, timeout_s=timeout_s, env=self._env(isolated=isolated))
+        kw = {} if stdin is None else {"stdin": stdin}
+        return self._run(argv, cwd=cwd, timeout_s=timeout_s, env=self._env(isolated=isolated), **kw)
 
     def _out(self, args, **kw) -> str:
         code, out = self._git(args, **kw)
@@ -725,11 +722,18 @@ class Git:
 
     def diff_patch(self, snapshot, old_sha, new_sha) -> str:
         git_dir = f"--git-dir={history_dir(snapshot) / '.git'}"
-        code, out = self._git([git_dir, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
-                               old_sha, new_sha], isolated=True)
+        try:
+            names = [name for name in self.changed_files(snapshot, old_sha, new_sha) if not credential_name(name)]
+        except SecurityError:
+            return ""
+        if not names:
+            return ""
+        code, out = self._git([git_dir, "--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv",
+                               "--no-renames", old_sha, new_sha, "--pathspec-from-file=-", "--pathspec-file-nul"],
+                              isolated=True, stdin="\0".join(names).encode("utf-8", "replace") + b"\0")
         if code != 0:
             return ""
-        return _filter_patch(out.decode("utf-8", "replace"))
+        return out.decode("utf-8", "replace")
 
 
 # ----------------------------------------------------------------------- tools
@@ -1285,8 +1289,28 @@ class Scanner:
                 pass
             return Outcome(repo.name, "error", reason=_clean(f"{type(exc).__name__}: {exc}", 200), sha=info.head)
 
+    @staticmethod
+    def _remove_stale_snapshots(work: Path) -> None:
+        """Snapshots and history clones a killed scan left behind (we hold the scan lock, so none is live)."""
+        try:
+            names = os.listdir(work)
+        except OSError:
+            return
+        for name in names:
+            if not re.fullmatch(r"scan-[0-9a-f]+(?:\.history)?", name):
+                continue
+            full = work / name
+            try:
+                if stat.S_ISDIR(os.lstat(full).st_mode):
+                    shutil.rmtree(full, ignore_errors=True)
+                else:
+                    os.unlink(full)
+            except OSError:
+                pass
+
     def _scan_repo(self, repo, state, row, info, now) -> Outcome:
         work = self._work_dir()
+        self._remove_stale_snapshots(work)
         dest = work / f"scan-{uuid4().hex[:12]}"
         history = history_dir(dest)
         try:
@@ -1375,7 +1399,8 @@ class Scanner:
             previous = merged.get(finding.fingerprint)
             if previous is None or SEVERITY_RANK[finding.severity] < SEVERITY_RANK[previous.severity]:
                 merged[finding.fingerprint] = finding
-        analysis.findings = self._verify(repo.name, head, dest, list(merged.values()), analysis)
+        analysis.findings = self._verify(repo.name, head, dest, list(merged.values()), analysis,
+                                         row.get("findings") if isinstance(row.get("findings"), dict) else {})
         return analysis
 
     def _tool_findings(self, repo, hits, triage, model_findings, unran_note) -> list[Finding]:
@@ -1399,7 +1424,14 @@ class Scanner:
 
     def _write_job_folder(self, dest: Path, hits, changed, patch: str) -> None:
         folder = dest / JOB_FOLDER
-        folder.mkdir(mode=0o700, exist_ok=True)
+        try:  # whatever the repository put here is not ours: remove it without following links
+            if stat.S_ISDIR(os.lstat(folder).st_mode):
+                shutil.rmtree(folder)
+            else:
+                os.unlink(folder)
+        except FileNotFoundError:
+            pass
+        folder.mkdir(mode=0o700)
 
         def put(name: str, text: str) -> None:
             fd = os.open(folder / name, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
@@ -1411,12 +1443,17 @@ class Scanner:
             put("changed.txt", "\n".join(_clean(name, 300) for name in changed) + "\n")
             put("diff.patch", scrub(patch[:DIFF_CAP_BYTES]))
 
-    def _verify(self, repo, head, dest, findings, analysis) -> list[Finding]:
+    def _verify(self, repo, head, dest, findings, analysis, old=None) -> list[Finding]:
         out, verified = [], 0
         skill = self._skill_body()
+        old = old or {}
         for finding in findings:
             if finding.severity != "HIGH" or finding.source != "model":
                 out.append(finding)
+                continue
+            known = old.get(finding.fingerprint)
+            if isinstance(known, dict) and known.get("threaded") and known.get("severity") == "HIGH":
+                out.append(replace(finding, confirmed=True))  # confirmed by an earlier scan: no new slot, no rerun
                 continue
             if verified >= MAX_VERIFIED_HIGHS:
                 out.append(replace(finding, severity="MEDIUM", note="not verified (cap)"))
@@ -1540,6 +1577,17 @@ class Scanner:
 
     # --------------------------------------------------------------- threads
 
+    def _mark_threaded(self, name: str, finding: Finding) -> None:
+        """Record at once that this finding has its thread, so a later crash cannot start it twice."""
+        state = self._read_state()
+        row = self._row(state, name)
+        found = dict(row.get("findings")) if isinstance(row.get("findings"), dict) else {}
+        previous = found.get(finding.fingerprint) if isinstance(found.get(finding.fingerprint), dict) else {}
+        found[finding.fingerprint] = {**previous, "severity": finding.severity, "threaded": True}
+        row["findings"] = found
+        state[name] = row
+        self._save_state(state)
+
     def _start_threads(self, repo: Repo, head: str, findings, old: dict) -> list[dict]:
         threads = []
         todo = [f for f in findings if f.confirmed and f.severity == "HIGH"
@@ -1562,6 +1610,10 @@ class Scanner:
                     work = self._get_work()
                     work.start(work.plan_start(project.name, title, _thread_brief(repo.name, head, finding)))
                     entry.update(status="started", line=f"{finding.title}: fix thread started in project {project.name}.")
+                    try:
+                        self._mark_threaded(repo.name, finding)
+                    except Exception:
+                        pass  # _finish records it again
                 except Exception as exc:
                     entry.update(status="failed", line=f"{finding.title}: could not start a thread "
                                  f"({_clean(str(exc) or type(exc).__name__, 120)}); it will be retried next scan.")
