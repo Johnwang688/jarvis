@@ -32,7 +32,7 @@ from uuid import uuid4
 
 from jarvis import config, untrusted
 
-from . import codex_screen, t3_client
+from . import codex_screen, resources, t3_client
 from ._paths import open_directory
 from .work_status import (
     FINAL as _FINAL_STATUSES, category as work_category, scrub_drive_messages,
@@ -61,6 +61,8 @@ _INVISIBLE_PATH = re.compile(
 )
 _CREDENTIAL_DIRS = (".config/jarvis", ".ssh", ".gnupg", ".claude", ".codex", ".t3")
 _PROJECT_FIELDS = {"path", "provider", "model", "base"}
+# A registry row may also carry an effort; a plan never does (stored previews keep loading).
+_ROW_FIELDS = _PROJECT_FIELDS | {"effort"}
 _PLAN_FIELDS = _PROJECT_FIELDS | {"project", "title", "brief", "branch"}
 _EVENT_FIELDS = {"v", "kind", "thread_id", "at"}
 _START_FIELDS = _EVENT_FIELDS | {"run_id", "project", "title", "branch", "brief_sha256"}
@@ -69,9 +71,31 @@ _WORKSPACE_PROJECT = "jarvis-workspace"
 GENERAL_WORKSPACE = "General workspace"
 _MESSAGE_PROVIDER = "codex"
 _MESSAGE_MODEL = "gpt-6.2-sol"
-_DELEGATE_PROVIDER = "codex"
-_DELEGATE_MODEL = "gpt-6.2-sol"
-DELEGATE_MODEL_LABEL = "GPT-6.2 Sol"
+_DELEGATE_PROVIDER = "claudeAgent"
+_DELEGATE_MODEL = "claude-opus-5-5"
+DELEGATE_MODEL_LABEL = "Claude Opus 5.5"
+# Driver threads from before delegations moved to Claude were Sol threads.
+_DRIVE_PROVIDER = "codex"
+_DRIVE_MODEL = "gpt-6.2-sol"
+_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
+_DEFAULT_CLAUDE_EFFORT = "high"
+WORKFLOW_RULES = (
+    "- When the task involves code, follow /claude-workflows as the orchestrator: write the task card, "
+    "route building to the cheapest tier that fits, name the model on every subagent, and have the Sol "
+    "verifier review at high effort.\n"
+    "- Read the repo's AGENTS.md and CLAUDE.md before changing anything.\n"
+    "- Work in a git worktree on its own branch, never in the owner's own checkout and never on main. "
+    "If you were not started in a worktree, make one with `git worktree add` on a new branch from origin/main.\n"
+    "- Finish every code change, even a two-line fix, by committing on your branch, pushing the branch, and "
+    "opening a PR with `gh pr create`. Uncommitted work is not done. If you cannot open a PR, say exactly why.\n"
+    "- Never push to main, deploy to production or write to a live database without the owner's say. "
+    "Do not read or print credential files.\n"
+    "- RAM: the machine has 32 GB and WSL is capped at 22 GB. Run heavy builds, test suites and Codex inside "
+    "`systemd-run --user --scope -p MemoryMax=5G -p MemorySwapMax=0`, and no more than about two at once.\n"
+    "- End with a short, plain summary: what changed, the PR URL and its merge state, and what is left.\n"
+    "- If the task is not about code, just do it."
+)
+WORKFLOW_PREAMBLE = "How to work in this thread (from Jarvis):\n" + WORKFLOW_RULES
 DELEGATE_TASK_LIMIT = 4_000
 DELEGATE_DAILY_LIMIT = 12
 DELEGATE_DAY_ERROR = "Only 12 tasks may be handed off per day."
@@ -102,6 +126,7 @@ class Project:
     provider: str
     model: str
     base: str | None
+    effort: str | None = None
 
 
 @dataclass(frozen=True)
@@ -127,6 +152,49 @@ class Thread:
     drive: bool = False
     # A message thread outside the daily message cap (D1 "started" notices).
     uncapped: bool = False
+    # The owner or a newer digest closed it. It stays in the ledger for the cap and the notice key.
+    closed: bool = False
+
+
+@dataclass(frozen=True)
+class QueuedStart:
+    """A coding-thread start held back because memory was low (SM-1)."""
+    id: str
+    kind: str
+    title: str
+    project: str
+    queued_at: float
+    reason: str
+
+
+@dataclass(frozen=True)
+class QueueEvent:
+    entry: QueuedStart
+    outcome: str
+    thread: Thread | None
+    detail: str
+
+
+class StartQueued(WorkError):
+    """The start was queued until memory frees up. The text is safe to show to the owner."""
+
+    def __init__(self, message: str, entry: QueuedStart):
+        super().__init__(message)
+        self.entry = entry
+
+
+# A thread that starts further ahead of the clock than this was never real.
+_FUTURE_SKEW_S = 86_400
+
+
+def digest_kind(thread) -> str | None:
+    """The kind of a daily digest ("Morning brief", "Evening wrap-up", "Learning digest"), else None."""
+    fallback = thread.fallback
+    if thread.message and isinstance(fallback, dict) and fallback.get("kind") == "digest":
+        ask = fallback.get("ask")
+        if isinstance(ask, str):
+            return ask.partition(" · ")[0] or None
+    return None
 
 
 def _checked(call, *args, **kwargs):
@@ -173,7 +241,13 @@ def _resolve_path(value):
     return _checked(t3_client._project, path)
 
 
-def _project(name, path, provider, model, base):
+def _effort(value):
+    if value is not None and (not isinstance(value, str) or value not in _EFFORTS):
+        raise WorkError("Invalid effort.")
+    return value
+
+
+def _project(name, path, provider, model, base, effort=None):
     _checked(t3_client._project, path)
     # A registered directory can disappear. Keep its entry removable and
     # check that the canonical path still exists before handing it to T3.
@@ -183,7 +257,7 @@ def _project(name, path, provider, model, base):
     _allowed_path(stored)
     return Project(
         _name(name), path, _checked(t3_client._arg, provider), _checked(t3_client._arg, model),
-        None if base is None else _checked(t3_client._arg, base),
+        None if base is None else _checked(t3_client._arg, base), _effort(effort),
     )
 
 
@@ -301,7 +375,10 @@ class Registry:
             rows = data["projects"]
             if type(rows) is not dict or len(rows) > _PROJECT_LIMIT:
                 raise ValueError
-            if any(type(row) is not dict or row.keys() != _PROJECT_FIELDS for row in rows.values()):
+            if any(type(row) is not dict or row.keys() not in (_PROJECT_FIELDS, _ROW_FIELDS)
+                   for row in rows.values()):
+                raise ValueError
+            if any("effort" in row and row["effort"] is None for row in rows.values()):
                 raise ValueError
             return {name: _project(name, **row) for name, row in rows.items()}
         except (OSError, ValueError, TypeError, RuntimeError, WorkError):
@@ -309,7 +386,8 @@ class Registry:
         raise WorkError("Project registry is malformed.")
 
     def _replace(self, directory, projects):
-        rows = {name: {key: value for key, value in asdict(project).items() if key != "name"}
+        rows = {name: {key: value for key, value in asdict(project).items()
+                       if key != "name" and not (key == "effort" and value is None)}
                 for name, project in projects.items()}
         raw = (json.dumps({"v": 1, "projects": rows}, ensure_ascii=False) + "\n").encode("utf-8")
         if len(raw) > _REGISTRY_LIMIT:
@@ -349,7 +427,8 @@ class Registry:
         for project in self.list():
             if project.name == name:
                 return project
-        raise WorkError("Unknown work project.")
+        names = ", ".join(sorted(project.name for project in self.list())) or "none"
+        raise WorkError(f"Unknown work project. Registered projects: {names}.")
 
     def message_project(self, name) -> tuple[Project, bool]:
         projects = {project.name: project for project in self.list()}
@@ -377,8 +456,8 @@ class Registry:
                     raise WorkError(f"The {label} directory must be private.")
         return str(path)
 
-    def add(self, name, path, *, provider, model, base=None) -> Project:
-        project = _project(name, _resolve_path(path), provider, model, base)
+    def add(self, name, path, *, provider, model, base=None, effort=None) -> Project:
+        project = _project(name, _resolve_path(path), provider, model, base, effort)
         try:
             with self._locked(fcntl.LOCK_EX, create=True) as directory:
                 projects = self._read(directory)
@@ -429,6 +508,8 @@ def _event(row):
     if kind == "screen_task" and row.keys() == {"v", "kind", "at"}:
         return row
     _checked(t3_client._arg, row.get("thread_id"))
+    if kind == "close" and row.keys() == _EVENT_FIELDS:
+        return row
     if (kind == "start" and _START_FIELDS <= row.keys() <= _START_FIELDS | {
         "message", "notice_key", "fallback", "relay_sha256", "delegated", "origin", "drive", "uncapped",
     }):
@@ -497,7 +578,9 @@ def _fold(lines, screen_starts=None):
             ))
         elif thread_id in threads:
             thread = threads[thread_id]
-            if row["kind"] == "fallback":
+            if row["kind"] == "close":
+                threads[thread_id] = replace(thread, closed=True)
+            elif row["kind"] == "fallback":
                 threads[thread_id] = replace(thread, fallback_status=thread.fallback_status or row["status"])
             else:
                 categories = thread.noticed_categories
@@ -617,6 +700,59 @@ class Ledger:
     def record_fallback(self, thread_id, *, status, at) -> None:
         self._append(dict(v=1, kind="fallback", thread_id=thread_id, status=status, at=at))
 
+    def record_close(self, thread_id, *, at) -> None:
+        self._append(dict(v=1, kind="close", thread_id=thread_id, at=at))
+
+    def close_superseded(self, thread, *, at) -> int:
+        """Close every other open digest of the same kind as `thread`, which has just been recorded."""
+        kind = digest_kind(thread)
+        if kind is None:
+            return 0
+        older = [other for other in self._read().values()
+                 if other.thread_id != thread.thread_id and not other.closed and digest_kind(other) == kind]
+        for other in older:
+            self.record_close(other.thread_id, at=at)
+        return len(older)
+
+    def close_stale_digests(self, *, at) -> int:
+        """Close the digests that piled up: every open one but the newest real digest of each kind.
+
+        A digest dated ahead of the clock is never the newest. The ledger is copied first, and
+        only when something will close, so a second run does nothing.
+        """
+        groups = {}
+        for thread in self._read().values():
+            kind = digest_kind(thread)
+            if kind is not None and not thread.closed:
+                groups.setdefault(kind, []).append(thread)
+        stale = []
+        for group in groups.values():
+            real = [thread for thread in group if thread.started_at <= at + _FUTURE_SKEW_S]
+            newest = max(real, key=lambda thread: thread.started_at, default=None)
+            stale += [thread for thread in group if thread is not newest]
+        if not stale:
+            return 0
+        self._backup(at)
+        for thread in stale:
+            self.record_close(thread.thread_id, at=at)
+        return len(stale)
+
+    def _backup(self, at):
+        name = self.path.name + ".bak-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(at))
+        try:
+            with _directory(self.path) as directory:
+                with _file(directory, self.path.name, os.O_RDONLY) as fd:
+                    fcntl.flock(fd, fcntl.LOCK_SH)
+                    raw = _read(fd, _LEDGER_LIMIT)
+                copy = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600, dir_fd=directory)
+                with os.fdopen(copy, "wb") as stream:
+                    stream.write(raw)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.fsync(directory)
+        except OSError:
+            raise WorkError("Work ledger could not be backed up.") from None
+
     def record_status(self, thread_id, *, status, waiting_on_owner, at) -> None:
         self._append(dict(v=1, kind="status", thread_id=thread_id, status=status,
                           waiting_on_owner=waiting_on_owner, at=at))
@@ -636,9 +772,154 @@ class Ledger:
         return thread
 
 
+_QUEUE_LIMIT = 2 * 1024 * 1024
+_QUEUE_ENTRIES = 50
+_QUEUE_FAILURES = 20
+_QUEUE_ID = re.compile(r"[0-9a-f]{12}")
+_QUEUE_KINDS = ("start", "delegate")
+_QUEUE_PAYLOAD_KEYS = {"start": {"plan"}, "delegate": {"preview", "origin"}}
+_QUEUE_ENTRY_FIELDS = {"id", "kind", "title", "project", "queued_at", "reason"}
+
+
+def _queued(row):
+    if (type(row) is not dict or not _QUEUE_ENTRY_FIELDS <= row.keys()
+            or not all(type(row[key]) is str for key in ("id", "kind", "title", "project", "reason"))
+            or type(row["queued_at"]) not in (int, float) or not _QUEUE_ID.fullmatch(row["id"])
+            or row["kind"] not in _QUEUE_KINDS):
+        raise ValueError
+    return QueuedStart(**{key: row[key] for key in _QUEUE_ENTRY_FIELDS})
+
+
+class StartQueue:
+    """Coding-thread starts held back for memory: one private file, oldest first.
+
+    Taking an entry removes it before its replay is tried, so a crash in the middle of a start can lose
+    the entry. The last failed replays are kept for the session brief."""
+
+    def __init__(self, path, *, clock=time.time):
+        self.path = Path(path)
+        self._clock = clock
+
+    @contextmanager
+    def _locked(self, *, write=False):
+        with _directory(self.path, create=write) as directory:
+            # Lock the directory inode because each write replaces the file inode.
+            fcntl.flock(directory, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+            yield directory
+
+    def _read(self, directory):
+        try:
+            with _file(directory, self.path.name, os.O_RDONLY) as fd:
+                before = os.fstat(fd).st_ctime_ns
+                raw = _read(fd, _QUEUE_LIMIT)
+                if before != os.fstat(fd).st_ctime_ns:
+                    raise WorkError("Start queue changed during the read.")
+        except FileNotFoundError:
+            return [], []
+        try:
+            data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object)
+            if not _version_one(data) or data.keys() != {"v", "queue", "failures"}:
+                raise ValueError
+            rows, failed = data["queue"], data["failures"]
+            if (type(rows) is not list or len(rows) > _QUEUE_ENTRIES
+                    or type(failed) is not list or len(failed) > _QUEUE_FAILURES):
+                raise ValueError
+            queue = []
+            for row in rows:
+                payload = row.get("payload") if type(row) is dict else None
+                entry = _queued(row)
+                if type(payload) is not dict or payload.keys() != _QUEUE_PAYLOAD_KEYS[entry.kind]:
+                    raise ValueError
+                queue.append((entry, payload))
+            failures = []
+            for row in failed:
+                detail, at = row.get("detail"), row.get("failed_at")
+                if type(detail) is not str or type(at) not in (int, float):
+                    raise ValueError
+                failures.append((_queued(row), detail, float(at)))
+            return queue, failures
+        except (ValueError, TypeError, AttributeError, RecursionError):
+            raise WorkError("Start queue is malformed.") from None
+
+    def _replace(self, directory, queue, failures):
+        rows = [dict(asdict(entry), payload=payload) for entry, payload in queue]
+        failed = [dict(asdict(entry), detail=detail, failed_at=at) for entry, detail, at in failures]
+        raw = (json.dumps({"v": 1, "queue": rows, "failures": failed}, ensure_ascii=False,
+                          allow_nan=False) + "\n").encode("utf-8")
+        if len(raw) > _QUEUE_LIMIT:
+            raise WorkError("The start queue is full.")
+        tmp = ".queued-" + uuid4().hex
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp, self.path.name, src_dir_fd=directory, dst_dir_fd=directory)
+            os.fsync(directory)
+        finally:
+            with suppress(FileNotFoundError):
+                os.unlink(tmp, dir_fd=directory)
+
+    @contextmanager
+    def _edit(self):
+        try:
+            with self._locked(write=True) as directory:
+                queue, failures = self._read(directory)
+                yield queue, failures
+                self._replace(directory, queue, failures)
+        except OSError:
+            raise WorkError("Start queue could not be updated safely.") from None
+
+    def _load(self):
+        try:
+            with self._locked() as directory:
+                return self._read(directory)
+        except FileNotFoundError:
+            return [], []
+        except OSError:
+            raise WorkError("Start queue could not be read safely.") from None
+
+    def add(self, kind, payload, *, title, project, reason) -> QueuedStart:
+        if kind not in _QUEUE_KINDS or type(payload) is not dict or payload.keys() != _QUEUE_PAYLOAD_KEYS[kind]:
+            raise WorkError("Invalid queued start.")
+        with self._edit() as (queue, _failures):
+            if len(queue) >= _QUEUE_ENTRIES:
+                raise WorkError("The start queue is full.")
+            entry = QueuedStart(secrets.token_hex(6), kind, title, project, float(self._clock()), reason)
+            queue.append((entry, payload))
+        return entry
+
+    def list(self) -> list[QueuedStart]:
+        return [entry for entry, _payload in self._load()[0]]
+
+    def failures(self) -> list[tuple[QueuedStart, str, float]]:
+        return self._load()[1]
+
+    def _take(self):
+        """Remove the oldest entry and return it with its payload, or None when the queue is empty."""
+        with self._edit() as (queue, _failures):
+            return queue.pop(0) if queue else None
+
+    def cancel(self, entry_id) -> bool:
+        """Remove the entry with this id when it is still queued."""
+        with self._edit() as (queue, _failures):
+            for index, (entry, _payload) in enumerate(queue):
+                if entry.id == entry_id:
+                    del queue[index]
+                    return True
+        return False
+
+    def _record_failure(self, entry, detail):
+        with self._edit() as (_queue, failures):
+            failures.append((entry, detail[:500], float(self._clock())))
+            del failures[:-_QUEUE_FAILURES]
+
+
 class WorkService:
     def __init__(self, *, registry=None, ledger=None, t3=None, clock=time.time, token=secrets.token_hex,
-                 screen_runner=codex_screen.run_task, announce=None):
+                 screen_runner=codex_screen.run_task, announce=None, memory_gate=None, queue=None):
         directory = Path(config.V3_DIR) / "work"
         self._registry = Registry(directory / "projects.json") if registry is None else registry
         self._ledger = Ledger(directory / "threads.jsonl") if ledger is None else ledger
@@ -647,6 +928,8 @@ class WorkService:
         self._token = token
         self._screen_runner = screen_runner
         self._announce = announce
+        self._memory_gate = memory_gate
+        self._queue = StartQueue(directory / "queued-starts.json", clock=clock) if queue is None else queue
         self._screen_lock = Lock()
         self._screen_stop = None
 
@@ -679,9 +962,56 @@ class WorkService:
     def start(self, plan: dict, *, guard=None) -> Thread:
         """Start the planned thread. `guard`, when given, is called last, just
         before T3 is asked: it raises to stop a start that is no longer wanted."""
+        project = self._checked_plan(plan)
+        if guard is not None:
+            guard()
+        self._hold_for_memory("start", {"plan": plan}, plan["title"], plan["project"])
+        return self._start_plan(plan, project, guard=guard)
+
+    def _checked_plan(self, plan):
         if type(plan) is not dict or plan.keys() != _PLAN_FIELDS:
             raise WorkError("Invalid work start plan.")
-        return self._start_plan(plan, self.current_project(plan["project"]), guard=guard)
+        return self.current_project(plan["project"])
+
+    def _hold_for_memory(self, kind, payload, title, project):
+        """Queue the start and raise StartQueued when memory is below the floor."""
+        gate = (self._memory_gate or resources.memory_gate)()
+        if gate.ok:
+            return
+        entry = self._queue.add(kind, payload, title=title, project=project, reason=gate.reason)
+        raise StartQueued(f'Queued: {gate.reason}. Jarvis will start "{title}" when memory frees up.', entry)
+
+    def queued_starts(self) -> list[QueuedStart]:
+        return self._queue.list()
+
+    def cancel_queued(self, entry_id) -> bool:
+        return self._queue.cancel(entry_id)
+
+    def queue_failures(self) -> list[tuple[QueuedStart, str, float]]:
+        return self._queue.failures()
+
+    def drain_queue(self) -> QueueEvent | None:
+        """Start the oldest queued start when memory allows. A replay that cannot start is recorded, not raised."""
+        waiting = self._queue.list()
+        if not waiting:
+            return None
+        gate = (self._memory_gate or resources.memory_gate)()
+        if not gate.ok:
+            return QueueEvent(waiting[0], "waiting", None, gate.reason)
+        taken = self._queue._take()
+        if taken is None:
+            return None
+        entry, payload = taken
+        try:
+            if entry.kind == "start":
+                thread = self._start_plan(payload["plan"], self._checked_plan(payload["plan"]))
+            else:
+                self._check_origin(payload["origin"])
+                thread = self._start_handoff(payload["preview"], payload["origin"], None)
+        except WorkError as exc:
+            self._queue._record_failure(entry, str(exc))
+            return QueueEvent(entry, "failed", None, str(exc))
+        return QueueEvent(entry, "started", thread, "")
 
     def _start_plan(self, plan, project, *, proposal=None, **kwargs):
         if any(plan[key] != getattr(project, key) for key in _PROJECT_FIELDS):
@@ -699,20 +1029,26 @@ class WorkService:
                 raise WorkError("Invalid work branch in start plan.")
             options = {"worktree": project.base, "branch": branch}
         prompt = None
+        wire = f"{WORKFLOW_PREAMBLE}\n\n{brief}"
         if proposal is not None:
             from .messages import proposal_prompt
 
             title = _title(proposal.subject, message=True)
-            prompt = proposal_prompt(proposal, brief)
-        return self._start(project, title, brief, branch, options, prompt=prompt, **kwargs)
+            # The directive stays first: it tells the agent to wait for the owner.
+            prompt = (f"{proposal_prompt(proposal, brief)}\n\n"
+                      f"If the owner agrees, do the proposed work this way:\n{WORKFLOW_RULES}")
+        return self._start(project, title, brief, branch, options, prompt=prompt, wire=wire, **kwargs)
 
     def _delegate_project(self, name):
         if name is None:
             return self._registry.builtin_workspace()
-        names = [project.name for project in self.projects()]
-        if name not in names:
-            raise WorkError(f"Unknown work project. Registered projects: {', '.join(names) or 'none'}.")
-        return replace(self.current_project(name), provider=_DELEGATE_PROVIDER, model=_DELEGATE_MODEL)
+        project = self.current_project(name)
+        if project.base is None:
+            raise WorkError(f"Project {name} has no worktree base, so the hand-off would run in the owner's "
+                            "own folder. Register it with --base first.")
+        # A Claude project's own effort carries over; a Codex effort belongs to a different model.
+        return replace(project, provider=_DELEGATE_PROVIDER, model=_DELEGATE_MODEL,
+                       effort=project.effort if project.provider == _DELEGATE_PROVIDER else None)
 
     def plan_delegate(self, task, project=None):
         title = _delegation_task(task)
@@ -721,9 +1057,17 @@ class WorkService:
         self._ledger.check_delegate_day(self._clock())
         return dict(plan, task=task, named=project is not None)
 
-    def start_delegate(self, preview, *, origin, guard=None):
+    @staticmethod
+    def _check_origin(origin):
         if not isinstance(origin, str) or origin not in _DELEGATE_ORIGINS:
             raise WorkError("Invalid delegation plan.")
+
+    def start_delegate(self, preview, *, origin, guard=None):
+        self._check_origin(origin)
+        plan = self._handoff_plan(preview)
+        if guard is not None:
+            guard()
+        self._hold_for_memory("delegate", {"preview": preview, "origin": origin}, plan["title"], plan["project"])
         return self._start_handoff(preview, origin, guard)
 
     def plan_screen_task(self, task):
@@ -821,7 +1165,8 @@ class WorkService:
         except WorkError:
             return False
 
-    def _start_handoff(self, preview, origin, guard):
+    @staticmethod
+    def _handoff_plan(preview):
         if (type(preview) is not dict or preview.keys() != _PLAN_FIELDS | {"task", "named"}
                 or type(preview["named"]) is not bool):
             raise WorkError("Invalid delegation plan.")
@@ -829,6 +1174,10 @@ class WorkService:
         plan = {key: preview[key] for key in _PLAN_FIELDS}
         if plan["title"] != _delegation_task(task) or plan["brief"] != f"{DELEGATE_PROMPT}\n\n{task}":
             raise WorkError("Invalid delegation plan.")
+        return plan
+
+    def _start_handoff(self, preview, origin, guard):
+        plan = self._handoff_plan(preview)
         with self._ledger.delegation():
             at = self._clock()
             self._ledger.check_delegate_day(at)
@@ -893,6 +1242,7 @@ class WorkService:
     def start_message(self, message, *, at, notice_key=None, fallback=None, uncapped=False) -> Thread:
         from .messages import Message, thread_prompt
 
+        self._check_not_future(at)
         mark = self._message_mark(message, notice_key, uncapped)
         project, builtin = self._registry.message_project(message.project)
         target = None if builtin else self._message_target(project)
@@ -910,24 +1260,43 @@ class WorkService:
         if target is None:
             raise WorkError("T3 could not confirm the exact Jarvis message project.")
 
-        project = replace(project, provider=_MESSAGE_PROVIDER, model=_MESSAGE_MODEL)
+        project = replace(project, provider=_MESSAGE_PROVIDER, model=_MESSAGE_MODEL, effort=None)
         if fallback is not None:
             mark["fallback"] = _fallback_fields(fallback)
         return self._start(project, _title(message.subject, message=True), thread_prompt(message), None, {},
                            at=at, target=target, mark=mark)
 
+    @staticmethod
+    def _model_options(project) -> dict:
+        if project.provider == "claudeAgent":
+            return {"effort": project.effort or _DEFAULT_CLAUDE_EFFORT}
+        if project.provider == "codex" and project.effort is not None:
+            return {"reasoningEffort": project.effort}
+        return {}
+
+    def _check_not_future(self, at):
+        if at is not None and at > self._clock() + _FUTURE_SKEW_S:
+            raise WorkError("A thread cannot start in the future.")
+
     def _start(self, project, title, brief, branch, options, *, guard=None, at=None, target=None, mark=None,
-               prompt=None):
+               prompt=None, wire=None):
+        self._check_not_future(at)
         raw = _message(brief)
         if prompt is not None:
             # The plan's text limit applies to the brief. Hash the full text T3 receives.
             raw = _checked(t3_client._message, prompt)
+        # Without a prompt the hash is of the plan brief alone, even when `wire` adds the workflow
+        # preamble: executor._recover matches started threads by sha256(plan["brief"]).
         brief_sha256 = hashlib.sha256(raw).hexdigest()
+        text = prompt if prompt is not None else (brief if wire is None else wire)
+        start_args = dict(options)
+        model_options = self._model_options(project)
+        if model_options:
+            start_args["options"] = model_options
         if guard is not None:
             guard()
-        run = _checked(self._t3.start, target if target is not None else project.path,
-                       brief if prompt is None else prompt, provider=project.provider,
-                       model=project.model, title=title, **options)
+        run = _checked(self._t3.start, target if target is not None else project.path, text,
+                       provider=project.provider, model=project.model, title=title, **start_args)
         at = self._clock() if at is None else at
         thread_id, run_id = run.thread_id, run.run_id
         if not all(isinstance(value, str) and _T3_ID.fullmatch(value) for value in (thread_id, run_id)):
@@ -954,6 +1323,9 @@ class WorkService:
     def threads(self, project=None) -> list[Thread]:
         return self._ledger.threads(project)
 
+    def close_superseded_digests(self, thread) -> int:
+        return self._ledger.close_superseded(thread, at=self._clock())
+
     def show(self, thread_id, *, messages=4) -> t3_client.State:
         thread = self._ledger.get(thread_id)
         state = _checked(self._t3.show, thread_id, messages=messages)
@@ -964,7 +1336,7 @@ class WorkService:
             # reads back has that shape blanked, and the other fields come from its own ledger.
             if state.status not in t3_client.RUNNING | t3_client.SETTLED:
                 raise WorkError("T3 returned an invalid thread status.")
-            return replace(state, title=thread.title, provider=_DELEGATE_PROVIDER, model=_DELEGATE_MODEL,
+            return replace(state, title=thread.title, provider=_DRIVE_PROVIDER, model=_DRIVE_MODEL,
                            messages=scrub_drive_messages(state.messages))
         return state
 

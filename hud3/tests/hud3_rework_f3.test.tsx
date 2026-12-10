@@ -3,12 +3,14 @@
 // Contract (F2 + this card): WorkView({ work, filter, onFilterChange }) renders
 //   - rows [data-thread-id="<id>"] (clickable) grouped under headings "Needs you", "Running", "Done";
 //   - the selected thread's detail in [data-detail]; message roles "You" / "Thread";
+// Amended for the centre split (2026-12-09, owner): nothing opens until a row is
+// clicked, and the detail is App's ThreadPanel (WorkHarness wires the two here).
 //   - "T3 is asking (n)" when pending_requests > 0;
 //   - a reply box textarea[name="reply"] and a "Send" button, absent for drive threads.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { WorkView } from "../src/components/work/WorkView";
+import { WorkHarness } from "./workHarness";
 import type { WorkResult } from "../src/components/work/workApi";
 import { resetReplies } from "../src/components/work/replyStore";
 
@@ -56,12 +58,13 @@ afterEach(() => { act(() => root.unmount()); box.remove(); vi.restoreAllMocks();
 const settle = async () => { for (let i = 0; i < 5; i++) await act(async () => { await vi.advanceTimersByTimeAsync(0); }); };
 async function mount(filter: "all" | "needs-you" = "all", work: WorkResult | undefined = WORK) {
   root = createRoot(box);
-  await act(async () => { root.render(createElement(WorkView, { work, filter, onFilterChange: () => {} })); });
+  await act(async () => { root.render(createElement(WorkHarness, { work, filter })); });
   await settle();
 }
 const row = (id: string) => box.querySelector<HTMLElement>(`[data-thread-id="${id}"]`);
 const detailPane = () => box.querySelector<HTMLElement>("[data-detail]");
 const click = async (el: HTMLElement) => { await act(async () => { el.click(); }); await settle(); };
+const openThread = (id: string) => click(row(id)!);
 const reply = () => box.querySelector<HTMLTextAreaElement>('textarea[name="reply"]');
 const sendButton = () => [...box.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "Send");
 async function type(text: string) {
@@ -89,10 +92,22 @@ describe("Work list", () => {
     expect(row("done-1")).toBeNull();
   });
 
-  it("selects a waiting thread first and loads its detail", async () => {
+  it("opens no thread until a row is clicked, then loads its detail", async () => {
     await mount();
+    expect(shows).toEqual([]);
+    expect(detailPane()).toBeNull();
+    await openThread("wait-1");
     expect(shows[0]).toBe("wait-1");
     expect(detailPane()?.textContent).toContain("Thread wait-1");
+    expect(row("wait-1")!.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("closes the opened thread from its close button", async () => {
+    await mount();
+    await openThread("wait-1");
+    await click(detailPane()!.querySelector<HTMLElement>('button[aria-label="Close thread"]')!);
+    expect(detailPane()).toBeNull();
+    expect(row("wait-1")!.getAttribute("aria-pressed")).toBe("false");
   });
 
   it("says when T3 threads cannot be reached", async () => {
@@ -104,6 +119,7 @@ describe("Work list", () => {
 describe("Thread detail", () => {
   it("shows the facts and the latest messages as plain text", async () => {
     await mount();
+    await openThread("wait-1");
     const pane = detailPane()!;
     for (const fact of ["demo", "jarvis/fixture", "fixture-model", "3"]) expect(pane.textContent).toContain(fact);
     expect(pane.textContent).toContain("You");
@@ -116,11 +132,13 @@ describe("Thread detail", () => {
   it("names T3's own pending requests", async () => {
     showAnswer = (id) => json(detail(id, { pending_requests: 2 }));
     await mount();
+    await openThread("wait-1");
     expect(detailPane()?.textContent).toContain("T3 is asking (2)");
   });
 
   it("switches threads on click and polls only the selected one", async () => {
     await mount();
+    await openThread("wait-1");
     await click(row("run-1")!);
     expect(shows.at(-1)).toBe("run-1");
     expect(detailPane()?.textContent).toContain("Thread run-1");
@@ -133,6 +151,7 @@ describe("Thread detail", () => {
 
   it("stops polling while the window is hidden", async () => {
     await mount();
+    await openThread("wait-1");
     vi.spyOn(document, "hidden", "get").mockReturnValue(true);
     document.dispatchEvent(new Event("visibilitychange"));
     shows = [];
@@ -140,19 +159,12 @@ describe("Thread detail", () => {
     expect(shows).toEqual([]);
   });
 
-  it("remembers the selected thread across a remount", async () => {
-    await mount();
-    await click(row("done-1")!);
-    act(() => root.unmount());
-    shows = [];
-    await mount();
-    expect(shows[0]).toBe("done-1");
-  });
 });
 
 describe("Reply box", () => {
   it("sends the typed text straight to the thread and confirms", async () => {
     await mount();
+    await openThread("wait-1");
     await type("Reset after three in a row.");
     await click(sendButton()!);
     expect(sends).toEqual([{ thread_id: "wait-1", text: "Reset after three in a row." }]);
@@ -162,6 +174,7 @@ describe("Reply box", () => {
 
   it("sends on Enter and keeps Shift+Enter for a new line", async () => {
     await mount();
+    await openThread("wait-1");
     await type("line one");
     await act(async () => { reply()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true })); });
     expect(sends).toEqual([]);
@@ -173,6 +186,7 @@ describe("Reply box", () => {
   it("keeps the draft and shows the error when sending fails", async () => {
     sendAnswer = () => json({ error: "T3 is unavailable." }, 503);
     await mount();
+    await openThread("wait-1");
     await type("Keep this.");
     await click(sendButton()!);
     expect(reply()!.value).toBe("Keep this.");
@@ -181,6 +195,7 @@ describe("Reply box", () => {
 
   it("will not send empty text or more than 8192 bytes", async () => {
     await mount();
+    await openThread("wait-1");
     expect(sendButton()!.disabled).toBe(true);
     await type("   ");
     expect(sendButton()!.disabled).toBe(true);
@@ -193,6 +208,7 @@ describe("Reply box", () => {
   it("is absent for a drive thread", async () => {
     showAnswer = (id) => json(detail(id, { drive: true }));
     await mount();
+    await openThread("wait-1");
     expect(reply()).toBeNull();
   });
 });

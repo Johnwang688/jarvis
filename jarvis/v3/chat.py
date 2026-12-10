@@ -34,6 +34,8 @@ GATED_TOOLS = frozenset({"vault_add", "vault_patch", "vault_archive"}) | CALENDA
 WORK_TOOLS = frozenset({"work_projects", "work_threads", "work_show", "message_list", "message_read"})
 MANAGER_WRITES = frozenset({"initiative_start", "initiative_update", "initiative_ask", "initiative_answer"})
 MANAGER_TOOLS = MANAGER_WRITES | {"initiatives", "initiative_show"}
+SESSION_WRITES = frozenset({"session_start", "session_end"})
+SESSION_TOOLS = SESSION_WRITES | {"session_status"}
 HANDOFF_TOOLS = frozenset({"delegate", "screen_task"})
 SCREEN_TOOLS = frozenset({
     "screen_look", "screen_click", "screen_scroll", "screen_type", "screen_key", "screen_windows", "screen_front",
@@ -103,7 +105,7 @@ def available_tools(names=TOOL_NAMES, *, gated=False, work=None, browser_desk=No
             names = names | GROUP_GATED
     work_available = _work_available(work)
     if work_available:
-        names = names | WORK_TOOLS | MANAGER_TOOLS
+        names = names | WORK_TOOLS | MANAGER_TOOLS | SESSION_TOOLS
         if gated:
             names = names | (WORK_GATED - HANDOFF_TOOLS)
     if gated:

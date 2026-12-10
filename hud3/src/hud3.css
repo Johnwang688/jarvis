@@ -138,17 +138,26 @@
 .agent-status div { display: flex; flex-wrap: wrap; gap: 4px; }
 .agent-status dd { color: var(--text-2); font-variant-numeric: tabular-nums; }
 
+/* Three columns: the active view, the Jarvis chat in the centre, the briefs.
+   The Work tab is a thread list and stays narrow; Vault, Skills and Cron are
+   wider views and share the room with the chat. */
 .agent-grid {
+  --agent-gap: clamp(8px, 1vw, 14px);
   min-width: 0;
   min-height: 0;
   display: grid;
-  /* The side column widens a little on a wide window, so briefs and the approval card wrap less. */
-  grid-template-columns: minmax(0, 1fr) clamp(320px, calc(24vw / var(--ui-zoom, 1)), 420px);
+  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr) 320px;
   grid-template-rows: minmax(0, 1fr);
-  gap: clamp(8px, 1vw, 14px);
+  grid-template-areas: "view center side";
+  gap: var(--agent-gap);
 }
 
-.agent-view, .agent-side { min-width: 0; min-height: 0; }
+.agent-grid:not([data-tab="work"]) { grid-template-columns: minmax(0, 1.2fr) minmax(360px, 1fr) 320px; }
+
+.agent-view { grid-area: view; }
+.agent-center { grid-area: center; }
+.agent-side { grid-area: side; }
+.agent-view, .agent-center, .agent-side { min-width: 0; min-height: 0; }
 /* The views lay out by the room the view has, not the window's width (container queries below). */
 .agent-view { container: agent-view / inline-size; }
 .agent-view > .agent-panel { height: 100%; overflow-y: auto; }
@@ -156,24 +165,48 @@
 .agent-side {
   display: flex;
   flex-direction: column;
-  gap: clamp(8px, 1vw, 14px);
+  gap: var(--agent-gap);
 }
 
-/* Briefs take what they need up to a cap; the chat gets the rest, so it grows with the window.
-   The cap keeps eight brief rows at 1280x720 (100% - 280px), then grows at under half the rate
-   of the column (40% + 100px), and stops at 520px. */
-.agent-side > .agent-feed { flex: 0 1 auto; max-height: max(48px, min(calc(100% - 280px), calc(40% + 100px), 520px)); }
-/* An open approval needs the chat's room more than the briefs do: the briefs shrink to their
-   header and a row or two, so the card, the transcript and Send share the column. */
-.agent-side:has(.approval-card) > .agent-feed { max-height: clamp(72px, calc(100% - 620px), 150px); }
+.agent-side > .agent-feed { flex: 1 1 auto; }
 
-.agent-side > .agent-chat { flex: 1 1 0; gap: 6px; padding: 10px; }
-.agent-side .chat-composer textarea { height: 2.6rem; }
-/* The transcript keeps a share of the chat panel beside an approval card (the card scrolls first). */
-.agent-side .agent-chat > .chat-log { min-height: clamp(64px, calc(50% - 150px), 200px); }
-.agent-side .agent-chat:has(.approval-card) > .chat-log {
-  min-height: clamp(140px, calc(35dvh / var(--ui-zoom, 1) - 152px), 200px);
+/* The centre is the Jarvis chat alone, or an opened thread (left) beside the
+   Jarvis chat (right). The chat is always the last, right-hand panel. */
+.agent-center {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: var(--agent-gap);
 }
+
+.agent-center[data-split] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.agent-center > .agent-chat { gap: 6px; }
+/* The thread matches the chat's padding so the two headers line up, and long
+   branch names and paths wrap as they did inside the Work panel. */
+.agent-center > .work-detail { padding: clamp(10px, 1.1vw, 16px); overflow-wrap: anywhere; }
+
+.work-detail-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.work-detail-bar h2 { margin: 0; font-size: 14px; }
+
+.panel-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--text-2);
+}
+
+.panel-close:focus-visible { outline: 2px solid var(--accent-hi); outline-offset: 2px; }
+@media (pointer: coarse) { .panel-close { width: 44px; height: 44px; } }
 
 .agent-panel {
   min-width: 0;
@@ -289,8 +322,7 @@
 
 .agent-view > [data-panel="work"] {
   display: grid;
-  /* Neither pane gets narrower than 260px; below that the two take turns (container query below). */
-  grid-template-columns: clamp(260px, 38%, 310px) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   gap: clamp(8px, 1vw, 14px);
   padding: 0;
@@ -327,6 +359,21 @@
   text-transform: uppercase;
 }
 .work-group ul { display: grid; gap: 6px; list-style: none; }
+/* Done threads fold at the bottom of the list until the owner opens them. */
+.work-fold > summary { width: fit-content; cursor: pointer; color: var(--text-muted); }
+.work-fold > summary > h3 { display: inline; margin: 0; }
+.work-fold[open] > summary { margin-bottom: 6px; }
+.work-fold-count, .feed-fold-count {
+  margin-inline-start: 6px;
+  color: var(--text-muted);
+  font: 11px/1.4 var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.work-fold > summary:focus-visible, .feed-fold > summary:focus-visible {
+  outline: 2px solid var(--accent-hi);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
 .work-group .work-row { display: block; padding: 0; border: 0; }
 
 .work-group [data-state="running"], .work-state[data-state="running"] { --work-state-color: var(--accent); }
@@ -445,12 +492,8 @@
 .work-reply-actions span { color: var(--text-muted); font-size: 11px; }
 .work-reply button { margin-inline-start: auto; }
 
-/* The detail pane before a thread is chosen (none yet, still loading, or the list failed). */
-.work-detail-empty { justify-content: center; }
-.work-detail-empty p { max-width: 46ch; margin-inline: auto; text-align: center; }
 /* A command reads as one piece: it never wraps inside itself. */
 .work-panel code { font: 12px var(--mono); }
-.work-register-command { white-space: nowrap; }
 
 /* A short window: the thread scrolls as one piece (header, messages, reply) instead of
    squeezing the messages into a slot a few lines tall under a long title. */
@@ -459,17 +502,10 @@
   .work-messages { flex: none; overflow: visible; }
 }
 
-/* "Back" exists for the narrow layout only. */
-.work-back, .library-back { display: none; }
+/* "Back" exists for Vault and Skills in a narrow view only. */
+.library-back { display: none; }
 
-/* A view too narrow for two 260px panes shows one at a time: the list, or the chosen thread with
-   a way back. The panes keep their state while hidden. */
-@container agent-view (max-width: 539px) {
-  .agent-view > [data-panel="work"] { grid-template-columns: minmax(0, 1fr); }
-  .work-panel[data-pane="list"] > .work-detail,
-  .work-panel[data-pane="detail"] > .work-sidebar { display: none; }
-  .work-back { display: inline-flex; flex: none; align-self: start; min-height: 32px; }
-  .work-detail { padding: 12px; }
+@media (max-width: 540px) {
   .work-detail h3 { font-size: 16px; }
 }
 
@@ -581,24 +617,55 @@
   .agent-top-actions { position: relative; }
 }
 
-@media (max-width: 680px) {
-  .agent-top-actions { flex-wrap: wrap; justify-content: flex-end; }
+/* Narrower windows: the view and the briefs stack on the left, the centre
+   keeps the full height on the right. */
+@media (max-width: 1099px) {
+  .agent-grid, .agent-grid:not([data-tab="work"]) {
+    grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1.4fr) minmax(0, 1fr);
+    grid-template-areas: "view center" "side center";
+  }
+
+  .agent-grid:not([data-tab="work"]) { grid-template-columns: minmax(0, 1fr) minmax(320px, 1fr); }
 }
 
-/* A narrow window (or a zoomed one: 1440 px at 200% is 720 px) cannot fit the view beside the side
-   column. Everything stacks in one column and the window scrolls down: the view first, about a
-   screen tall, then Briefs, then Chat at a screen's height so its card, transcript and Send are
-   on screen together. Nothing scrolls sideways. */
-@media (max-width: 760px) {
-  .agent-window { overflow-y: auto; overscroll-behavior: contain; grid-template-rows: auto auto; scroll-padding-block: 6px; }
-  .agent-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; }
-  /* Rows size to their content here, not to the window (min-height: 0 would squash them). */
-  .agent-window > .agent-grid, .agent-grid > .agent-side { min-height: auto; }
-  .agent-view { height: max(440px, calc(100dvh / var(--ui-zoom, 1) - 120px)); }
-  .agent-side > .agent-feed { max-height: min(calc(70dvh / var(--ui-zoom, 1)), 520px); }
-  .agent-side:has(.approval-card) > .agent-feed { max-height: 150px; }
-  .agent-side > .agent-chat { flex: none; height: max(380px, calc(100dvh / var(--ui-zoom, 1) - 24px)); }
-  .agent-side .agent-chat:has(.approval-card) > .chat-log { min-height: clamp(120px, calc(50% - 150px), 200px); }
+/* An opened thread needs the room: below 1440 px the split takes the same
+   two-column layout, so neither half of the centre is squeezed. */
+@media (min-width: 1100px) and (max-width: 1439px) {
+  .agent-grid:has(> .agent-center[data-split]) {
+    grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1.4fr) minmax(0, 1fr);
+    grid-template-areas: "view center" "side center";
+  }
+
+  .agent-grid:not([data-tab="work"]):has(> .agent-center[data-split]) {
+    grid-template-columns: minmax(0, 1fr) minmax(560px, 1.3fr);
+  }
+}
+
+/* Phone widths: one column. The centre shows one panel at a time: an opened
+   thread takes the centre until its close button returns the Jarvis chat. */
+@media (max-width: 680px) {
+  .agent-top-actions { flex-wrap: wrap; justify-content: flex-end; }
+
+  .agent-grid, .agent-grid:not([data-tab="work"]) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 2.2fr) minmax(0, .8fr);
+    grid-template-areas: "view" "center" "side";
+  }
+
+  /* An open thread or an approval card is what the owner came to read: the
+     centre gets most of the height and Work and Briefs keep a strip each. */
+  .agent-grid:has(> .agent-center[data-split]), .agent-grid:has(.approval-card:not([data-expired])) {
+    grid-template-rows: minmax(0, .5fr) minmax(0, 3fr) minmax(0, .5fr);
+  }
+
+  .agent-center[data-split] { grid-template-columns: minmax(0, 1fr); }
+  .agent-center[data-split] > .agent-chat { display: none; }
+  /* An approval card never hides behind the thread: while one is up the chat
+     takes the centre, and the thread comes back once it is answered or expires. */
+  .agent-center[data-split]:has(.approval-card:not([data-expired])) > .agent-chat { display: flex; }
+  .agent-center[data-split]:has(.approval-card:not([data-expired])) > .work-detail { display: none; }
 }
 
 /* Feed cards sit on the pane with their controls above the brief text. The
@@ -651,6 +718,19 @@
 .feed-list, .feed-recent { min-width: 0; display: grid; gap: 6px; }
 .feed-recent { border-top: 1px solid var(--rim); padding-top: 10px; }
 .feed-recent > h3 { font-size: 12px; color: var(--text-2); }
+/* Got it and Done briefs fold at the bottom of the box, closed by default. */
+.feed-fold { display: block; min-width: 0; border-top: 1px solid var(--rim); padding-top: 6px; }
+.feed-fold > summary { width: fit-content; cursor: pointer; color: var(--text-2); font-size: 12px; }
+.feed-fold > summary > :is(h3, h4) { display: inline; font: inherit; color: inherit; }
+.feed-fold[open] > summary { margin-bottom: 6px; }
+.feed-messages .feed-fold { margin-top: 4px; padding-top: 4px; }
+.feed-messages .work-got-it {
+  min-height: 22px;
+  margin-inline-start: auto;
+  padding: 1px 8px;
+  font-size: 11px;
+  align-self: center;
+}
 .agent-feed [hidden] { display: none; }
 
 /* A brief is a row, like a line in an inbox: the ask, then one line of why.
@@ -830,8 +910,6 @@
   border: 1px solid var(--rim);
   border-radius: var(--radius);
 }
-
-.agent-side .chat-message { max-width: min(100%, 27.5rem); }
 
 .chat-message[data-role="user"] {
   justify-self: end;

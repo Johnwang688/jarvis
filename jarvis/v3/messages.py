@@ -13,6 +13,7 @@ from datetime import date, datetime
 from email.utils import parseaddr
 import hashlib
 from itertools import islice
+import logging
 import re
 import time
 import unicodedata
@@ -23,6 +24,8 @@ from jarvis import untrusted
 from .feed import _parse_time
 from .planner import _safe, _scrub
 from .work import _T3_ID, Thread, WorkError
+
+LOG = logging.getLogger(__name__)
 
 
 _DIRECTIVE = "***ONLY NOTIFY THE OWNER. DO NOT TAKE ANY ACTIONS UNTIL OWNER RESPONDS***"
@@ -236,6 +239,11 @@ class MessageService:
                 if capped and not available:
                     return Result("refused", reason="The daily Jarvis message limit was reached.")
                 thread = start(*args, at=now, notice_key=notice_key, **kwargs)
+                try:
+                    # The newest digest of a kind stands alone. A failure here leaves the old ones open.
+                    self._work.close_superseded_digests(thread)
+                except Exception:
+                    LOG.warning("Older digests could not be closed.")
                 return Result("sent", thread)
         except WorkError as exc:
             return Result("failed", reason=str(exc))

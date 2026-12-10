@@ -1634,10 +1634,11 @@ V3_GROUP_PARAGRAPH = (
 )
 
 V3_DELEGATE_PARAGRAPH = (
-    "You can hand a task to a stronger agent, GPT-6.2 Sol, which works in the background: "
+    "You can hand a task to a stronger agent, Claude Opus 5.5, which works in the background: "
     "`delegate`. Do quick things yourself. Use `delegate` for work that needs many steps, real "
     "work in a project's code, or anything you tried and could not finish. Never pretend a task "
-    "is done and never give up silently: either do it, or hand it off and say so in one sentence."
+    "is done and never give up silently: either do it, or hand it off and say so in one sentence. "
+    "When the task is about one of the owner's registered projects, name that project."
 )
 
 V3_SCREEN_PARAGRAPH = (
@@ -1681,10 +1682,18 @@ V3_MANAGER_PARAGRAPH = (
     "and `initiative_answer` to record open questions and the owner's answers so you only ask once."
 )
 
+V3_SESSION_PARAGRAPH = (
+    "A dev session groups the coding work the owner plans to do in one sitting. When he says what he "
+    "plans to work on, call `session_start` with his words. When he asks where things are, for status "
+    "or for a brief, call `session_status` and give him its brief. When he is done for now, call "
+    "`session_end` and read him the wrap."
+)
+
 PROMPT_TOOL_PARAGRAPHS: dict[str, tuple[tuple[tuple[str, ...], str | None], ...]] = {
     "When the owner asks about messages": ((("message_list", "message_read"), None),),
     "The initiative board tracks": ((("initiatives", "initiative_show", "initiative_start", "initiative_update",
                                       "initiative_ask", "initiative_answer"), None),),
+    "A dev session groups": ((("session_start", "session_status", "session_end"), None),),
     "You can hand a task to a stronger agent": ((("delegate",), None),),
     "For tasks on the desk PC's screen": ((("screen_task",), None),),
     "For a quick check or action on the desk PC's screen": (
@@ -1807,7 +1816,8 @@ def _original_prompt_rules() -> dict:
     paragraphs.extend((WORKFLOW_GIT_PARAGRAPH, FAST_DRIVE_PARAGRAPH, FAST_LIMITS_PARAGRAPH,
                        FAST_DIRECT_PARAGRAPH, FAST_PROPOSE_PARAGRAPH, FAST_CHATS_PARAGRAPH,
                        V3_PC_PARAGRAPH, V3_GROUP_PARAGRAPH, V3_DELEGATE_PARAGRAPH, V3_SCREEN_PARAGRAPH,
-                       V3_SCREEN_DIRECT_PARAGRAPH, V3_MESSAGES_PARAGRAPH, V3_MANAGER_PARAGRAPH))
+                       V3_SCREEN_DIRECT_PARAGRAPH, V3_MESSAGES_PARAGRAPH, V3_MANAGER_PARAGRAPH,
+                       V3_SESSION_PARAGRAPH))
     result = {}
     for opening, versions in PROMPT_TOOL_PARAGRAPHS.items():
         matches = [p for p in paragraphs if p.startswith(opening)]

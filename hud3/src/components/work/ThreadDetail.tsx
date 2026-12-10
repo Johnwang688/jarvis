@@ -4,19 +4,26 @@ import { statusLabel } from "./WorkList";
 import { workTitle } from "./WorkRows";
 import { useThreadDetail } from "./useThreadDetail";
 
-export function ThreadDetail({ threadId, revision, onBack, children }: {
+export function ThreadDetail({ threadId, revision, onClose, children }: {
   threadId: string;
   revision: number;
-  /** Back to the list, for a view too narrow to show both; the CSS shows the button only then. */
-  onBack?(): void;
+  onClose(): void;
   children: ReactNode;
 }) {
   const { detail, error } = useThreadDetail(threadId, revision);
   const status = detail && statusLabel(detail);
 
   return (
-    <section className="work-detail" data-detail aria-label="Thread detail">
-      {onBack && <button type="button" className="work-back" onClick={onBack}>Back to threads</button>}
+    <section className="work-detail" data-detail data-thread={threadId} aria-labelledby="panel-thread">
+      <header className="work-detail-bar">
+        <h2 id="panel-thread">Thread</h2>
+        <button type="button" className="panel-close" aria-label="Close thread" title="Close thread"
+          onClick={onClose}>
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+          </svg>
+        </button>
+      </header>
       <div className="work-detail-content">
         {error && <p className="work-detail-error" role="status">{error}</p>}
         {!detail || !status ? (

@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { resetReplies } from "../src/components/work/replyStore";
-import { WorkView } from "../src/components/work/WorkView";
+import { WorkHarness } from "./workHarness";
 
 it("does not resend a timed-out reply from the same held Enter key", async () => {
   vi.useFakeTimers();
@@ -29,9 +29,8 @@ it("does not resend a timed-out reply from the same held Enter key", async () =>
   const notice = "No answer from T3. Check the thread before sending again.";
 
   try {
-    await act(async () => root.render(<WorkView
-      work={{ projects: [{ name: "demo" }], threads: [thread] }}
-      filter="all" onFilterChange={() => {}}
+    await act(async () => root.render(<WorkHarness
+      work={{ projects: [{ name: "demo" }], threads: [thread] }} open="fixture-held-enter"
     />));
     const reply = host.querySelector<HTMLTextAreaElement>('textarea[name="reply"]')!;
     const pressEnter = (repeat: boolean) => reply.dispatchEvent(new KeyboardEvent("keydown", {

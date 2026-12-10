@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { shortSpan, span } from "../../Status";
 import type { WorkResult, WorkThread } from "./workApi";
 
@@ -12,13 +13,14 @@ export function workTitle(title: string) {
   return title.replace(/\p{Bidi_Control}/gu, "");
 }
 
-export function WorkRow({ thread, state, label, age, showProject = false, selection }: {
+export function WorkRow({ thread, state, label, age, showProject = false, selection, children }: {
   thread: WorkThread;
   state: string;
   label: string;
   age: number;
   showProject?: boolean;
   selection?: { active: boolean; select(threadId: string): void };
+  children?: ReactNode;
 }) {
   if (selection) {
     return (
@@ -46,6 +48,7 @@ export function WorkRow({ thread, state, label, age, showProject = false, select
       {showProject && <span className="work-thread-project">{thread.project}</span>}
       <span className="work-status">{label}</span>
       <span className="work-when">{span(age)} ago</span>
+      {children}
     </li>
   );
 }

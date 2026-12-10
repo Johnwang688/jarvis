@@ -35,7 +35,7 @@ afterEach(() => {
 });
 
 function PollingWorkView() {
-  return <WorkView work={useWork()} filter="all" onFilterChange={() => {}} />;
+  return <WorkView work={useWork()} filter="all" onFilterChange={() => {}} open={null} onOpen={() => {}} />;
 }
 
 const mount = () => act(async () => { root.render(<PollingWorkView />); });
@@ -55,7 +55,8 @@ it("keeps project threads and excludes message threads from Work", async () => {
     .map((selector) => row.querySelector(selector)?.textContent))
     .toEqual([thread.title, "alpha", "running", "5s"]);
   expect(row.querySelector(".work-when")?.getAttribute("title")).toBe("Updated 5 s ago");
-  expect(row.getAttribute("aria-pressed")).toBe("true");
+  // Nothing is open until the owner clicks a row (the centre starts as the Jarvis chat alone).
+  expect(row.getAttribute("aria-pressed")).toBe("false");
   expect(host.textContent).not.toContain("Evening wrap-up");
 });
 

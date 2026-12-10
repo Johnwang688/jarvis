@@ -25,7 +25,7 @@ const actions = new Map<string, CardAction>([
   ["calendar_update", { title: "Update a calendar event", target: "Event" }],
   ["calendar_delete", { title: "Delete a calendar event", target: "Event" }],
   ["work_start", { title: "Start a coding thread", target: "Project", required: ["Folder", "Agent", "Runs in"] }],
-  ["delegate", { title: "Hand off to Sol", target: "Project", required: ["Folder", "Model"] }],
+  ["delegate", { title: "Hand off to Claude", target: "Project", required: ["Folder", "Model"] }],
   ["work_send", { title: "Send to a coding thread", target: "Thread", required: ["Thread id", "In project"] }],
 ]);
 const browserFollow = { title: "Follow a link on the browser page", target: "Link number", required: ["Address", "From"] };

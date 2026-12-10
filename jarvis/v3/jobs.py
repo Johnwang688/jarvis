@@ -594,10 +594,33 @@ def default_jobs(*, feed_root=None, index_path=None, google_token=None, chats_ro
 
             ledger, t3 = Ledger(path), T3(timeout=15)
             messages = MessageService(WorkService(ledger=ledger, t3=t3), clock=time.time)
+            sessions = []
+
+            def fold(thread):
+                # An open dev session folds its threads' feed lines into its own item.
+                try:
+                    if not sessions:
+                        from .sessions import SessionService
+
+                        sessions.append(SessionService(work=WorkService(ledger=ledger, t3=t3)))
+                    return sessions[0].owns(thread)
+                except Exception:
+                    return False
+
             work_watcher = Watcher(ledger=ledger, t3=t3, feed=get_feed(), messages=messages,
-                                   announce=announce)
+                                   announce=announce, fold=fold)
         if work_watcher.run().outcome == "error":
             raise RuntimeError("Work watch failed.")
+
+    def run_session():
+        base = Path(config.V3_DIR)
+        if not ((base / "work" / "queued-starts.json").exists() or (base / "manager" / "sessions.json").exists()):
+            return None
+        from .sessions import run_tick
+        from .t3_client import T3
+        from .work import WorkService
+
+        return run_tick(work=WorkService(t3=T3(timeout=15)), feed=get_feed())
 
     def consolidate_due(now, last_run):
         from .consolidate import due
@@ -677,6 +700,28 @@ def default_jobs(*, feed_root=None, index_path=None, google_token=None, chats_ro
                 raise _JobNotStarted
             raise RuntimeError("Daily brief failed.")
 
+    from .security_scan import IDLE_S as security_scan_idle_s
+
+    security_scanner = None
+
+    def security_due(now, last_run):
+        from . import security_scan
+
+        return security_scan.Scanner().job_due(now, last_run)
+
+    def run_security_scan():
+        nonlocal security_scanner
+        from . import security_scan
+
+        if security_scanner is None:
+            from .t3_client import T3
+            from .work import WorkService
+
+            security_scanner = security_scan.Scanner(feed=get_feed(), budget=get_budget(),
+                                                     work=WorkService(t3=T3(timeout=15)))
+        if any(outcome.outcome == "error" for outcome in security_scanner.tick()):
+            raise RuntimeError("Security scan failed.")
+
     return [Job("feed", feed_tick, every_s=60),
             Job("skill-curator", curate, due=curator_due, needs_idle_s=idle_required),
             Job("transcripts", ingest_transcripts, every_s=300),
@@ -687,9 +732,11 @@ def default_jobs(*, feed_root=None, index_path=None, google_token=None, chats_ro
             cli_job("github", "gh", 600),
             Job("triggers", run_triggers, every_s=300),
             Job("work-watch", watch_work, every_s=120),
+            Job("session", run_session, every_s=60),
             Job("planner", run_planner, every_s=300),
             Job("executor", run_executor, every_s=60),
             Job("consolidate", consolidate, due=consolidate_due),
             Job("morning-brief", partial(post_brief, "morning"), due=partial(brief_due, "morning")),
             Job("learning-digest", post_learning, due=learning_due),
-            Job("evening-wrap", partial(post_brief, "evening"), due=partial(brief_due, "evening"))]
+            Job("evening-wrap", partial(post_brief, "evening"), due=partial(brief_due, "evening")),
+            Job("security-scan", run_security_scan, due=security_due, needs_idle_s=security_scan_idle_s)]

@@ -58,6 +58,7 @@ _VOICE_PROMPT = (
     + "\n\n" + config.V3_SCREEN_PARAGRAPH + "\n\n" + config.V3_SCREEN_DIRECT_PARAGRAPH
     + "\n\n" + config.V3_MESSAGES_PARAGRAPH
     + "\n\n" + config.V3_MANAGER_PARAGRAPH
+    + "\n\n" + config.V3_SESSION_PARAGRAPH
 )
 
 

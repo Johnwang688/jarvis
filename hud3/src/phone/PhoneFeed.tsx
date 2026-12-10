@@ -69,7 +69,7 @@ export function PhoneFeed({ feed, work, onOpenWork }: {
           : running.length ? <ThreadList rows={running} onOpenWork={onOpenWork} />
           : <p>Nothing in progress.</p>}
       </section>
-      <FeedMessages work={work} />
+      <FeedMessages work={work} dismissible />
       {settled.length > 0 && (
         <details className="phone-feed-settled">
           <summary><h3>Settled <span className="phone-feed-count">{settled.length}</span></h3></summary>

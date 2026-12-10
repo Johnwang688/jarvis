@@ -166,6 +166,12 @@ def brain_registration(args) -> int:
             "uninstall": brain_install.uninstall}[args.action]()
 
 
+def security_command(args) -> int:
+    from . import security_scan
+
+    return (security_scan.security_status if args.action == "status" else security_scan.security_scan)(args)
+
+
 def policy_show(_args) -> int:
     from .policy import MONEY, OTHER_PEOPLE, TAINT_EXEMPT, Policy
 
@@ -236,10 +242,12 @@ def work_registry(args) -> int:
             projects = service.projects()
             count = len(service.threads())
             for project in projects:
-                print(f"{project.name}  {project.path}  {project.provider}  {project.model}  {project.base or '-'}")
+                print(f"{project.name}  {project.path}  {project.provider}  {project.model}  {project.base or '-'}"
+                      f"  effort={project.effort or 'default'}")
             print(f"Threads: {count}")
         elif args.action == "add":
-            project = registry.add(args.name, args.path, provider=args.provider, model=args.model, base=args.base)
+            project = registry.add(args.name, args.path, provider=args.provider, model=args.model, base=args.base,
+                                   effort=args.effort)
             if not args.no_t3:
                 try:
                     T3().project_add(project.path, title=project.name)
@@ -856,6 +864,7 @@ def add_commands(sub, *, voice=True):
     add.add_argument("--provider", required=True)
     add.add_argument("--model", required=True)
     add.add_argument("--base")
+    add.add_argument("--effort", help="reasoning effort: minimal, low, medium, high, xhigh or max")
     add.add_argument("--no-t3", action="store_true", help="skip registering the folder with T3")
     work_sub.add_parser("remove", help="remove a registered project").add_argument("name")
 
@@ -865,6 +874,14 @@ def add_commands(sub, *, voice=True):
     group_sub.add_parser("set", help="set the group channel").add_argument("channel")
     group_sub.add_parser("status", help="show whether the bot can see the group channel")
     group_sub.add_parser("off", help="turn off the group channel")
+
+    security = sub.add_parser("security", help="repository security scans")
+    security.set_defaults(func=security_command)
+    security_sub = security.add_subparsers(dest="action", required=True)
+    security_sub.add_parser("status", help="show when each repo was scanned and whether it is due")
+    scan = security_sub.add_parser("scan", help="scan one repo by hand (uses the model)")
+    scan.add_argument("repo", help="a name from security/repos.json, or its path")
+    scan.add_argument("--now", action="store_true", help="really run the scan now")
 
     login = sub.add_parser("login", help="manage saved web logins")
     login.set_defaults(func=login_command)

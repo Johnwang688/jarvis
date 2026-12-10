@@ -113,7 +113,7 @@ function DefaultOutcome({ fallback, kind }: { fallback: NonNullable<Brief["defau
 
 export type BriefDraft = { action: "edit" | "other"; text: string; brief: Brief };
 
-export function BriefCard({ brief, busy, error, write, draft, setDraft, missing, compact = false, heading }: {
+export function BriefCard({ brief, busy, error, write, draft, setDraft, missing, compact = false, heading, gotIt = false, onGotIt }: {
   brief: Brief;
   busy: boolean;
   error?: string;
@@ -125,6 +125,10 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
   compact?: boolean;
   /** The heading level, when the surrounding page needs another one. */
   heading?: "h3" | "h4";
+  /** Whether the owner marked this brief "got it" (the desk column folds it away). */
+  gotIt?: boolean;
+  /** Marks or unmarks the brief; without it, no decision offers "Got it". */
+  onGotIt?: (on: boolean) => void;
 }) {
   const { locked, busy: unlocking, unlock } = useUnlock();
   const editor = draft?.action;
@@ -215,15 +219,17 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
   }, [reveal, proposalId, detailsOpen, details?.state]);
 
   async function answer(body: Extract<FeedWrite, { route: "answer" }>["body"]) {
-    if (!open) return;
+    if (!open) return false;
     if (body.action === "approve" || body.action === "edit") {
-      if (needsDetails) return;
+      if (needsDetails) return false;
       if (locked) {
         unlock();
-        return;
+        return false;
       }
     }
-    if (await write({ route: "answer", body })) setDraft(id, null);
+    const done = await write({ route: "answer", body });
+    if (done) setDraft(id, null);
+    return done;
   }
 
   // The second press of a double-click is not an answer: the first may have
@@ -327,8 +333,23 @@ export function BriefCard({ brief, busy, error, write, draft, setDraft, missing,
               </button>
               <button type="button" aria-expanded={editor === "other"} disabled={busy} onClick={() => startEditor("other")}>Other…</button>
               <button type="button" aria-keyshortcuts="N" disabled={busy} onClick={(event) => pressed(event, { id, action: "not_now" })}>Not now</button>
+              {onGotIt && (
+                <button type="button" className="feed-got-it" onClick={() => onGotIt(!gotIt)}>{gotIt ? "Move back" : "Got it"}</button>
+              )}
             </>
-          ) : <button type="button" disabled={busy} onClick={(event) => pressed(event, { id, action: "not_now" })}>Got it</button>}
+          ) : (
+            // Got it acknowledges a notice to the daemon, then folds it away here.
+            <button type="button" disabled={busy} onClick={(event) => {
+              if (event.detail > 1) return;
+              void answer({ id, action: "not_now" }).then((done) => { if (done) onGotIt?.(true); });
+            }}>Got it</button>
+          )}
+        </div>
+      )}
+      {!open && gotIt && onGotIt && (
+        // A closed brief under Got it can still go back to Done.
+        <div className="feed-actions">
+          <button type="button" className="feed-got-it" onClick={() => onGotIt(false)}>Move back</button>
         </div>
       )}
       {draft && (

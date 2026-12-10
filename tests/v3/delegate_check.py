@@ -19,7 +19,7 @@ from jarvis.v3.approvals import digest
 from jarvis.v3.voice.approving import VoiceApproving
 from jarvis.v3.voice.claude_brain import ClaudeVoiceBrain, STEP_LIMIT_REPLY
 from jarvis.v3.voice.turns import _approval_sentence
-from jarvis.v3.work import DELEGATE_PROMPT, Ledger, Registry, WorkError, WorkService
+from jarvis.v3.work import DELEGATE_PROMPT, WORKFLOW_PREAMBLE, Ledger, Registry, WorkError, WorkService
 
 
 TASK = "Write the fixture tests."
@@ -33,7 +33,7 @@ BRIEFING = (
 REMINDER = "If you cannot finish this yourself, hand it off with delegate and tell the owner you did."
 BAD = ("get_datetime", {"extra": "invalid"})
 GOOD = ("get_datetime", {})
-SOL = {"provider": "codex", "model": "gpt-6.2-sol"}
+OPUS = {"provider": "claudeAgent", "model": "claude-opus-5-5", "options": {"effort": "high"}}
 
 
 class Delegation(Base):
@@ -93,7 +93,7 @@ class Delegation(Base):
         brain.subscribe(self.voice_events)
         return brain, factory
 
-    def test_named_project_runs_on_sol_in_worktree_with_raw_task(self):
+    def test_named_project_runs_on_opus_in_worktree_with_raw_task(self):
         registered = self.register()
         first_line = "Write fixture documentation with several detailed examples"
         task = f" \t{first_line.replace(' ', '  ')} covering limits\nKeep this line.\n "
@@ -102,8 +102,8 @@ class Delegation(Base):
         self.assertEqual(DELEGATE_PROMPT, BRIEFING)
         self.assertEqual(thread.title, first_line)
         self.t3.start.assert_called_once_with(
-            str(self.project), BRIEFING + "\n\n" + task, title=first_line,
-            worktree="main", branch=self.work.plan_start("fixture", first_line, task)["branch"], **SOL,
+            str(self.project), f"{WORKFLOW_PREAMBLE}\n\n{BRIEFING}\n\n{task}", title=first_line,
+            worktree="main", branch=self.work.plan_start("fixture", first_line, task)["branch"], **OPUS,
         )
         self.assertLessEqual(len(first_line), 60)
         self.assertEqual(self.registry.list(), [registered])
@@ -122,11 +122,12 @@ class Delegation(Base):
                     self.assertFalse(self.workspace.exists())
                 self.assertEqual(card["card"]["rows"][0], {"label": "Project", "value": "General workspace"})
                 self.broker.answer(card["id"], card["digest"], "approve")
-                self.assertEqual(self.finish(svc)[-1], f'Handed off to Sol: "{TASK}".')
+                self.assertEqual(self.finish(svc)[-1], f'Handed off to Claude: "{TASK}".')
         self.assertEqual(stat.S_IMODE(self.workspace.stat().st_mode), 0o700)
         self.t3.project_add.assert_called_once_with(str(self.workspace), title="Jarvis workspace")
         self.assertEqual(self.t3.start.call_count, 2)
-        self.t3.start.assert_called_with("project-workspace", BRIEFING + "\n\n" + TASK, title=TASK, **SOL)
+        self.t3.start.assert_called_with(
+            "project-workspace", f"{WORKFLOW_PREAMBLE}\n\n{BRIEFING}\n\n{TASK}", title=TASK, **OPUS)
         self.assertEqual(self.registry.list(), [])
 
     def test_wrong_workspace_target_and_t3_error_are_refused_without_retry(self):
@@ -258,10 +259,10 @@ class Delegation(Base):
                 if not automatic:
                     item = self.next_card()
                     self.assertEqual((item["tool"], item["why"]), ("delegate", reason))
-                    self.assertEqual(item["card"], {"title": "Hand off to Sol", "rows": [
+                    self.assertEqual(item["card"], {"title": "Hand off to Claude", "rows": [
                         {"label": label, "value": value} for label, value in (
                             ("Project", "fixture"), ("Folder", str(self.project)),
-                            ("Model", "GPT-6.2 Sol"), ("Task", task),
+                            ("Model", "Claude Opus 5.5"), ("Task", task),
                         )]})
                     self.assertEqual(self.t3.start.call_count, starts)
                     expected = self.work.plan_delegate(**args)
@@ -305,8 +306,8 @@ class Delegation(Base):
     def test_voice_questions_and_spoken_approval_start_the_same_plan(self):
         self.register()
         scenarios = [
-            (NAMED, "Hand this to Sol in fixture. Approve?"),
-            ({"task": TASK}, "Hand this to Sol. Approve?"),
+            (NAMED, "Hand this to Claude in fixture. Approve?"),
+            ({"task": TASK}, "Hand this to Claude. Approve?"),
         ]
         brain, factory = self.voice(*(script(("", [("delegate", args)])) for args, _ in scenarios))
         microphone = VoiceApproving(self.broker, clock=self.clock)
@@ -323,7 +324,7 @@ class Delegation(Base):
             self.voice_events.wait("reply", turn=turn)
             name, result, error = factory.clients[-1].results[-1]
             self.assertEqual((name, error), ("delegate", False))
-            self.assertTrue(result.startswith("Handed off to Sol: "))
+            self.assertTrue(result.startswith("Handed off to Claude: "))
         self.assertTrue(all(thread.delegated and thread.origin == "voice" for thread in self.work.threads()))
         self.assertEqual(microphone.status()["voice_approvals"], 2)
 

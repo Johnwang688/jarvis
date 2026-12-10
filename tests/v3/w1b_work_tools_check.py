@@ -12,7 +12,7 @@ import w1b_acceptance_check as acceptance
 from jarvis import tools
 from jarvis.v3 import fastpath, t3_client
 from jarvis.v3.approval_card import CARD_TEXT_LIMIT, build_card
-from jarvis.v3.work import Ledger, Registry, WorkError, WorkService
+from jarvis.v3.work import WORKFLOW_PREAMBLE, Ledger, Registry, WorkError, WorkService
 
 
 def hud_cards():
@@ -67,7 +67,8 @@ class WorkTools(acceptance.Base):
                 self.approve(item)
                 self.assertEqual(self.wait_idle(svc), "idle")
                 options = {"worktree": "main", "branch": branch} if branch else {}
-                t3.start.assert_called_once_with(str(self.tmp / "example"), args["brief"],
+                t3.start.assert_called_once_with(str(self.tmp / "example"),
+                                                 f"{WORKFLOW_PREAMBLE}\n\n{args['brief']}",
                                                  provider="codex", model="example-model",
                                                  title=args["title"], **options)
                 self.assertIn(f"thread-{index}", self.results()[-1])

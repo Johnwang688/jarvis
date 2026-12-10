@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import App from "../src/App";
 import type { Brief } from "../src/components/feed/feedApi";
 import type { WorkThread } from "../src/components/work/workApi";
+import { resetGotIt } from "../src/components/feed/gotIt";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const NOW = Date.UTC(2030, 0, 2, 12, 0, 0);
@@ -30,6 +31,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
   sessionStorage.clear();
+  resetGotIt();
   calls = []; status = STATUS;
   workResponse = workSnapshot;
   briefs = [];
@@ -78,7 +80,7 @@ describe("messages in Briefs", () => {
     })).reverse());
     await mount();
     expect(messages().map((row) => [row.className, row.dataset.state, ...[...row.children].map((cell) => cell.textContent)]))
-      .toEqual(statuses.map((_, i) => ["work-row", state, `Fixture subject ${i}`, "alpha", label, `${i + 1} min ago`]));
+      .toEqual(statuses.map((_, i) => ["work-row", state, `Fixture subject ${i}`, "alpha", label, `${i + 1} min ago`, "Got it"]));
   });
 
   it("shows only the 12 newest messages and leaves project threads in Work", async () => {
@@ -91,7 +93,9 @@ describe("messages in Briefs", () => {
       .toEqual(Array.from({ length: 12 }, (_, i) => `Fixture message ${i + 1}`));
     expect(panel("work").querySelector("li")?.textContent).toContain("Fixture project thread");
     expect(panel("work").querySelectorAll("li")).toHaveLength(1);
-    expect(section().querySelector("button,a,[tabindex]")).toBeNull();
+    // Each row's only control is the local Got it mark.
+    expect([...section().querySelectorAll("button")].map((button) => button.textContent)).toEqual(Array(12).fill("Got it"));
+    expect(section().querySelector("a,[tabindex]")).toBeNull();
     expect(section().textContent).toContain("Read and answer these in T3.");
     expect(section().nextElementSibling?.className).toBe("feed-filters");
   });
@@ -214,12 +218,13 @@ describe("the top bar", () => {
     expect(panel("status").textContent).not.toContain("7384");
   });
 
-  it("puts Work beside Briefs and chat, with the status in the bar", async () => {
+  it("puts Work, the Jarvis chat in the centre, then Briefs, with the status in the bar", async () => {
     await mount();
     const grid = box.querySelector(".agent-grid")!;
-    expect([...grid.children].map((el) => el.className)).toEqual(["agent-view", "agent-side"]);
+    expect([...grid.children].map((el) => el.className)).toEqual(["agent-view", "agent-center", "agent-side"]);
     expect(grid.querySelector(".agent-view > [data-panel]")).toBe(panel("work"));
-    expect([...grid.querySelectorAll<HTMLElement>(".agent-side > [data-panel]")].map((p) => p.dataset.panel)).toEqual(["briefs", "chat"]);
+    expect([...grid.querySelectorAll<HTMLElement>(".agent-center > [data-panel]")].map((p) => p.dataset.panel)).toEqual(["chat"]);
+    expect([...grid.querySelectorAll<HTMLElement>(".agent-side > [data-panel]")].map((p) => p.dataset.panel)).toEqual(["briefs"]);
     expect(box.querySelector(".agent-top")!.contains(panel("status"))).toBe(true);
     expect(box.querySelector(".agent-top")!.contains(box.querySelector("[data-orb]"))).toBe(true);
   });

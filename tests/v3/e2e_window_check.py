@@ -465,7 +465,10 @@ class Window(unittest.TestCase):
         decision_card.get_by_role("button", name=decision).click()
         decision_card.get_by_role("button", name="Approve").click()
         self.expect(open_list.get_by_role("heading")).to_have_text([news], timeout=WAIT_MS)
-        recent = self.feed_panel.get_by_role("region", name="Recent")
+        # Handled briefs sit in the folded Done section, closed until opened (#562).
+        recent = self.feed_panel.locator("details.feed-recent")
+        self.expect(recent.get_by_role("article", name=decision)).to_be_hidden()
+        recent.locator(":scope > summary").click()
         self.expect(recent.get_by_role("article", name=decision).get_by_text("Approved", exact=True)).to_be_visible()
         self.assertEqual(Feed(self.feed.root).get(brief["id"])["state"], "approved")
 
@@ -489,9 +492,15 @@ class Window(unittest.TestCase):
         work = self.page.get_by_role("region", name="Work", exact=True)
         self.expect(work.locator(".work-row")).to_have_count(0)
         self.expect(work.get_by_text("Fixture message", exact=False)).to_have_count(0)
-        self.expect(messages.locator("button,a,input,select,textarea,iframe,summary,[tabindex],[contenteditable]")).to_have_count(0)
-        work.get_by_role("button", name="Needs you", exact=True).focus()
-        self.page.keyboard.press("Tab")
+        # Each row's only control is a local "Got it" mark (#562); nothing opens or answers a message here.
+        self.expect(messages.get_by_role("button", name="Got it", exact=True)).to_have_count(3)
+        self.expect(messages.locator(
+            "button:not(.work-got-it),a,input,select,textarea,iframe,summary,[tabindex],[contenteditable]")).to_have_count(0)
+        # The Jarvis chat sits between Work and Briefs (#563), so start from the first row:
+        # Tab passes through the three rows' Got it buttons, then reaches the filters.
+        messages.get_by_role("button", name="Got it", exact=True).first.focus()
+        for _ in range(3):
+            self.page.keyboard.press("Tab")
         self.expect(self.feed_panel.get_by_role("button", name="Decisions", exact=True)).to_be_focused()
         messages.get_by_text("Fixture message 0", exact=True).click()
         self.expect(messages.locator(":focus")).to_have_count(0)

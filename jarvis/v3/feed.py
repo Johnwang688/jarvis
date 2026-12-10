@@ -320,13 +320,14 @@ class _Projection:
             raise BriefNotFound("Brief not found.")
         return row
 
-    def transition(self, row, state, resolved_by, answer=None):
+    def transition(self, row, state, resolved_by, answer=None, *, recent=True):
         self.counts[row.brief["state"]] -= 1
         self.counts[state] += 1
         row.brief.update(state=state, resolved_by=resolved_by, answer=answer)
         row.pending = False
         del self.open_rows[row.brief["id"]]
-        self.recent.appendleft(row)
+        if recent:
+            self.recent.appendleft(row)
 
     def apply(self, event):
         _shape(event, ("event", "id"), ("brief", "pending", "answer", "tag", "at"))
@@ -381,6 +382,10 @@ class _Projection:
                 raise FeedError("The brief's default is not due.")
             noop = row.brief["default"]["action"] == "none"
             self.transition(row, "done" if noop else "expired", "default" if noop else "expiry")
+        elif action == "supersede":
+            # A newer revision replaced it: closed quietly, and not listed as a resolution.
+            _shape(event, ("event", "id"))
+            self.transition(row, "done", "jarvis", recent=False)
         elif action == "notify":
             _shape(event, ("event", "id"))
             if not row.pending:
@@ -533,6 +538,17 @@ class Feed:
                 pass
 
     def post(self, fields, *, actor="jarvis", session=None):
+        return self._post(fields, actor, session, None)
+
+    def supersede(self, old_id, fields, *, actor="jarvis"):
+        """Post a brief and, in the same write, close the open brief `old_id` that it replaces.
+
+        `fields` must carry an idempotency key. An unknown, closed or None `old_id` just posts."""
+        if not isinstance(fields, dict) or "idempotency_key" not in fields:
+            raise FeedError("A superseding brief needs an idempotency key.")
+        return self._post(fields, actor, None, old_id)
+
+    def _post(self, fields, actor, session, old_id):
         bid = None
         if actor == "jarvis" and isinstance(fields, dict) and "idempotency_key" in fields:
             fields = fields.copy()
@@ -542,7 +558,12 @@ class Feed:
         session = _provenance(values, actor, session)
         payload = None
         with self._locked() as (directory, log, state):
+            old = state.rows.get(old_id) if isinstance(old_id, str) else None
+            stale = old is not None and old.brief["state"] == "open" and old.brief["id"] != bid
+            replaced = [{"event": "supersede", "id": old_id}] if stale else []
             if bid in state.rows:
+                if replaced:
+                    self._record(directory, log, replaced)
                 return deepcopy(state.rows[bid].brief)
             now = self._clock()
             instant = _instant(now)
@@ -552,7 +573,7 @@ class Feed:
             bid = bid or uuid4().hex
             values.update(created=now.isoformat(), actor=actor, session=session, route=route)
             self._record(directory, log, [{"event": "post", "id": bid, "brief": values,
-                                           "pending": route == "push"}])
+                                           "pending": route == "push"}, *replaced])
             result = deepcopy(self._projection.rows[bid].brief)
             if route == "push" and (self._quiet is None or not self._quiet.is_quiet(self._clock())):
                 try:

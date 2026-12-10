@@ -195,6 +195,7 @@ html, body, #root {
 .phone-feed .feed-messages > h3 { margin-bottom: 4px; }
 .phone-feed .feed-messages > h3 + p { margin-bottom: 6px; }
 .phone-feed-settled[open] > summary { margin-bottom: 6px; }
+.phone-feed .work-dismiss { margin-inline-start: auto; font-size: 0.75rem; align-self: center; }
 
 .phone-feed-settled > summary { width: fit-content; cursor: pointer; }
 .phone-feed-settled > summary > h3 { display: inline; font: inherit; color: inherit; }

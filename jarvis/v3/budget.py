@@ -20,7 +20,7 @@ from .claude_jobs import JobResult
 from .claude_usage import _expired, _percent
 from .daemon import _prepare_data_dir
 
-CAPS = {"reviewer": 40, "consolidate": 2, "planner": 24, "style": 2, "brief": 4}
+CAPS = {"reviewer": 40, "consolidate": 2, "planner": 24, "style": 2, "brief": 4, "security": 12}
 DAILY_CAP = 60
 USAGE_LIMIT = 75.0
 _CHICAGO = ZoneInfo("America/Chicago")

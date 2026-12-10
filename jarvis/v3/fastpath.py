@@ -25,12 +25,14 @@ from jarvis.tools.clock import get_datetime
 from jarvis.v2.browser.policy import MAX_URL as BROWSER_URL_LIMIT
 
 from . import group, manager, pc, screen, vault, work_status
+from . import sessions as dev_sessions
 from .approval_card import build_card, card_target, card_text
 from .approvals import digest
 from .chat import (
     BROWSER_ACTIONS, BROWSER_GATED, BROWSER_PAGE_TOOLS, CALENDAR_WRITES, CLEAN_RESULT_TOOLS, GATED_TOOLS,
     GROUP_GATED, GROUP_READS, HANDOFF_TOOLS, MANAGER_TOOLS, MANAGER_WRITES, PC_GATED,
-    SCREEN_TOOLS, TOOL_NAMES, WORK_GATED, WORK_TOOLS, available_tools, calendar_available,
+    SCREEN_TOOLS, SESSION_TOOLS, SESSION_WRITES, TOOL_NAMES, WORK_GATED, WORK_TOOLS, available_tools,
+    calendar_available,
 )
 from .computer import ComputerError
 from .feed import Feed
@@ -43,7 +45,7 @@ from .tools.memory import MemoryTools
 from .tools.session_search import session_search
 from .tools.skills import SkillTools
 from .vault import Vault
-from .work import SCREEN_BUSY, WorkError
+from .work import SCREEN_BUSY, StartQueued, WorkError
 
 
 V3_TOOLS = TOOL_NAMES
@@ -91,7 +93,7 @@ _CHAT_PROMPT = (
     "message a coding thread, tell the owner in one sentence which thread and what it will do.\n\n"
     + config.V3_PC_PARAGRAPH + "\n\n" + config.V3_GROUP_PARAGRAPH + "\n\n" + config.V3_DELEGATE_PARAGRAPH
     + "\n\n" + config.V3_SCREEN_PARAGRAPH + "\n\n" + config.V3_MESSAGES_PARAGRAPH
-    + "\n\n" + config.V3_MANAGER_PARAGRAPH
+    + "\n\n" + config.V3_MANAGER_PARAGRAPH + "\n\n" + config.V3_SESSION_PARAGRAPH
 )
 _REGISTRATION = Lock()
 _POLICY_KINDS = {
@@ -579,7 +581,7 @@ def _work_tool(fn):
     def call(*args, **kwargs):
         try:
             return fn(*args, **kwargs)
-        except (WorkError, manager.ManagerError) as exc:
+        except (WorkError, manager.ManagerError, dev_sessions.SessionError) as exc:
             return f"Error: {exc}"
         except Exception:
             return f"Error: {_TOOL_FAILED}"
@@ -725,6 +727,33 @@ def initiative_answer(
     return f"Answered question {saved.id}."
 
 
+def _dev_sessions(*, feed=False):
+    turn = _TURN.get()
+    return dev_sessions.SessionService(work=turn.work, feed=turn.feed._feed if feed else None)
+
+
+@_work_tool
+def session_start(
+    goal: Annotated[str, "What the owner plans to do this session, in his words."],
+    initiatives: Annotated[str, "Comma-separated initiative ids to include."] = "",
+) -> str:
+    """Open a dev session for the coding work the owner plans to do now."""
+    ids = [part.strip() for part in initiatives.split(",") if part.strip()]
+    return _reference(_dev_sessions().start(goal, ids), "the dev session board")
+
+
+@_work_tool
+def session_status() -> str:
+    """Brief the owner on the open dev session. Use it for "where are we", "status" and "brief me"."""
+    return _reference(_dev_sessions().status(), "the dev session board")
+
+
+@_work_tool
+def session_end() -> str:
+    """End the open dev session and return its wrap: what merged, what is open and where to pick up."""
+    return _reference(_dev_sessions(feed=True).end(), "the dev session board")
+
+
 def _recent_messages(work, now):
     threads = (thread for thread in work.threads()
                if thread.message and 0 <= now - thread.started_at <= MESSAGE_WINDOW_S)
@@ -837,16 +866,19 @@ def work_start(
     if grant is None:
         return "Error: Starting a coding thread requires approval."
     turn = _TURN.get()
-    thread = turn.work.start(grant.preview, guard=_not_stopping(turn))
+    try:
+        thread = turn.work.start(grant.preview, guard=_not_stopping(turn))
+    except StartQueued as exc:
+        return str(exc)
     return f"Started T3 thread {card_text(thread.thread_id, limit=None)}."
 
 
 @_work_tool
 def delegate(
-    task: Annotated[str, "Task for Sol, 1 to 4,000 characters after trimming."],
-    project: Annotated[str | None, "Registered project name, or omit for the general workspace."] = None,
+    task: Annotated[str, "Task for the background agent, 1 to 4,000 characters after trimming."],
+    project: Annotated[str | None, "Registered project name. Name it whenever the task is about one of the owner's projects; omit it only for work outside every registered project."] = None,
 ) -> str:
-    """Hand work to GPT-6.2 Sol to do in the background."""
+    """Hand work to Claude Opus 5.5 to do in the background."""
     grant = _take_grant("delegate", dict(task=task, project=project))
     if grant is None:
         return "Error: Handing off a task requires approval."
@@ -854,9 +886,13 @@ def delegate(
     if turn.delegated >= DELEGATE_PER_TURN:
         return f"Refused: {_DELEGATE_TURN_ERROR}"
     origin = "phone" if turn.phone_input() else turn.origin
-    thread = turn.work.start_delegate(grant.preview, origin=origin, guard=_not_stopping(turn))
+    try:
+        thread = turn.work.start_delegate(grant.preview, origin=origin, guard=_not_stopping(turn))
+    except StartQueued as exc:
+        turn.delegated += 1
+        return str(exc)
     turn.delegated += 1
-    result = f'Handed off to Sol: "{thread.title}".'
+    result = f'Handed off to Claude: "{thread.title}".'
     return result if project is None else f"{result} in {project}"
 
 
@@ -1474,6 +1510,7 @@ _WORK_WRAPPERS = {fn.__name__: fn for fn in (work_projects, work_threads, work_s
 _MANAGER_WRAPPERS = {fn.__name__: fn for fn in (
     initiatives, initiative_show, initiative_start, initiative_update, initiative_ask, initiative_answer,
 )}
+_SESSION_WRAPPERS = {fn.__name__: fn for fn in (session_start, session_status, session_end)}
 _GROUP_READ_WRAPPERS = {"group_read": group_read}
 _SCREEN_WRAPPERS = {fn.__name__: fn for fn in (
     screen_look, screen_click, screen_scroll, screen_type, screen_key, screen_windows, screen_front,
@@ -1486,12 +1523,14 @@ _GATED_WRAPPERS = {fn.__name__: fn for fn in (
 
 
 def _validate_toolset():
-    ungated = V3_TOOLS | WORK_TOOLS | GROUP_READS | MANAGER_TOOLS
+    ungated = V3_TOOLS | WORK_TOOLS | GROUP_READS | MANAGER_TOOLS | SESSION_TOOLS
     if (V3_TOOLS != _WRAPPERS.keys() | {"get_datetime"}
             or WORK_TOOLS != _WORK_WRAPPERS.keys() or WORK_TOOLS & V3_TOOLS
             or GROUP_READS != _GROUP_READ_WRAPPERS.keys() or GROUP_READS & (V3_TOOLS | WORK_TOOLS)
             or MANAGER_TOOLS != _MANAGER_WRAPPERS.keys()
-            or MANAGER_TOOLS & (V3_TOOLS | WORK_TOOLS | GROUP_READS | tools.PARALLEL_SAFE) or any(
+            or MANAGER_TOOLS & (V3_TOOLS | WORK_TOOLS | GROUP_READS | tools.PARALLEL_SAFE)
+            or SESSION_TOOLS != _SESSION_WRAPPERS.keys()
+            or SESSION_TOOLS & (V3_TOOLS | WORK_TOOLS | GROUP_READS | MANAGER_TOOLS | tools.PARALLEL_SAFE) or any(
         name.startswith(FORBIDDEN_PREFIXES) for name in ungated | (_ALL_GATED - BROWSER_GATED)
     )):
         raise RuntimeError("The v3 chat ungated toolset is invalid.")
@@ -1512,7 +1551,8 @@ _validate_toolset()
 def register_tools(*, include_gated=True):
     with _REGISTRATION:
         _validate_toolset()
-        wrappers = _WRAPPERS | _WORK_WRAPPERS | _SCREEN_WRAPPERS | _GROUP_READ_WRAPPERS | _MANAGER_WRAPPERS
+        wrappers = (_WRAPPERS | _WORK_WRAPPERS | _SCREEN_WRAPPERS | _GROUP_READ_WRAPPERS | _MANAGER_WRAPPERS
+                    | _SESSION_WRAPPERS)
         if include_gated:
             wrappers.update(_GATED_WRAPPERS)
         for name, fn in wrappers.items():
@@ -1605,6 +1645,8 @@ def chat_tool_end(name, detail, offered, turn, record_outside_text, emit, *, sho
         summary = "Read coding work information."
     if ok and name in MANAGER_TOOLS - MANAGER_WRITES:
         summary = "Read the initiative board."
+    if ok and name in SESSION_TOOLS:
+        summary = "Updated the dev session." if name in SESSION_WRITES else "Read the dev session board."
     if ok and name in BROWSER_PAGE_TOOLS:
         summary = "Browser call completed."
     if offered and name in SCREEN_TOOLS:
@@ -1614,7 +1656,7 @@ def chat_tool_end(name, detail, offered, turn, record_outside_text, emit, *, sho
     refused = not offered or detail.startswith(("Refused", "The user declined"))
     emit("tool_end", name=shown_name, ok=ok, summary=summary,
          outcome="ok" if ok else "refused" if refused else "failed",
-         changes_state=(name in _ALL_GATED and name != "browser_read") or name in MANAGER_WRITES | {"brief_post"}
+         changes_state=(name in _ALL_GATED and name != "browser_read") or name in MANAGER_WRITES | SESSION_WRITES | {"brief_post"}
          or (offered and name in _SCREEN_ACTIONS))
     if turn.auto_action is not None and turn.auto_action["tool"] == name:
         if ok:
@@ -1758,7 +1800,7 @@ def run_turn(session_id, path, meta, *, text, owner_inputs, data_dir, feed_root,
     session = _TurnSession(sessions.Session(session_id, path, meta), clock)
     names = available_tools(V3_TOOLS, gated=approvals is not None, work=work,
                             browser_desk=browser_desk, group_desk=group_desk, phone=phone_input())
-    known = V3_TOOLS | WORK_TOOLS | GROUP_READS | MANAGER_TOOLS
+    known = V3_TOOLS | WORK_TOOLS | GROUP_READS | MANAGER_TOOLS | SESSION_TOOLS
     if approvals is not None:
         known |= _ALL_GATED
     real_transport = completion is None
