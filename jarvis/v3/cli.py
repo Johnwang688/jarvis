@@ -166,6 +166,12 @@ def brain_registration(args) -> int:
             "uninstall": brain_install.uninstall}[args.action]()
 
 
+def security_command(args) -> int:
+    from . import security_scan
+
+    return (security_scan.security_status if args.action == "status" else security_scan.security_scan)(args)
+
+
 def policy_show(_args) -> int:
     from .policy import MONEY, OTHER_PEOPLE, TAINT_EXEMPT, Policy
 
@@ -865,6 +871,14 @@ def add_commands(sub, *, voice=True):
     group_sub.add_parser("set", help="set the group channel").add_argument("channel")
     group_sub.add_parser("status", help="show whether the bot can see the group channel")
     group_sub.add_parser("off", help="turn off the group channel")
+
+    security = sub.add_parser("security", help="repository security scans")
+    security.set_defaults(func=security_command)
+    security_sub = security.add_subparsers(dest="action", required=True)
+    security_sub.add_parser("status", help="show when each repo was scanned and whether it is due")
+    scan = security_sub.add_parser("scan", help="scan one repo by hand (uses the model)")
+    scan.add_argument("repo", help="a name from security/repos.json, or its path")
+    scan.add_argument("--now", action="store_true", help="really run the scan now")
 
     login = sub.add_parser("login", help="manage saved web logins")
     login.set_defaults(func=login_command)

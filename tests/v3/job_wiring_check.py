@@ -145,7 +145,7 @@ class JobWiringCheck(unittest.TestCase):
     def test_daemon_full_defaults_start_tick_and_stop_offline(self):
         names = {"feed", "skill-curator", "transcripts", "reviewer", "gmail", "calendar",
                  "schoolwork", "github", "triggers", "work-watch", "planner", "executor", "consolidate", "morning-brief",
-                 "learning-digest", "evening-wrap", "browser-reap"}
+                 "learning-digest", "evening-wrap", "browser-reap", "security-scan"}
         due_names = {"feed", "transcripts", "reviewer", "gmail", "calendar",
                      "schoolwork", "github", "triggers", "work-watch", "planner", "executor", "consolidate",
                      "browser-reap"}
