@@ -282,8 +282,8 @@ def checked_start(self):
         assert response.status == 200
         assert set(json.load(response)["jobs"]) == {
             "feed", "skill-curator", "transcripts", "reviewer", "gmail", "calendar",
-            "schoolwork", "github", "triggers", "work-watch", "session", "planner", "executor", "consolidate", "morning-brief",
-            "learning-digest", "evening-wrap", "browser-reap", "security-scan",
+            "schoolwork", "github", "triggers", "work-watch", "planner", "executor", "consolidate", "morning-brief",
+            "learning-digest", "evening-wrap", "browser-reap", "security-scan", "session",
         }
     assert not forbidden.intersection(sys.modules)
     signal.raise_signal(signal.SIGTERM)
