@@ -9,7 +9,7 @@
 
 /* In the window's side column the card takes the room the transcript's minimum leaves (see
    hud3.css), so the title and what will run, and where, show beside the buttons. */
-.agent-side .agent-chat > .approval-card { max-height: none; }
+.agent-center .agent-chat > .approval-card { max-height: none; }
 
 .approval-card {
   display: grid;
@@ -51,9 +51,9 @@
 }
 
 /* In the window the timer shares the buttons' line when it fits, which leaves a row for the card. */
-.agent-side .approval-header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
-.agent-side .approval-header > .approval-wait { flex: 1 1 9rem; }
-.agent-side .approval-header > :not(.approval-actions, .approval-wait) { flex-basis: 100%; }
+.agent-center .approval-header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.agent-center .approval-header > .approval-wait { flex: 1 1 9rem; }
+.agent-center .approval-header > :not(.approval-actions, .approval-wait) { flex-basis: 100%; }
 
 .approval-wait {
   justify-content: space-between;
@@ -80,23 +80,23 @@
   overflow: auto;
 }
 
-.agent-side .approval-summary:has(.approval-brief) { max-height: none; overflow: visible; }
-.agent-side .approval-brief { grid-template-columns: minmax(0, 1fr); gap: 0; }
+.agent-center .approval-summary:has(.approval-brief) { max-height: none; overflow: visible; }
+.agent-center .approval-brief { grid-template-columns: minmax(0, 1fr); gap: 0; }
 
 /* Keep the Brief in view beside the transcript in the two-column window. */
 @media (min-width: 761px) {
-  .agent-side .approval-card:has(.approval-brief) {
+  .agent-center .approval-card:has(.approval-brief) {
     gap: 4px;
     padding-block: 8px;
   }
-  .agent-side .approval-card:has(.approval-brief) .approval-header { padding-bottom: 4px; }
-  .agent-side .approval-card:has(.approval-brief) .approval-target {
+  .agent-center .approval-card:has(.approval-brief) .approval-header { padding-bottom: 4px; }
+  .agent-center .approval-card:has(.approval-brief) .approval-target {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .agent-side .approval-card:has(.approval-brief) .approval-target > .approval-field {
+  .agent-center .approval-card:has(.approval-brief) .approval-target > .approval-field {
     grid-template-columns: auto minmax(0, 1fr);
   }
-  .agent-side .approval-brief > dd {
+  .agent-center .approval-brief > dd {
     max-height: clamp(3rem, calc(40dvh / var(--ui-zoom, 1) - 16.5rem), 14rem);
     overflow-y: auto;
   }

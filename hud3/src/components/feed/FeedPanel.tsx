@@ -55,10 +55,17 @@ export function FeedPanel({ work, onDecisionsChange, showDecisions = 0 }: {
     const panel = panelRef.current;
     if (!toTop || !panel) return;
     panel.scrollTop = 0;
-    const first = panel.querySelector<HTMLElement>(".feed-list > .feed-card");
+    let first = panel.querySelector<HTMLElement>(":scope > .feed-list > .feed-card");
+    if (!first) {
+      // Every counted decision is marked Got it: open that fold so the badge still shows one.
+      const fold = panel.querySelector<HTMLDetailsElement>(".feed-got-it-section");
+      const marked = fold?.querySelector<HTMLElement>(".feed-list > .feed-card");
+      if (fold && marked) { fold.open = true; first = marked; }
+    }
     const view = panel.getBoundingClientRect();
     const box = first?.getBoundingClientRect();
-    if (box && view.height > 0 && box.top >= view.bottom) panel.scrollTop = Math.max(0, box.top - view.top - 8);
+    // A card cut off at the bottom of a short strip scrolls up as well as one below it.
+    if (box && view.height > 0 && box.bottom > view.bottom) panel.scrollTop = Math.max(0, box.top - view.top - 8);
   }, [toTop]);
 
   function setDraft(id: string, draft: BriefDraft | null) {
