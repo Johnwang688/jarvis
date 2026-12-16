@@ -13,6 +13,7 @@ from jarvis.v4.connector import ConnectorError
 from jarvis.v4.hands import fields, web
 
 OUTCOMES = {"completed": "done", "failed": "failed"}
+TERMINAL = ("completed", "failed", "interrupted", "cancelled")     # a status-changed to one of these ends a thread
 GIVE_UP_AFTER = 3     # reads in a row that find a thread unreadable or gone
 
 
@@ -106,6 +107,10 @@ class Watcher:
             return
         if reason in ("finished", "failed"):
             self._end(watch, thread, change, OUTCOMES.get(change.get("status"), "stopped"))
+        elif reason == "status-changed" and change.get("status") in TERMINAL:     # it may skip the active scan
+            status = change["status"]
+            self._end(watch, thread, {**change, "reason": "finished" if status == "completed" else "failed"},
+                      OUTCOMES.get(status, "stopped"))
         elif reason == "needs-you":
             watch.waiting.add(thread)
             self.report(watch, self._item(watch, thread, change))

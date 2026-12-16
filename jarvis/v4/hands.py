@@ -22,6 +22,7 @@ T3_TOOLS = frozenset({"list_projects", "list_threads", "start_manager_thread", "
 HIDDEN = frozenset({"await_approval", "cancel_approval", "wait_for_threads", "search_logs", "get_logs"})
 THREAD_TOOLS = ("start_thread", "start_manager_thread")
 BENCHMARK = ("quiz", "quizRun")
+NOT_RUN = frozenset({"cancelled", "denied", "expired"})     # what cancel_approval says when the action did not run
 SKIPPED = "Skipped: an earlier action in this step failed or wasn't approved. Look at the screen first."
 REPORTING = "No tools while you report on a thread. Say it in one or two sentences."
 DICTATE = Tool.model_validate({
@@ -68,7 +69,7 @@ def web(link) -> bool:
 class Hands:
     def __init__(self, connector, settings, tools: list[dict]):
         self.connector, self.settings = connector, settings
-        self.tools, self._props = {}, {}
+        self.tools, self._props, self._closing = {}, {}, set()
         for raw in tools:
             if raw["name"] not in HIDDEN:
                 clean = _without_benchmark(raw)
@@ -97,30 +98,42 @@ class Hands:
         turn.tool_start()
         try:
             async with turn.lock:     # the CLI may send a step's calls together; they run one after another
-                if turn.interrupt.is_set():
-                    return _failed("This request is ending.")
                 if turn.skip:
                     await asyncio.sleep(0.05)   # the frame that clears the flag may not have been read yet
                     if turn.skip:
                         return _failed(SKIPPED)
-                raw, ok = await self._act(turn, name, arguments)
-                turn.ran.append((name, ok))
-                if not ok:
-                    turn.skip = True
-                elif name in THREAD_TOOLS:
-                    self._started(turn, arguments, raw)
-                return raw
+                # Its own task, kept on the turn: an action that left is followed to its end even if this handler is
+                # cancelled or the request ends (brain waits for the turn's tasks).
+                task = asyncio.ensure_future(self._send(turn, name, arguments))
+                turn.tasks.add(task)
+                task.add_done_callback(lambda done: (turn.tasks.discard(done), done.cancelled() or done.exception()))
+                return await asyncio.shield(task)
         finally:
             turn.tool_end()
 
-    async def _act(self, turn, name, arguments) -> tuple[dict, bool]:
+    async def _send(self, turn, name, arguments) -> dict:
+        if turn.interrupt.is_set():     # checked as the call leaves, not when the handler began
+            return _failed("This request is ending.")
         arguments = {key: value for key, value in arguments.items() if key not in BENCHMARK}
-        turn.emit("action", name=name)
+        target = name
         if name == "dictate":
             text = arguments["text"]
             target, arguments = "type_text", {"text": text if arguments.get("newlines") else _BREAKS.sub(" ", text).strip()}
-        else:
-            target = name
+        turn.emit("action", name=name)
+        index, before, ok = len(turn.ran), _now(), None
+        turn.ran.append((name, None))       # dispatched; the outcome is filled in when known
+        try:
+            raw, ok = await self._act(turn, target, arguments)
+        finally:
+            turn.ran[index] = (name, ok)
+        if not ok:
+            turn.skip = True
+        elif name in THREAD_TOOLS:
+            self._started(turn, arguments, raw, before)
+        return raw
+
+    async def _act(self, turn, target, arguments) -> tuple[dict, bool | None]:
+        """The result and whether it worked: True, False, or None when it may have run."""
         try:
             with turn.clock.action():
                 raw = await self.connector.call(target, self._speedy(target, arguments), task=turn.clock.id,
@@ -129,8 +142,9 @@ class Hands:
             if held.get("status") == "needs_approval" and isinstance(held.get("approvalId"), str):
                 return await self._hold(turn, held)
         except ConnectorError as error:
-            ran = "It didn't run." if error.ran is False else "It may have run; look before doing it again."
-            return _failed(f"{error} {ran}"), False
+            if error.ran is False:
+                return _failed(f"{error} It didn't run."), False
+            return _failed(f"{error} It may have run; look before doing it again."), None
         return raw, not raw.get("isError")
 
     def _speedy(self, name, arguments) -> dict:
@@ -147,59 +161,82 @@ class Hands:
             arguments.setdefault("fastShot", True)
         return arguments
 
-    async def _hold(self, turn, held) -> tuple[dict, bool]:
+    async def _hold(self, turn, held) -> tuple[dict, bool | None]:
         """Wait here for the owner so the model doesn't spend steps polling. Returns the final answer."""
         link = held.get("approveAt")
         turn.emit("approval", link=link if web(link) else None, summary=str(held.get("summary") or ""),
                   expiresAt=held.get("expiresAt"))
-        approval_id, final = held["approvalId"], None
+        approval_id, final, errors = held["approvalId"], None, 0
         try:
             with turn.clock.stage("approval"):
-                while final is None:
-                    answer = await self._poll(turn, approval_id)
-                    if answer is None:
+                while final is None and errors < 2:     # one failed poll is retried
+                    try:
+                        answer = await self._poll(turn, approval_id)
+                    except ConnectorError:
+                        answer = {"isError": True}
+                    if answer is None:      # the turn ended or its session died
                         break
-                    if fields(answer).get("status") not in ("pending", "approved"):
+                    status = fields(answer).get("status")
+                    if answer.get("isError") or not isinstance(status, str):
+                        errors += 1
+                    elif status not in ("pending", "approved"):
                         final = answer
-        except ConnectorError:
-            pass
-        if final is None:     # stopped, or the connector went away: nobody else can free the PC
+        except asyncio.CancelledError:
             await self._withdraw(turn, approval_id)
-            turn.emit("approval_settled", status="cancelled")
+            raise
+        if final is not None:
+            status = fields(final).get("status")
+            turn.emit("approval_settled", status=status)
+            return final, status == "executed"
+        # No final status: the approval is ours until it is closed, or nobody can free the PC. Its answer says what happened.
+        answer = await self._withdraw(turn, approval_id)
+        status = None if answer is None or answer.get("isError") else fields(answer).get("status")
+        if status == "executed":
+            turn.emit("approval_settled", status=status)
+            return answer, True
+        if status in NOT_RUN:
+            turn.emit("approval_settled", status=status)
             return _failed("The approval was withdrawn. Nothing was done."), False
-        status = fields(final).get("status")
-        turn.emit("approval_settled", status=status if isinstance(status, str) else "unknown")
-        return final, status == "executed"
+        turn.emit("approval_settled", status="unknown")
+        return _failed("The approval ended without an answer, so the action may have run. "
+                       "Look at the screen before doing it again."), None
 
     async def _poll(self, turn, approval_id) -> dict | None:
-        """One await_approval, or None when the turn is ended first."""
+        """One await_approval, or None when the turn is ended or its session lost first."""
         poll = self.settings.approval_poll_s
         call = asyncio.ensure_future(self.connector.call(
             "await_approval", {"approvalId": approval_id, "timeoutSeconds": poll}, task=turn.clock.id, timeout=poll + 30))
-        ended = asyncio.ensure_future(turn.interrupt.wait())
+        waits = [asyncio.ensure_future(turn.interrupt.wait()), asyncio.ensure_future(turn.lost.wait())]
         try:
-            await asyncio.wait({call, ended}, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait({call, *waits}, return_when=asyncio.FIRST_COMPLETED)
             return call.result() if call.done() else None
         finally:
-            call.cancel()
-            ended.cancel()
-            await asyncio.gather(call, ended, return_exceptions=True)
+            for task in (call, *waits):
+                task.cancel()
+            await asyncio.gather(call, *waits, return_exceptions=True)
 
-    async def _withdraw(self, turn, approval_id) -> None:
+    async def _withdraw(self, turn, approval_id) -> dict | None:
+        """cancel_approval's own answer, or None. Shielded and bounded: a cancelled turn still closes the card."""
+        call = asyncio.ensure_future(self.connector.call("cancel_approval", {"approvalId": approval_id},
+                                                         task=turn.clock.id, timeout=5.0))
+        self._closing.add(call)
+        call.add_done_callback(lambda done: (self._closing.discard(done), done.cancelled() or done.exception()))
         try:
-            await asyncio.shield(self.connector.call("cancel_approval", {"approvalId": approval_id},
-                                                     task=turn.clock.id, timeout=5.0))
+            return await asyncio.shield(call)
         except ConnectorError:
-            pass
+            return None
 
     @staticmethod
-    def _started(turn, arguments, raw) -> None:
+    def _started(turn, arguments, raw, before) -> None:
         thread = fields(raw).get("threadId")
         if isinstance(thread, str):
             link = fields(raw).get("link")
-            now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
             turn.threads.append({"id": thread, "title": str(arguments.get("title") or ""),
-                                 "link": link if web(link) else None, "at": now})
+                                 "link": link if web(link) else None, "at": before})   # the watch starts before the call
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def _without_benchmark(raw: dict) -> dict:

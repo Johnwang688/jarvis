@@ -74,7 +74,7 @@ file is what should appear.
     done < tests/v4/live/dictation.tsv
 
 Pass: all ten lines are there, with the fillers and false starts gone and no word
-reworded, added or lost. Different punctuation is fine. The ninth line must keep its
+reworded, added or lost. Different punctuation is fine, and so is 4472 in digits. The ninth line must keep its
 `um`. Dictating into a terminal isn't part of this: the connector still asks first there.
 
 ## 4. The log

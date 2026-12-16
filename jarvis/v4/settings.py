@@ -48,6 +48,7 @@ class Settings:
     # Hands
     settle_ms: int = 250              # the connector's own default is 700
     call_timeout: float = 90.0
+    action_settle_s: float = 4.0      # how long a finished request waits for actions that already left
     approval_poll_s: int = 30
     tools_retry_s: float = 15.0       # while the PC tools are missing
     tools_refresh_s: float = 300.0

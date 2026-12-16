@@ -4,9 +4,11 @@ import asyncio
 from dataclasses import replace
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 
+from fake_claude import FakeClaude, result
 from fake_connector import TOOLS, text
 from jarvis.v4 import records
 from jarvis.v4.brain import Brain, Turn, _why
@@ -66,11 +68,11 @@ class Rules(unittest.TestCase):
         for number in range(3):
             brain.remember(f"ask {number} " + "x" * 50, f"answer {number} " + "y" * 50)
         session = SimpleNamespace(fresh=True)
-        turn = SimpleNamespace(ran=[("click", True), ("type_text", False)])
+        turn = SimpleNamespace(ran=[("click", True), ("type_text", False), ("scroll", None)], report=False)
         message = brain._message(session, turn, "now this")
         self.assertNotIn("ask 0", message)
         self.assertNotIn("x" * 11, message)
-        self.assertIn("click (ok), type_text (failed)", message)
+        self.assertIn("click (ok), type_text (failed), scroll (may have run)", message)
         self.assertTrue(message.endswith("now this"))
         self.assertEqual(brain._message(session, turn, "again"), "again")      # only the first message
 
@@ -111,6 +113,64 @@ class Steps(unittest.TestCase):
         self.feed(1, frame("message_start", message={}), words("117 is second."), words(" More."), frame("message_stop"))
         self.feed(2, frame("message_start", message={}), words("264 is first."))
         self.assertEqual([fields["text"] for _, fields in self.sent], ["117 is second.", " More.", "\n", "264 is first."])
+
+
+class Calls(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.turn = Turn(records.TaskClock(model="m"), lambda *_args, **_fields: True, SETTINGS)
+
+    async def test_calls_sent_together_run_one_after_another(self):
+        running = most = 0
+
+        async def call(*_args, **_kw):
+            nonlocal running, most
+            running += 1
+            most = max(most, running)
+            await asyncio.sleep(0.02)
+            running -= 1
+            return text({"status": "done"})
+
+        hands = Hands(SimpleNamespace(call=call), SETTINGS, TOOLS)
+        await asyncio.gather(*(hands._run(self.turn, "click", {"x": 1, "y": 2}) for _ in range(3)))
+        self.assertEqual(most, 1)
+
+    async def test_a_call_that_may_have_run_says_so_and_a_refused_one_says_it_did_not(self):
+        for ran, said, ok in ((None, "may have run", None), (False, "didn't run", False)):
+            async def call(*_args, ran=ran, **_kw):
+                raise ConnectorError("unreachable", "The connection broke.", ran=ran)
+
+            with self.subTest(ran=ran):
+                turn = Turn(records.TaskClock(model="m"), lambda *_args, **_fields: True, SETTINGS)
+                answer = await Hands(SimpleNamespace(call=call), SETTINGS, TOOLS)._run(turn, "click", {"x": 1, "y": 2})
+                message = answer["content"][0]["text"]
+                self.assertTrue(answer["isError"])
+                self.assertIn(said, message)
+                self.assertNotIn("didn't run" if ran is None else "may have run", message)
+                self.assertEqual(turn.ran, [("click", ok)])
+
+
+class Sessions(unittest.IsolatedAsyncioTestCase):
+    async def test_a_session_that_ignores_an_interrupt_is_replaced(self):
+        async def stuck(_client, _text):
+            await asyncio.sleep(60)
+            yield result("")
+
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        settings = replace(SETTINGS, data_dir=Path(folder.name), interrupt_timeout=0.1)
+        claude = FakeClaude(stuck)
+        brain = Brain(settings, claude)
+        await brain.start("claude", {}, Hands(None, settings, []), "")
+        self.addAsyncCleanup(brain.close)
+        turn = Turn(records.TaskClock(model="m"), lambda *_args, **_fields: True, settings)
+        run = asyncio.create_task(brain.run(turn, "hello"))
+        while not claude.queries:
+            await asyncio.sleep(0.01)
+        turn.end("stopped")
+        self.assertEqual((await asyncio.wait_for(run, 3)).outcome, "stopped")
+        await asyncio.gather(*brain._retiring)
+        self.assertTrue(claude.clients[0].disconnected)
+        self.assertIsNot(brain.active, claude.clients[0])
 
 
 class Watching(unittest.IsolatedAsyncioTestCase):
@@ -161,6 +221,37 @@ class Watching(unittest.IsolatedAsyncioTestCase):
         watcher.add(records.TaskClock(model="m"), object(), [THREAD])
         await self.until(lambda: self.finished)
         self.assertEqual(self.finished[0]["outcome"], "failed")
+
+    async def test_the_record_waits_for_the_last_of_two_threads(self):
+        def finished(thread):
+            return text({"timedOut": False, "checkedAt": "2030-01-08T10:00:05.000Z", "changed": [{
+                "threadId": thread, "reason": "finished", "status": "completed", "title": "Work", "link": None,
+                "lastAssistantMessage": "x"}]})
+
+        second = asyncio.Event()
+
+        async def later():
+            await second.wait()
+            return finished("t-2")
+
+        watcher = self.watcher([finished("t-1"), later])
+        watcher.add(records.TaskClock(model="m"), object(), [THREAD, {**THREAD, "id": "t-2"}])
+        await self.until(lambda: len(self.calls) >= 2)
+        self.assertEqual(self.finished, [])
+        second.set()
+        await self.until(lambda: self.finished)
+        self.assertEqual([record["outcome"] for record in self.finished], ["done"])
+
+    async def test_a_status_change_to_an_end_ends_the_thread_and_another_status_is_ignored(self):
+        def moved(status):
+            return text({"timedOut": False, "checkedAt": "2030-01-08T10:00:05.000Z", "changed": [{
+                "threadId": "t-1", "reason": "status-changed", "status": status, "title": "Work", "link": None,
+                "lastAssistantMessage": "x"}]})
+
+        watcher = self.watcher([moved("running"), moved("completed")])
+        watcher.add(records.TaskClock(model="m"), object(), [THREAD])
+        await self.until(lambda: self.finished)
+        self.assertEqual((len(self.calls), self.finished[0]["outcome"], self.reports[0]["reason"]), (2, "done", "finished"))
 
     async def test_the_watch_has_a_limit(self):
         async def forever():

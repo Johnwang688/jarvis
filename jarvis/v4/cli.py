@@ -109,14 +109,19 @@ def say(args) -> int:
         sock = _ask(settings, {"op": "say", "text": text})
     except NotRunning:
         return _not_running()
-    out, replied, streamed, code = _Out(), False, False, 0
+    out, replied, streamed, code, started = _Out(), False, False, 0, None
     try:
         with sock:
             for event in _events(sock):
                 kind = event.get("event")
-                if kind == "text":
+                if kind == "started":
+                    started = event.get("id")
+                elif kind == "text":
                     out.text(event.get("text", ""))
                     streamed = True
+                elif kind == "restart":     # another session is answering: what was shown so far isn't the reply
+                    out.line()
+                    streamed = False
                 elif kind == "action":
                     say_err(f"  doing: {event.get('name')}")
                 elif kind == "approval":
@@ -148,7 +153,7 @@ def say(args) -> int:
         if replied:
             say_err("Leaving. The report will show in `jarvis v4 status`.")
             return code
-        return _interrupted(settings)
+        return _interrupted(settings, started)
     except ConnectionError:
         out.line()
         say_err("Lost the connection to Jarvis v4.")
@@ -157,9 +162,10 @@ def say(args) -> int:
     return code
 
 
-def _interrupted(settings: cfg.Settings) -> int:
+def _interrupted(settings: cfg.Settings, started: str | None) -> int:
+    """Stop this request only, once its id is known: a newer one may have replaced it since."""
     try:
-        _one(settings, {"op": "stop"}, timeout=5.0)
+        _one(settings, {"op": "stop", **({"id": started} if isinstance(started, str) else {})}, timeout=5.0)
         say_err("Stopped.")
     except (NotRunning, OSError, ConnectionError):
         pass

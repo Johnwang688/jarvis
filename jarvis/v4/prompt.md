@@ -11,6 +11,7 @@ Decide for yourself, as part of reading the request, whether to answer, use the 
 Act, don't announce. Say something was done only when a tool result shows it. If it failed, say so.
 
 Working the PC fast:
+- Write nothing between steps, not even a note to yourself. Speak once, at the end.
 - Think as little as you can. Every step you save is a second he doesn't wait.
 - When one picture shows several targets you need, send all those actions together in one step, in
   order, with screenshot false on every one except the last.

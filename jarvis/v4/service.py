@@ -83,6 +83,8 @@ class Service:
 
     async def start(self) -> None:
         s = self.s
+        # The SDK logs the text of frames it can't read, and v4.log never holds what was said, typed or read.
+        logging.getLogger("claude_agent_sdk").setLevel(logging.CRITICAL + 1)
         s.data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         s.data_dir.chmod(0o700)
         self._lock_fd = os.open(s.lock, os.O_CREAT | os.O_RDWR, 0o600)
@@ -144,7 +146,7 @@ class Service:
         for turn in list(self._live):
             turn.end("stopped")
         if self._requests:
-            await asyncio.wait(self._requests, timeout=self.s.interrupt_timeout + 2)
+            await asyncio.wait(self._requests, timeout=self.s.interrupt_timeout + self.s.action_settle_s + 2)
         if self.watcher is not None:
             await self.watcher.stop()
         self._kicked.set()
@@ -216,8 +218,8 @@ class Service:
             self._say(sink, request["text"])
             await sink.closed.wait()
             return False
-        if op == "stop":
-            sink.send("stopped", was=await self._stop())
+        if op == "stop" and isinstance(request.get("id", ""), str):
+            sink.send("stopped", was=await self._stop(request.get("id")))
         elif op == "shutdown":
             sink.send("bye")
             self.request_close()
@@ -229,16 +231,19 @@ class Service:
             sink.send("error", reason="bad_request", outcome="failed", message="I didn't understand that request.")
         return True
 
-    async def _stop(self) -> bool:
-        was = bool(self._live)
-        self._stop_all()
-        try:
-            async with asyncio.timeout(self.s.interrupt_timeout + 2):
-                async with self._turn_lock:
-                    pass
-        except TimeoutError:
-            pass
-        return was
+    async def _stop(self, ident: str | None = None) -> bool:
+        """Stop the running request, or only the one with this id (a client that has gone on to a newer one asks so)."""
+        turns = [turn for turn in self._live if ident in (None, turn.clock.id)]
+        for turn in turns:
+            turn.end("stopped")
+        if turns:
+            try:
+                async with asyncio.timeout(self.s.interrupt_timeout + self.s.action_settle_s + 2):
+                    async with self._turn_lock:
+                        pass
+            except TimeoutError:
+                pass
+        return bool(turns)
 
     def _stop_all(self) -> None:
         for turn in self._live:

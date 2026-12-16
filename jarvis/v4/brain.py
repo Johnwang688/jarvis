@@ -30,6 +30,8 @@ MESSAGES = {
     "time_limit": "That took too long, so I stopped.",
     "stopped": "Stopped.",
 }
+UNSETTLED = "An earlier action may still be finishing, so look at the screen first."
+DISCONNECT_S = 15.0     # the SDK's own disconnect ends with terminate and reap: let it finish
 _NOTE = ("The connector's own notes follow. Jarvis v4 already handles approvals and waiting for threads by "
          "itself: never call await_approval or wait_for_threads, and ignore what the notes say about them.")
 
@@ -90,12 +92,15 @@ class Turn:
     def __init__(self, clock, emit, settings, *, report: bool = False):
         self.clock, self.emit, self.settings, self.report = clock, emit, settings, report
         self.interrupt = asyncio.Event()    # set by a stop, a limit or the end of the service
+        self.lost = asyncio.Event()         # the session died under this request: open approvals are withdrawn
+        self.tasks = set()                  # connector calls that left and are not finished
         self.reason = None                  # why: stopped, step_limit or time_limit
         self.drain_until = None
         self.lock = asyncio.Lock()          # one tool call at a time, in the order they arrived
         self.skip = False                   # a call in this step failed: the rest are skipped
         self.busy = 0                       # tool calls running: the model isn't expected to speak
-        self.ran, self.threads = [], []     # (tool, ok) and the threads this request started
+        self.ran, self.threads = [], []     # (tool, ok: True, False or None when unknown) and the threads started
+        self.sent = False                   # the current session took the request
         self.quiet = None                   # the silence timeout while a session is being read
         self.session = None
         self.steps = 0
@@ -135,7 +140,8 @@ class Turn:
 class _Session:
     def __init__(self):
         self.client = self.directory = self.turn = None
-        self.fresh = False        # promoted and not yet used: it gets the recap, and its request is labelled
+        self.fresh = False        # new or replaced and not yet used: it gets the recap
+        self.spare = False        # promoted from the spare and not yet used: its request is labelled "spare"
         self.broken = False
         self.context = 0
 
@@ -150,6 +156,7 @@ class Brain:
         self.history = deque(maxlen=settings.recap_turns)
         self.turns = 0
         self._retiring = set()
+        self.unsettled = False      # an action was still running when its turn was given up on
 
     async def start(self, cli, env, hands, instructions) -> BrainError | None:
         """Connect the first session. A failure is returned, not raised: the next request tries again."""
@@ -163,20 +170,20 @@ class Brain:
         return failure
 
     async def replace(self, hands, instructions) -> None:
-        """New tools mean new sessions; the recap carries over."""
+        """New tools mean new sessions; the recap carries over. The old ones are handed over before any wait."""
         self.hands, self.instructions = hands, instructions
-        sessions, self.active = [self.active], None
+        old, self.active = self.active, None
         spare, self.spare = self.spare, None
+        if old is not None:
+            self._retire(old)
         if spare is not None:
-            spare.cancel()
-            await asyncio.gather(spare, return_exceptions=True)
-            if not spare.cancelled() and spare.exception() is None:
-                sessions.append(spare.result())
-        for session in sessions:
-            if session is not None:
-                self._retire(session)
+            if not spare.done():
+                spare.cancel()      # its own connect cleans up after it
+            elif not spare.cancelled() and spare.exception() is None:
+                self._retire(spare.result())
         try:
             self.active = await self._connect()
+            self.active.fresh = True
         except BrainError:
             pass
         self.top_up()
@@ -217,40 +224,74 @@ class Brain:
         return result
 
     async def _run(self, turn, text) -> Result:
+        try:
+            return await self._go(turn, text)
+        finally:
+            await self._settle(turn)
+
+    async def _go(self, turn, text) -> Result:
         if turn.interrupt.is_set():
             return self._ended(turn)
         try:
-            session, label = await self._acquire()
+            session = await self._acquire(turn)
         except BrainError as error:
-            return Result("failed", reason=error.code)
-        turn.clock.session = label
+            return self._unavailable(turn, error)
+        if session is None:
+            return self._ended(turn)
         if not turn.report:
-            turn.emit("started", id=turn.clock.id, session=label)
-        failed = False
+            turn.emit("started", id=turn.clock.id, session=turn.clock.session)
+        failed = free = 0
         while not turn.interrupt.is_set():
+            turn.sent = False
             try:
                 reply = await self._attempt(session, turn, text)
             except _Failure as failure:
+                turn.lost.set()
+                await self._settle(turn)        # before anything else is sent to the PC
+                turn.lost = asyncio.Event()
                 if failure.reason != "usage_limit":     # the limit isn't the session's fault
-                    await self._drop(session)
+                    self._drop(session)
                 if failure.reason in ("not_signed_in", "usage_limit"):
                     return Result("failed", reason=failure.reason)
-                if failed:
-                    return Result("failed", reason="process_failed")
-                failed = True
+                if turn.sent or free == 2:
+                    if failed:
+                        return Result("failed", reason="process_failed")
+                    failed = 1
+                else:
+                    free += 1       # it was dead before it took the request: that is not a try
+                if turn.said:
+                    turn.emit("restart")    # what was streamed so far is not the answer
+                    turn.said = False
+                turn.text.clear()
                 try:
-                    session, label = await self._acquire()
+                    session = await self._acquire(turn)
                 except BrainError as error:
-                    return Result("failed", reason=error.code)
-                turn.clock.session = label
+                    return self._unavailable(turn, error)
+                if session is None:
+                    break
                 continue
             if reply is None:       # interrupted
                 if session.broken:
-                    await self._drop(session)
+                    self._drop(session)
                 break
             self._rotate(session)
             return Result("done", reply)
         return self._ended(turn)
+
+    async def _settle(self, turn) -> None:
+        """Follow the actions that left to their end, up to action_settle_s, so nothing new reaches the PC beside them."""
+        if not turn.tasks:
+            return
+        _, running = await asyncio.wait(set(turn.tasks), timeout=self.s.action_settle_s)
+        if running:
+            for task in running:
+                task.cancel()
+            await asyncio.gather(*running, return_exceptions=True)
+            self.unsettled = self.unsettled or any(ok is None for _, ok in turn.ran)
+
+    def _unavailable(self, turn, error) -> Result:
+        """No session could be had; a stop that came first is what the owner asked for, not a failure."""
+        return self._ended(turn) if turn.interrupt.is_set() else Result("failed", reason=error.code)
 
     @staticmethod
     def _ended(turn) -> Result:
@@ -258,19 +299,29 @@ class Brain:
             return Result("stopped", reason="stopped")
         return Result("timeout", reason=turn.reason)
 
-    async def _acquire(self) -> tuple[_Session, str]:
-        """The session to use and how warm it was: warm, spare or cold."""
+    async def _acquire(self, turn) -> _Session | None:
+        """The session to use, with the request's label set: warm, spare or cold. None when the turn ended first."""
         self.top_up()
-        if self.active is not None:
-            return self.active, "spare" if self.active.fresh else "warm"
-        task = self.spare
-        if task.done() and (task.cancelled() or task.exception()):
-            task = asyncio.create_task(self._connect())
-        self.spare, waited = None, not task.done()
-        self.active = await task
-        self.active.fresh = True
-        self.top_up()
-        return self.active, "cold" if waited else "spare"
+        if self.active is None:
+            task = self.spare
+            turn.clock.session = "spare" if task.done() else "cold"
+            if not task.done():
+                ended = asyncio.ensure_future(turn.interrupt.wait())
+                try:
+                    await asyncio.wait({task, ended}, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    ended.cancel()
+                if not task.done():     # stopped: the connect gets the drain time a running turn gets, then stays the spare
+                    await asyncio.wait({task}, timeout=max(0.0, turn.drain_until - asyncio.get_running_loop().time()))
+                    if not task.done():
+                        return None
+            self.spare = None
+            self.active = await task
+            self.active.fresh = self.active.spare = True
+            self.top_up()
+        else:
+            turn.clock.session = "spare" if self.active.spare else "warm"
+        return self.active
 
     def _rotate(self, session) -> None:
         """A long conversation costs more per step: hand over to the spare if it's ready."""
@@ -278,7 +329,7 @@ class Brain:
         if (session.context >= self.s.rotate_tokens and spare is not None and spare.done()
                 and not spare.cancelled() and spare.exception() is None):
             self.active, self.spare = spare.result(), None
-            self.active.fresh = True
+            self.active.fresh = self.active.spare = True
             self._retire(session)
             self.top_up()
 
@@ -295,6 +346,7 @@ class Brain:
                 turn.arm()
                 turn.step_start = turn.clock.clock()
                 await client.query(message)
+                turn.sent = True
                 async with aclosing(client.receive_response()) as stream:
                     async for item in stream:
                         if isinstance(item, StreamEvent):
@@ -335,18 +387,22 @@ class Brain:
 
     def _message(self, session, turn, text) -> str:
         """The request, with a recap in front when the session has taken over from another."""
+        note = f"{UNSETTLED}\n\n" if self.unsettled else ""
+        self.unsettled = False
         if not session.fresh:
-            return text
-        session.fresh = False
+            return note + text
+        session.fresh = session.spare = False
         n, parts = self.s.recap_chars, []
         if self.history:
             parts.append("This is a new session, so here is what was said before.\n" + "\n".join(
                 f"Owner: {ask[:n]}\nJarvis: {answer[:n]}" for ask, answer in self.history))
         if turn.ran:
             parts.append("In the request below you already used: " + ", ".join(
-                f"{name} ({'ok' if ok else 'failed'})" for name, ok in turn.ran)
+                f"{name} ({'ok' if ok else 'failed' if ok is False else 'may have run'})" for name, ok in turn.ran)
                 + ". Look at the screen before you continue, and don't repeat finished work.")
-        return "\n\n".join([*parts, "The owner now says:\n" + text]) if parts else text
+        if not parts:
+            return note + text
+        return note + "\n\n".join([*parts, ("Your next job:\n" if turn.report else "The owner now says:\n") + text])
 
     def _frame(self, session, turn, event) -> None:
         if turn.interrupt.is_set():
@@ -408,7 +464,7 @@ class Brain:
             raise BrainError("not_signed_in" if _login_error(str(error)) else "connect_failed") from None
         finally:
             if not ok:
-                await asyncio.shield(self._discard(session))
+                self._retire(session)
 
     def _system_prompt(self) -> str:
         parts = [(HERE / "prompt.md").read_text(), *(path.read_text() for path in sorted((HERE / "skills").glob("*.md")))]
@@ -419,17 +475,18 @@ class Brain:
     async def _discard(self, session) -> None:
         if session.client is not None:
             try:
-                async with asyncio.timeout(self.s.interrupt_timeout):
+                async with asyncio.timeout(DISCONNECT_S):
                     await session.client.disconnect()
             except Exception:
                 pass
         if session.directory is not None:
             session.directory.cleanup()
 
-    async def _drop(self, session) -> None:
+    def _drop(self, session) -> None:
+        """A dead session goes in the background: the request doesn't wait for its process to be reaped."""
         if self.active is session:
             self.active = None
-        await self._discard(session)
+        self._retire(session)
 
     def _retire(self, session) -> None:
         task = asyncio.create_task(self._discard(session))
