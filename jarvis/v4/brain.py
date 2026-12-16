@@ -15,6 +15,7 @@ import tempfile
 
 from jarvis.v3 import claude_jobs
 from jarvis.v3.voice.claude_brain import _login_error, _voice_client
+from jarvis.v4.hands import T3_TOOLS
 
 PREFIX = "mcp__jarvis__"
 HERE = Path(__file__).parent
@@ -95,9 +96,10 @@ class Turn:
     def __init__(self, clock, emit, settings, *, report: bool = False):
         self.clock, self.emit, self.settings, self.report = clock, emit, settings, report
         self.interrupt = asyncio.Event()    # set by a stop, a limit or the end of the service
-        self.calls = set()                  # each tool call's own "over": nothing is sent once it is set
+        self.calls = []                     # each tool call's own "over": nothing is sent once it is set
         self.tasks = set()                  # calls that were let go and are not finished
-        self.blocked = False                # an earlier action kept the PC: later calls don't wait for it again
+        self.waited = set()                 # those that already had their action_settle_s
+        self.blocked = False                # an earlier action kept the PC: this request leaves the PC alone
         self.reason = None                  # why: stopped, step_limit or time_limit
         self.drain_until = None
         self.lock = asyncio.Lock()          # one tool call at a time, in the order they arrived
@@ -116,9 +118,8 @@ class Turn:
     @property
     def loose(self) -> str:
         """The last action, when it was sent and its end isn't known: still running, or its answer was lost."""
-        if not self.ran or not (self.tasks or self.ran[-1][1] is None):
-            return ""
-        return next((name for name, ok in reversed(self.ran) if ok is None), "")
+        pc = [row for row in self.ran if row[0] not in T3_TOOLS]     # a thread call says nothing about the PC
+        return next((rows[-1][0] for rows in (pc, self.ran) if rows and rows[-1][1] is None), "")
 
     def end(self, reason: str) -> None:
         if self.reason is None:
@@ -128,9 +129,10 @@ class Turn:
             self.recall()
             self.arm()
 
-    def recall(self) -> None:
-        """Nothing more leaves for the calls made so far. What has left is followed to its end, approvals are withdrawn."""
-        for over in self.calls:
+    def recall(self, since=None) -> None:
+        """Nothing more leaves for the calls made so far, or for one and those behind it. What has left is followed to
+        its end, and approvals are withdrawn."""
+        for over in self.calls[self.calls.index(since) if since else 0:]:
             over.set()
 
     def tool_start(self) -> None:
@@ -297,8 +299,10 @@ class Brain:
         return self._ended(turn)
 
     async def _settle(self, turn) -> None:
-        """Wait for the actions that left, up to action_settle_s. One that takes longer goes on and keeps the PC."""
-        if turn.tasks and (await asyncio.wait(set(turn.tasks), timeout=self.s.action_settle_s))[1]:
+        """Wait once for the actions that left, up to action_settle_s. One that takes longer goes on and keeps the PC."""
+        waits = turn.tasks - turn.waited
+        turn.waited |= waits
+        if waits and (await asyncio.wait(waits, timeout=self.s.action_settle_s))[1]:
             self.unsettled = self.unsettled or any(ok is None for _, ok in turn.ran)
 
     def _unavailable(self, turn, error) -> Result:

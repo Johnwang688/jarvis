@@ -52,7 +52,10 @@ def kind_of(ran) -> str:
 
 
 def first_text(raw: dict) -> str:
-    return next((block.get("text", "") for block in raw.get("content") or () if block.get("type") == "text"), "")
+    """"" for anything that isn't a tool result with a text in it: no answer may raise while an approval is open."""
+    blocks = raw.get("content") if isinstance(raw, dict) else None
+    return next((block["text"] for block in (blocks if isinstance(blocks, list) else ())
+                 if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)), "")
 
 
 def fields(raw: dict) -> dict:
@@ -135,7 +138,7 @@ class Hands:
             return _failed(ENDING)
         # Set by a stop, the end of this session's attempt, or Claude cancelling the call. Nothing is sent after that.
         over = asyncio.Event()
-        turn.calls.add(over)
+        turn.calls.append(over)
         turn.tool_start()
         try:
             async with turn.lock:     # the CLI may send a step's calls together; they run one after another
@@ -148,27 +151,28 @@ class Hands:
                     turn.skip = True
                     return _failed(BLOCKED)
                 if over.is_set():
-                    return _failed(ENDING)
+                    return _failed(ENDING if turn.interrupt.is_set() else SKIPPED)
                 task = self.lane.follow(self._send(turn, over, name, arguments), pc=pc)
                 turn.tasks.add(task)
                 task.add_done_callback(turn.tasks.discard)
                 return task.result() if await _either(task, over) else _failed(LEFT)
-        except asyncio.CancelledError:
-            over.set()
+        except asyncio.CancelledError:      # what waits behind a cancelled call was planned on top of it
+            turn.recall(since=over)
             raise
         finally:
-            turn.calls.discard(over)
+            turn.calls.remove(over)
             turn.tool_end()
 
     async def _free(self, turn, over) -> bool:
-        """Wait for the PC, but not for ever, and only once in a request. False when it is still taken."""
-        until = asyncio.get_running_loop().time() + (0 if turn.blocked else self.settings.pc_wait_s)
+        """Wait for the PC, but not for ever. False when it is still taken: then this request leaves the PC alone."""
+        if turn.blocked:
+            return False
+        until = asyncio.get_running_loop().time() + self.settings.pc_wait_s
         while (holder := self.lane.holder) is not None and not over.is_set():
             left = until - asyncio.get_running_loop().time()
             if left <= 0:
-                if not turn.blocked:
-                    turn.emit("blocked", message=BUSY)
                 turn.blocked = True
+                turn.emit("blocked", message=BUSY)
                 return False
             await _either(holder, over, timeout=left)
         return True
@@ -276,7 +280,7 @@ class Hands:
             answer = await self.connector.call("cancel_approval", {"approvalId": approval_id}, task=task_id, timeout=5.0)
         except ConnectorError:
             return False, {}
-        if answer.get("isError"):
+        if not isinstance(answer, dict) or answer.get("isError"):
             return GONE in first_text(answer), answer
         status = fields(answer).get("status")
         return isinstance(status, str) and status not in OPEN, answer     # "approved" means it is running right now

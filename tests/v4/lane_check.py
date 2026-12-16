@@ -11,10 +11,14 @@ from unittest.mock import patch
 
 from fake_claude import frame, result, say, use
 from fake_connector import held, text
-from jarvis.v4 import cli, link
+from jarvis.v4 import cli, connector as connector_module, link
 from service_check import CLICK, THREAD, Case
 
 TYPE = ("type_text", {"text": "Fixture"})
+KEYS = ("press_keys", {"keys": "tab"})
+THREADS = ("list_threads", {})
+APPROVED = text({"status": "approved"})
+APPROVAL_BUSY = text("The PC is blocked by an open approval.", isError=True)
 OFFLINE = text("The Windows computer connector isn't reachable right now, so cancel_approval didn't run.", isError=True)
 
 
@@ -230,6 +234,23 @@ class Stuck(Case):
         await self.say("Go on.")
         self.assertIn("An earlier action may still be finishing", self.claude.queries[-1])
 
+    async def test_a_thread_start_whose_answer_was_lost_is_not_called_stopped(self):
+        self.settings = replace(self.settings, call_timeout=0.2, action_settle_s=2.0)
+        gate = self.gate()
+        self.fake.replies["start_thread"] = lambda _args: gate
+
+        async def starts(client, _prompt):
+            await client.call("click", CLICK)
+            await client.call("start_thread", {"projectId": "p1", "prompt": "Fix the login."})
+            await client.interrupted.wait()
+            yield result()
+
+        await self.start(starts)
+        reader = await self.open(op="say", text="Click, then start a thread.")
+        await self.until(lambda: self.fake.named("start_thread"), "the thread start")
+        self.assertIn("start_thread", self.one(await self.ask(op="stop"), "stopped")["message"])
+        await self.events(reader)
+
     async def test_ctrl_c_says_the_action_may_still_run(self):
         gate = self.gate()
         self.fake.replies["click"] = lambda _args: gate
@@ -401,6 +422,221 @@ class Unsent(Case):
         resume.set()
         self.one(await self.events(reader), "reply")
         self.assertEqual([call["name"] for call in self.fake.calls], ["type_text"])
+
+    async def test_cancelling_a_queued_call_leaves_the_one_before_it_alone(self):
+        release = Event()
+        self.addCleanup(release.set)
+        self.fake.replies["click"] = lambda _args: release
+
+        async def cancels_the_second(client, _prompt):
+            first = asyncio.create_task(client.call("click", CLICK))
+            await self.until(lambda: self.fake.named("click"), "the click")
+            second = asyncio.create_task(client.bridge.handle({
+                "jsonrpc": "2.0", "id": "second", "method": "tools/call", "params": {"name": TYPE[0], "arguments": TYPE[1]}}))
+            await self.until(lambda: self.service.brain.active.turn.busy == 2, "the queued call")
+            await client.bridge.handle({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                                        "params": {"requestId": "second"}})
+            await asyncio.gather(second, return_exceptions=True)
+            release.set()
+            yield result("ending" if "ending" in (await first)["content"][0]["text"] else "answered")
+
+        await self.start(cancels_the_second)
+        self.assertEqual(self.one(await self.say(), "reply")["text"], "answered")
+        self.assertEqual([call["name"] for call in self.fake.calls], ["click"])
+
+
+class Again(Case):
+    """The second review's tests, of the fix itself."""
+
+    def gate(self, answer=None):
+        gate = Event()
+        self.addCleanup(gate.set)
+        if answer is not None:
+            gate.result = answer
+        return gate
+
+    def expire_sign_in(self):
+        data = link.read_link(self.settings.link_file)
+        link.write_link(self.settings.link_file, {**data, "accessExpiresAt": 0})
+
+    async def test_stop_between_renewal_check_and_post(self):
+        await self.start(click_until_stopped)
+        self.expire_sign_in()
+        stop_tasks = []
+
+        def stop():
+            stop_tasks.append(asyncio.create_task(self.service._stop()))
+
+        class ConnectorLoop:
+            def __getattr__(self, name):
+                return getattr(asyncio, name)
+
+            async def gather(self, *tasks, **options):
+                # This is the real gather in _token_unless. Schedule the same
+                # handler as the socket stop before its cleanup wait resumes.
+                if not stop_tasks:
+                    stop()
+                return await asyncio.gather(*tasks, **options)
+
+        self.enterContext(patch.object(connector_module, "asyncio", ConnectorLoop()))
+
+        events = await self.say("Click after renewing the sign-in.")
+        await asyncio.gather(*stop_tasks)
+        self.assertTrue(stop_tasks)
+        self.assertEqual(self.fake.refreshes, 1)
+        self.assertEqual(self.one(events, "error")["outcome"], "stopped")
+        self.assertEqual(self.fake.named("click"), [], "the click reached the connector after stop")
+
+    async def test_cancelling_an_action_discards_already_queued_calls(self):
+        release = self.gate()
+        self.fake.replies["click"] = lambda _args: release
+
+        async def cancel_with_queue(client, _prompt):
+            first = asyncio.create_task(client.bridge.handle({
+                "jsonrpc": "2.0", "id": "first", "method": "tools/call",
+                "params": {"name": "click", "arguments": CLICK},
+            }))
+            queued = []
+            try:
+                await self.until(lambda: self.fake.named("click"), "the dispatched click")
+                queued = [asyncio.create_task(client.call(*call)) for call in (KEYS, TYPE)]
+                await self.until(lambda: self.service.brain.active.turn.busy == 3, "both queued MCP calls")
+                await client.bridge.handle({
+                    "jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": "first"},
+                })
+                await asyncio.gather(first, return_exceptions=True)
+                release.set()
+                await asyncio.gather(*queued)
+                yield frame("message_start", message={})
+                await client.call("screenshot", {})
+                yield result("Looked again.")
+            finally:
+                release.set()
+                await asyncio.gather(first, *queued, return_exceptions=True)
+
+        await self.start(cancel_with_queue)
+        self.one(await self.say(), "reply")
+        self.assertEqual(len(self.fake.named("screenshot")), 1)
+        self.assertEqual([call["name"] for call in self.fake.calls], ["click", "screenshot"])
+
+    async def test_pc_busy_timeout_disallows_a_later_step_in_that_request(self):
+        self.settings = replace(self.settings, action_settle_s=0.1, pc_wait_s=0.2)
+        release = self.gate()
+        self.fake.replies["click"] = lambda _args: release
+
+        async def retry_after_busy(client, _prompt):
+            first = await client.call(*TYPE)
+            client.results.append(first)
+            release.set()
+            if "PC is still busy" in first["content"][0]["text"]:
+                await self.until(lambda: self.service.lane.holder is None, "the earlier action to finish")
+                yield frame("message_start", message={})
+                client.results.append(await client.call(*KEYS))
+            yield result("Finished.")
+
+        await self.start(click_until_stopped, retry_after_busy)
+        old = await self.open(op="say", text="Click.")
+        await self.until(lambda: self.fake.named("click"), "the earlier action at the connector")
+        events = await self.say("Type and press Tab.")
+        self.one(await self.events(old), "error")
+        self.one(events, "reply")
+        self.one(events, "blocked")
+        self.assertEqual(self.fake.named("press_keys"), [], "the timed-out request later sent the keypress")
+
+    async def test_initial_withdrawal_exception_does_not_free_an_open_approval(self):
+        self.settings = replace(self.settings, action_settle_s=0.1, pc_wait_s=0.2)
+        poll = self.gate()
+        withdraw = self.gate()
+        withdraw.result = None  # valid JSON-RPC envelope, unusable tool result
+        self.fake.replies.update(click=held(), await_approval=lambda _args: poll,
+                                 cancel_approval=lambda _args: withdraw, type_text=APPROVAL_BUSY)
+        await self.start(click_until_stopped, [use(TYPE), say("Second.")])
+        old = await self.open(op="say", text="Click with approval.")
+        await self.events(old, until="approval")
+        await self.until(lambda: self.fake.named("await_approval"), "the pending approval poll")
+        new = asyncio.create_task(self.say("Type next."))
+        try:
+            await self.until(lambda: self.fake.named("cancel_approval"), "the withdrawal")
+            await self.events(old)
+            self.fake.replies["cancel_approval"] = APPROVED
+            withdraw.set()
+            self.one(await new, "reply")
+            self.assertEqual(self.fake.named("type_text"), [], "a withdrawal exception released a still-open approval")
+        finally:
+            withdraw.set()
+            await new
+
+    async def test_approval_retry_exception_does_not_free_an_open_approval(self):
+        poll = self.gate()
+        retry_answer = Event()
+
+        def cancel(_args):
+            if len(self.fake.named("cancel_approval")) == 2:
+                retry_answer.set()
+                return None
+            return APPROVED
+
+        self.fake.replies.update(click=held(), await_approval=lambda _args: poll, cancel_approval=cancel,
+                                 type_text=APPROVAL_BUSY)
+        self.settings = replace(self.settings, action_settle_s=0.1, pc_wait_s=0.2, approval_retry_s=0.05)
+        await self.start(click_until_stopped, [use(TYPE), say("Second.")])
+        old = await self.open(op="say", text="Click with approval.")
+        await self.events(old, until="approval")
+        await self.until(lambda: self.fake.named("await_approval"), "the pending approval poll")
+        await self.ask(op="stop")
+        await self.events(old)
+        await self.until(retry_answer.is_set, "the approval retry's unusable answer")
+        await self.say("Type next.")
+        self.assertEqual(self.fake.named("type_text"), [], "a retry exception released a still-open approval")
+
+    async def test_stop_warns_about_open_approval_after_a_successful_thread_call(self):
+        thread_read = asyncio.Event()
+        self.fake.replies.update(click=held(), await_approval=text("Poll failed.", isError=True),
+                                 cancel_approval=APPROVED)
+
+        async def use_a_thread(client, _prompt):
+            await client.call("click", CLICK)
+            yield frame("message_start", message={})
+            await client.call(*THREADS)
+            thread_read.set()
+            await client.interrupted.wait()
+            yield result()
+
+        await self.start(use_a_thread)
+        old = await self.open(op="say", text="Click, then check the threads.")
+        await asyncio.wait_for(thread_read.wait(), 5)
+        stop = self.one(await self.ask(op="stop"), "stopped")
+        self.one(await self.events(old), "error")
+        self.assertTrue(self.fake.named("cancel_approval"))
+        self.assertIn("may still go through", stop.get("message", "Stopped."))
+
+    async def test_stop_during_session_failure_uses_one_settle_budget(self):
+        release = self.gate()
+        failed = asyncio.Event()
+        self.fake.replies["click"] = lambda _args: release
+        self.settings = replace(self.settings, action_settle_s=0.45, interrupt_timeout=0.1)
+        calls = []
+
+        async def dies(client, _prompt):
+            calls.append(asyncio.create_task(client.call("click", CLICK)))
+            await self.until(lambda: self.fake.named("click"), "the click at the connector")
+            failed.set()
+            raise RuntimeError("The Claude process exited.")
+            yield
+
+        await self.start(dies)
+        await self.warm()
+        old = await self.open(op="say", text="Click.")
+        try:
+            await asyncio.wait_for(failed.wait(), 5)
+            began = time.monotonic()
+            self.one(await self.ask(op="stop"), "stopped")
+            elapsed = time.monotonic() - began
+            self.assertEqual(self.one(await self.events(old), "error")["outcome"], "stopped")
+            self.assertLess(elapsed, 0.72, "stop waited through two 0.45 s action settle windows")
+        finally:
+            release.set()
+            await asyncio.gather(*calls, return_exceptions=True)
 
 
 if __name__ == "__main__":

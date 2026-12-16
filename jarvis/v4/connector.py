@@ -146,13 +146,13 @@ class Connector:
         token, ended = asyncio.ensure_future(self._token(stale)), asyncio.ensure_future(over.wait())
         try:
             await asyncio.wait({token, ended}, return_when=asyncio.FIRST_COMPLETED)
-            if over.is_set():
-                raise ConnectorError("ended", "This request is ending.", ran=False)
-            return token.result()
         finally:
             token.cancel()      # the renewal itself is shielded and still saves what it gets
             ended.cancel()
             await asyncio.gather(token, ended, return_exceptions=True)
+        if over.is_set():       # last: nothing is awaited between this and the send
+            raise ConnectorError("ended", "This request is ending.", ran=False)
+        return token.result()
 
     async def _token(self, stale: str | None = None) -> str:
         """A good access token; `stale` is one the server just refused."""
