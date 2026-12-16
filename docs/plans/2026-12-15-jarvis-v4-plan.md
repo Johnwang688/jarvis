@@ -1,6 +1,7 @@
 # Jarvis v4 plan: a warm voice agent on the PC (2026-12-15)
 
-Draft for the owner. Nothing is built, and v3 code stays as it is.
+The owner approved milestone 1 on 2026-12-15. v3 code stays as it is. The
+2026-11-28 idea of a cloud core with local daemons is parked.
 
 v4 is a small local program: ears and mouth on the PC, one Claude session that
 stays warm, and the owner's T3 connector for everything it does. No HUD. It
@@ -164,10 +165,9 @@ on Haiku 5.5 (30k cached tokens, 2k new and 150 written per step).
 
 ## Open questions
 
-1. Is the 2026-11-28 cloud-core design parked (proposed), or replaced?
-2. Pop-up: v3's pill, the pill plus live words and current task (proposed), or a
+1. Pop-up: v3's pill, the pill plus live words and current task (proposed), or a
    panel that also lists threads? Choose from mock-ups.
-3. If both models pass milestone 1, use Haiku 5.5 (proposed, lower plan use) or
+2. If both models pass milestone 1, use Haiku 5.5 (proposed, lower plan use) or
    Sonnet 5.5?
 
 Sources: [Claude plan use](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan),
