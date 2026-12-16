@@ -34,10 +34,43 @@ starts from the command line and shows a pop-up.
 | Command line | `jarvis v4 start`, `stop`, `status`, `say "..."` | New, small |
 | Pop-up | Listening, working, speaking, needs a yes | Restyle v3's |
 
-The brain routes by choosing a tool. A separate router would add a model call to
-every request, and an earlier version with a classifier in front ignored requests
-it had heard correctly. New code goes in `jarvis/v4/`. The v3 daemon keeps its
+**No separate router (owner, 2026-12-15).** One model with tools decides between
+answering, using the PC and starting a thread as part of its normal reasoning, the
+way Duet does. Earlier routers slowed requests down and judged them badly. No
+code, rule or second model classifies a request first.
+
+New code goes in `jarvis/v4/`. The v3 daemon keeps its
 scheduled jobs, and only one version's voice runs at a time.
+
+## Dictation (owner, 2026-12-15)
+
+"Type this into ..." puts the owner's words into the focused app, or into the app
+he names after bringing it to the front. The connector's `type_text` tool already
+does the typing. The pop-up must never take focus, as in v3.
+
+Cleanup is on by default and lives in a skill, loaded when the session starts so
+it adds no wait. Draft of the skill:
+
+> Type only what he dictated, without the request around it. Remove ums,
+> repeated words and false starts. When he corrects himself, keep the correction.
+> Fix punctuation and capitals. Never reword, shorten, add or change the meaning.
+> Keep his exact words wherever possible, slang included. If unsure, leave it in.
+> Don't press Enter unless he asks. If he says "verbatim" or "exactly", type the
+> transcript unchanged.
+>
+> - Heard: "um can you move the the meeting to Tuesday no wait Thursday at three"
+>   Type: "Can you move the meeting to Thursday at three?"
+> - Heard: "i think the uh the arm is kinda slow like it takes two seconds"
+>   Type: "I think the arm is kinda slow, like it takes two seconds."
+> - Heard: "type verbatim um i guess so"
+>   Type: "um i guess so"
+
+Two things to settle in the build:
+
+- Whisper often drops ums by itself, so verbatim means the transcript as heard.
+- The connector holds typing into a terminal for approval. The owner decided in
+  November that dictation may type into any app, terminals included, so the
+  connector needs a dictation case. Enter in a terminal stays held.
 
 ## Staying warm
 
@@ -76,10 +109,11 @@ on Haiku 5.5 (30k cached tokens, 2k new and 150 written per step).
 1. **Warm hands, typed.** `jarvis v4 say "..."` sends text to a warm session with
    the connector's tools. No microphone or pop-up. Pass: the quiz in 2 min 13 s
    or less, ending 20 of 20; a first action within 2 s; one T3 thread started and
-   reported back. Run on Haiku 5.5 and Sonnet 5.5. This goes first because slow
+   reported back; ten sample dictations typed into Notepad with no reworded text.
+   Run on Haiku 5.5 and Sonnet 5.5. This goes first because slow
    computer use is what failed in v3.
 2. **Voice on.** Connect v3's ears and mouth. Pass: ten spoken commands in a row,
-   each with first sound within 2 s.
+   each with first sound within 2 s, and five real dictations into different apps.
 3. **Pop-up.** Build the chosen design, and approve risky actions there instead
    of on the connector's web page.
 4. **Streaming transcription**, then the Qwen3-TTS test.
