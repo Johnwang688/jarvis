@@ -327,7 +327,8 @@ class Renewal(Case):
                     sys.executable, "-c",
                     "from pathlib import Path; import sys; from fake_connector import PASSWORD; "
                     "from jarvis.v4.link import sign_in; sign_in(sys.argv[1], PASSWORD, Path(sys.argv[2]))",
-                    self.fake.url, str(self.file), env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+                    self.fake.url, str(self.file), env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1",
+                                                        "PYTHONPATH": os.pathsep.join(filter(None, sys.path))})
                 try:
                     self.assertEqual(await asyncio.wait_for(relink.wait(), 3), 0)
                 finally:
