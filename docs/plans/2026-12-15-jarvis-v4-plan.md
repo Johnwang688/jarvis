@@ -33,14 +33,15 @@ starts from the command line and shows a pop-up.
 | Hands and long work | PC tools, and T3 threads for coding and research | Reuse the connector |
 | Command line | `jarvis v4 start`, `stop`, `status`, `say "..."` | New, small |
 | Pop-up | Listening, working, speaking, needs a yes | Restyle v3's |
+| Telemetry | Time every task and each stage of it | Reuse the connector's log, plus one record type |
 
 **No separate router (owner, 2026-12-15).** One model with tools decides between
 answering, using the PC and starting a thread as part of its normal reasoning, the
 way Duet does. Earlier routers slowed requests down and judged them badly. No
 code, rule or second model classifies a request first.
 
-New code goes in `jarvis/v4/`. The v3 daemon keeps its
-scheduled jobs, and only one version's voice runs at a time.
+New code goes in `jarvis/v4/`. The v3 daemon keeps its scheduled jobs, and only
+one version's voice runs at a time.
 
 ## Dictation (owner, 2026-12-15)
 
@@ -71,6 +72,47 @@ Two things to settle in the build:
 - The connector holds typing into a terminal for approval. The owner decided in
   November that dictation may type into any app, terminals included, so the
   connector needs a dictation case. Enter in a terminal stays held.
+
+## Telemetry from day one (owner, 2026-12-15)
+
+v4 signs in to the connector as its own client and uses the connector's timing
+log. It builds no second system.
+
+**Works today, unchanged.** Every PC action is logged with its checks, input,
+settle and screenshot times. `search_logs`, `get_logs` and the JSON endpoints read
+it back. The quiz timer accepts any client.
+
+**Missing.** Other programs can't write to the log, and it only knows PC actions
+and quiz runs. The connector needs one new record type, `task`, one authenticated
+way to add it, and a task id on each PC action. v4's code adds the id and takes the
+times, so nothing depends on the model remembering to.
+
+One `task` record per request:
+
+| Field | Meaning |
+|---|---|
+| Total | From the owner's last word to the model confirming the result |
+| Request length | How long he spoke, kept apart from the total |
+| End-of-speech wait, speech to text | Silence before acting, then transcription |
+| Model | Time to first output, total time, number of steps, tokens |
+| PC actions | Count and total time, linked to the connector's own entries |
+| Speech out | Time to first sound, and total |
+| Waiting on the owner | Approval time, so it can be left out |
+| Unexplained | Time no stage accounts for |
+| Labels | Chat, computer, dictation or thread; model; warm or cold; outcome |
+
+Stages can overlap, since Jarvis may speak while it clicks, so they need not add up
+to the total. Typed requests start when the command is received and leave the speech
+fields empty. A T3 thread's record ends when the thread finishes. Like the rest of
+that log, records hold numbers and fixed words, never what was said or typed.
+
+`jarvis v4 timings` shows recent tasks with the slowest stage marked.
+
+**Comparing with earlier runs.** v4 takes the quiz the way Duet did: it sends
+`QUIZ START` and `QUIZ DONE` through the connector, so both use the same clock and
+rules. With its own sign-in, other agents' clicks are never counted as v4's. Duet's
+runs took 2:13 (19 of 20 first time) and 3:15 (20 of 20, with interruptions). One
+run proves little with that spread, so each v4 model gets three.
 
 ## Staying warm
 
@@ -107,13 +149,15 @@ on Haiku 5.5 (30k cached tokens, 2k new and 150 written per step).
 ## Milestones
 
 1. **Warm hands, typed.** `jarvis v4 say "..."` sends text to a warm session with
-   the connector's tools. No microphone or pop-up. Pass: the quiz in 2 min 13 s
-   or less, ending 20 of 20; a first action within 2 s; one T3 thread started and
+   the connector's tools, with telemetry on from the first run. No microphone or
+   pop-up. Pass: a median quiz time of 2 min 13 s or less over three runs, each
+   ending 20 of 20; every task in the log with its stages timed and under 10%
+   unexplained; a first action within 2 s; one T3 thread started and
    reported back; ten sample dictations typed into Notepad with no reworded text.
    Run on Haiku 5.5 and Sonnet 5.5. This goes first because slow
    computer use is what failed in v3.
 2. **Voice on.** Connect v3's ears and mouth. Pass: ten spoken commands in a row,
-   each with first sound within 2 s, and five real dictations into different apps.
+   each with first sound within 2 s in the log, and five real dictations into different apps.
 3. **Pop-up.** Build the chosen design, and approve risky actions there instead
    of on the connector's web page.
 4. **Streaming transcription**, then the Qwen3-TTS test.
