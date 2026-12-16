@@ -1,0 +1,994 @@
+[
+ {
+  "name": "list_projects",
+  "title": "List T3 projects",
+  "description": "List the projects open in T3 Code, with the Jarvis registry name (e.g. fps, jarvis) where one exists.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  },
+  "annotations": {
+   "readOnlyHint": true
+  }
+ },
+ {
+  "name": "list_threads",
+  "title": "List threads",
+  "description": "List threads newest first. Give a project (registry name, title or id) or omit it to scan every project. activeOnly keeps running threads and threads waiting...",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "project": {
+     "description": "Project name, title or id. Omit for all projects.",
+     "type": "string"
+    },
+    "activeOnly": {
+     "default": false,
+     "type": "boolean"
+    },
+    "limit": {
+     "default": 20,
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 100
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true
+  }
+ },
+ {
+  "name": "start_manager_thread",
+  "title": "Start a manager thread",
+  "description": "Start a Jarvis manager thread (runs the $jarvis skill in the jarvis project) with a goal. The manager plans, launches coding threads in the right repos and t...",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "goal": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 20000,
+     "description": "What the owner wants done, in his words. Name the repo(s) if known."
+    },
+    "title": {
+     "type": "string",
+     "maxLength": 200
+    },
+    "model": {
+     "description": "Model id for this thread only, e.g. gpt-6.3-astra, claude-opus-5-5 or gemini-4-neon (antigravity/claude-opus-5-5 for Antigravity's Claude). Leaving it out us...",
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 120
+    },
+    "effort": {
+     "description": "Reasoning effort, e.g. high. Allowed values depend on the model (listed in this tool's description).",
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 40
+    },
+    "serviceTier": {
+     "description": "Speed tier: Codex default|priority|ultrafast (fast = priority); Claude default|fast (fast mode); Antigravity none. Allowed values depend on the model.",
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 40
+    },
+    "quiz": {
+     "default": false,
+     "description": "Set true only when this call starts the owner's 20-question quiz benchmark (first pass, then retries until 20 of 20). Timing starts when this call arrives an...",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "goal"
+   ]
+  }
+ },
+ {
+  "name": "start_thread",
+  "title": "Start a coding thread",
+  "description": "Start a coding thread directly in one project, in a new git worktree (never in the owner's checkout). Default: the project's registry model at effort high; p...",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "project": {
+     "type": "string",
+     "description": "Registry name, title or id. Must be in the Jarvis registry."
+    },
+    "task": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 20000,
+     "description": "The full brief for the agent."
+    },
+    "title": {
+     "type": "string",
+     "maxLength": 200
+    },
+    "branch": {
+     "description": "New branch name, e.g. fix/login-loop",
+     "type": "string",
+     "maxLength": 120,
+     "pattern": "^[A-Za-z0-9._\\/-]+$"
+    },
+    "model": {
+     "description": "Model id for this thread only, e.g. gpt-6.3-astra, claude-opus-5-5 or gemini-4-neon (antigravity/claude-opus-5-5 for Antigravity's Claude). Leaving it out us...",
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 120
+    },
+    "effort": {
+     "description": "Reasoning effort, e.g. high. Allowed values depend on the model (listed in this tool's description).",
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 40
+    },
+    "serviceTier": {
+     "description": "Speed tier: Codex default|priority|ultrafast (fast = priority); Claude default|fast (fast mode); Antigravity none. Allowed values depend on the model.",
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 40
+    },
+    "quiz": {
+     "default": false,
+     "description": "Set true only when this call starts the owner's 20-question quiz benchmark (first pass, then retries until 20 of 20). Timing starts when this call arrives an...",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "project",
+    "task"
+   ]
+  }
+ },
+ {
+  "name": "message_thread",
+  "title": "Message a thread",
+  "description": "Send a message to a thread. A busy thread gets it as its next turn; nothing is interrupted. Use it to answer a thread that needs the owner, or to steer one.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "threadId": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 300
+    },
+    "message": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 20000
+    },
+    "quiz": {
+     "default": false,
+     "description": "Set true only when this call starts the owner's 20-question quiz benchmark (first pass, then retries until 20 of 20). Timing starts when this call arrives an...",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "threadId",
+    "message"
+   ]
+  }
+ },
+ {
+  "name": "get_thread_status",
+  "title": "Get thread status",
+  "description": "A thread's status, whether it needs the owner, its PRs, and its latest messages (the last one is usually the agent's summary or question).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "threadId": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 300
+    },
+    "messages": {
+     "default": 3,
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 20
+    }
+   },
+   "required": [
+    "threadId"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true
+  }
+ },
+ {
+  "name": "get_pending_requests",
+  "title": "Read a thread's pending questions",
+  "description": "The questions a thread is waiting on the owner to answer (the multiple-choice or free-text prompts T3 shows), with request ids, question ids, options, and wh...",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "threadId": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 300
+    }
+   },
+   "required": [
+    "threadId"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true
+  }
+ },
+ {
+  "name": "answer_pending_request",
+  "title": "Answer a pending question",
+  "description": "Answer one pending question request in a thread, as if the owner clicked it in T3. answers maps each question id to an option label (or several labels for mu...",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "threadId": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 300
+    },
+    "requestId": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 300
+    },
+    "answers": {
+     "type": "object",
+     "propertyNames": {
+      "type": "string",
+      "maxLength": 200
+     },
+     "additionalProperties": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 10000
+       },
+       {
+        "maxItems": 50,
+        "type": "array",
+        "items": {
+         "type": "string",
+         "maxLength": 2000
+        }
+       }
+      ]
+     },
+     "description": "{ \"<questionId>\": \"<option label or text>\" } or { \"<questionId>\": [\"label\", ...] } for multi-select."
+    }
+   },
+   "required": [
+    "threadId",
+    "requestId",
+    "answers"
+   ]
+  }
+ },
+ {
+  "name": "wait_for_threads",
+  "title": "Wait for threads to change",
+  "description": "Long-poll: blocks until a watched thread finishes, fails, starts waiting on the owner, or a new thread appears (or, with wakeOnMessages, posts a new assistan...",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "threadIds": {
+     "description": "Threads to watch. Overrides project.",
+     "maxItems": 20,
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+     }
+    },
+    "project": {
+     "description": "Watch every thread in one project (name, title or id).",
+     "type": "string"
+    },
+    "since": {
+     "description": "ISO timestamp, normally the last call's checkedAt.",
+     "type": "string",
+     "maxLength": 40
+    },
+    "timeoutSeconds": {
+     "default": 480,
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 600
+    },
+    "wakeOnMessages": {
+     "default": false,
+     "description": "Also wake on any new assistant message from a running thread (progress chatter). Off: wake only when a turn ends or the owner is needed.",
+     "type": "boolean"
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true
+  }
+ },
+ {
+  "name": "search_logs",
+  "title": "Search timing logs",
+  "description": "Timing records, newest first: quiz runs (start, end, duration, first-pass score, evidence) and single computer actions (request arrival to response, setup, f...",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "description": "call: one computer action. quiz: one timed quiz run. Omit for both.",
+     "type": "string",
+     "enum": [
+      "call",
+      "quiz"
+     ]
+    },
+    "since": {
+     "description": "Only entries that started at or after this ISO 8601 time.",
+     "type": "string",
+     "format": "date-time",
+     "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1..."
+    },
+    "until": {
+     "description": "Only entries that started before this ISO 8601 time.",
+     "type": "string",
+     "format": "date-time",
+     "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1..."
+    },
+    "tool": {
+     "description": "Exact tool name, e.g. click, or start_thread for quiz runs it started.",
+     "type": "string",
+     "pattern": "^[a-z][a-z0-9_]{0,63}$"
+    },
+    "run": {
+     "description": "Quiz run id (qr_...): the run and its computer calls.",
+     "type": "string",
+     "pattern": "^qr_[A-Za-z0-9_-]{22}$"
+    },
+    "outcome": {
+     "type": "string",
+     "enum": [
+      "ok",
+      "held",
+      "blocked",
+      "error",
+      "pending",
+      "approved",
+      "cancelled",
+      "unreachable",
+      "aborted",
+      "running",
+      "completed",
+      "completed_unverified",
+      "incomplete",
+      "missing_screenshot",
+      "no_result",
+      "failed",
+      "start_failed",
+      "expired"
+     ]
+    },
+    "limit": {
+     "default": 50,
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 200
+    },
+    "cursor": {
+     "description": "nextCursor from the previous page, with the same filters.",
+     "type": "string",
+     "pattern": "^\\d{1,15}\\.\\d{1,15}$"
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true
+  }
+ },
+ {
+  "name": "get_logs",
+  "title": "Get one timing record",
+  "description": "One timing record by id. For a quiz run: startedAt, endedAt, durationMs, score, actionsPerMinute and a summary of its computer calls. Only outcome \"completed...",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string",
+     "pattern": "^(qr|c)_[A-Za-z0-9_-]{22}$",
+     "description": "An entry id from search_logs, or the quizRun a start tool returned."
+    }
+   },
+   "required": [
+    "id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true
+  }
+ },
+ {
+  "name": "screenshot",
+  "title": "Take a screenshot",
+  "description": "the owner's Windows PC (computer connector): Screenshot of the active monitor (scaled; the size is in the result). monitor switches the active monitor. regio...",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "monitor": {
+     "description": "Monitor index from get_screen_info. Becomes the active monitor.",
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 8
+    },
+    "region": {
+     "type": "object",
+     "properties": {
+      "x": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      },
+      "y": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      },
+      "width": {
+       "type": "integer",
+       "minimum": 8,
+       "maximum": 9007199254740991
+      },
+      "height": {
+       "type": "integer",
+       "minimum": 8,
+       "maximum": 9007199254740991
+      }
+     },
+     "required": [
+      "x",
+      "y",
+      "width",
+      "height"
+     ]
+    },
+    "fastShot": {
+     "description": "Faster, slightly rougher screenshot of the same size; coordinates do not change. Leave it off to read small text.",
+     "type": "boolean"
+    },
+    "quizRun": {
+     "type": "string",
+     "maxLength": 40,
+     "description": "Only in a timed quiz: the quiz run id (qr_...) you were given."
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true
+  }
+ },
+ {
+  "name": "get_screen_info",
+  "title": "Screen info",
+  "description": "the owner's Windows PC (computer connector): Monitors, the active monitor and its screenshot size, cursor position, front window, policy mode, and any open a...",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "quizRun": {
+     "type": "string",
+     "maxLength": 40,
+     "description": "Only in a timed quiz: the quiz run id (qr_...) you were given."
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true
+  }
+ },
+ {
+  "name": "list_windows",
+  "title": "List windows",
+  "description": "the owner's Windows PC (computer connector): Visible top-level windows, front first is not guaranteed: title, app, hwnd (for focus_window), and the rectangle...",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "quizRun": {
+     "type": "string",
+     "maxLength": 40,
+     "description": "Only in a timed quiz: the quiz run id (qr_...) you were given."
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true
+  }
+ },
+ {
+  "name": "inspect_point",
+  "title": "What is at a point",
+  "description": "the owner's Windows PC (computer connector): The UI element at a point (name, type, enabled, password field, its rectangle) and its window, from Windows UI A...",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "x": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 9007199254740991,
+     "description": "X in screenshot pixels (from the latest screenshot)."
+    },
+    "y": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 9007199254740991,
+     "description": "Y in screenshot pixels."
+    },
+    "quizRun": {
+     "type": "string",
+     "maxLength": 40,
+     "description": "Only in a timed quiz: the quiz run id (qr_...) you were given."
+    }
+   },
+   "required": [
+    "x",
+    "y"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true
+  }
+ },
+ {
+  "name": "click",
+  "title": "Click",
+  "description": "the owner's Windows PC (computer connector): Click at a point. button left/right/middle; clicks 2 for a double-click; modifiers like \"ctrl\" or \"shift+ctrl\".",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "x": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 9007199254740991,
+     "description": "X in screenshot pixels (from the latest screenshot)."
+    },
+    "y": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 9007199254740991,
+     "description": "Y in screenshot pixels."
+    },
+    "button": {
+     "default": "left",
+     "type": "string",
+     "enum": [
+      "left",
+      "right",
+      "middle"
+     ]
+    },
+    "clicks": {
+     "default": 1,
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 3
+    },
+    "modifiers": {
+     "type": "string",
+     "maxLength": 40,
+     "pattern": "^[a-zA-Z+ ]*$"
+    },
+    "feedback": {
+     "description": "Also report the front window and the on/off state of the element at the point just after the click, without an image. Use with screenshot false for cheap ste...",
+     "type": "boolean"
+    },
+    "screenshot": {
+     "default": true,
+     "description": "Return a screenshot after the action (default true).",
+     "type": "boolean"
+    },
+    "settleMs": {
+     "description": "Pause in ms before the look after the action (default 10). Lower is faster but can catch the screen before it has changed.",
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 2000
+    },
+    "fastShot": {
+     "description": "Faster, slightly rougher screenshot of the same size; coordinates do not change. Leave it off to read small text.",
+     "type": "boolean"
+    },
+    "quizRun": {
+     "type": "string",
+     "maxLength": 40,
+     "description": "Only in a timed quiz: the quiz run id (qr_...) you were given."
+    }
+   },
+   "required": [
+    "x",
+    "y"
+   ]
+  },
+  "annotations": {
+   "destructiveHint": true
+  }
+ },
+ {
+  "name": "move_mouse",
+  "title": "Move the mouse",
+  "description": "the owner's Windows PC (computer connector): Move the pointer without clicking (for hover menus and tooltips).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "x": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 9007199254740991,
+     "description": "X in screenshot pixels (from the latest screenshot)."
+    },
+    "y": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 9007199254740991,
+     "description": "Y in screenshot pixels."
+    },
+    "screenshot": {
+     "default": true,
+     "description": "Return a screenshot after the action (default true).",
+     "type": "boolean"
+    },
+    "settleMs": {
+     "description": "Pause in ms before the look after the action (default 10). Lower is faster but can catch the screen before it has changed.",
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 2000
+    },
+    "fastShot": {
+     "description": "Faster, slightly rougher screenshot of the same size; coordinates do not change. Leave it off to read small text.",
+     "type": "boolean"
+    },
+    "quizRun": {
+     "type": "string",
+     "maxLength": 40,
+     "description": "Only in a timed quiz: the quiz run id (qr_...) you were given."
+    }
+   },
+   "required": [
+    "x",
+    "y"
+   ]
+  }
+ },
+ {
+  "name": "drag",
+  "title": "Drag",
+  "description": "the owner's Windows PC (computer connector): Press at one point, move to another, release.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "fromX": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 9007199254740991
+    },
+    "fromY": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 9007199254740991
+    },
+    "toX": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 9007199254740991
+    },
+    "toY": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 9007199254740991
+    },
+    "button": {
+     "default": "left",
+     "type": "string",
+     "enum": [
+      "left",
+      "right"
+     ]
+    },
+    "screenshot": {
+     "default": true,
+     "description": "Return a screenshot after the action (default true).",
+     "type": "boolean"
+    },
+    "settleMs": {
+     "description": "Pause in ms before the look after the action (default 10). Lower is faster but can catch the screen before it has changed.",
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 2000
+    },
+    "fastShot": {
+     "description": "Faster, slightly rougher screenshot of the same size; coordinates do not change. Leave it off to read small text.",
+     "type": "boolean"
+    },
+    "quizRun": {
+     "type": "string",
+     "maxLength": 40,
+     "description": "Only in a timed quiz: the quiz run id (qr_...) you were given."
+    }
+   },
+   "required": [
+    "fromX",
+    "fromY",
+    "toX",
+    "toY"
+   ]
+  },
+  "annotations": {
+   "destructiveHint": true
+  }
+ },
+ {
+  "name": "scroll",
+  "title": "Scroll",
+  "description": "the owner's Windows PC (computer connector): Scroll the mouse wheel over a point. amount is wheel notches (about 3 lines each).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "x": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 9007199254740991,
+     "description": "X in screenshot pixels (from the latest screenshot)."
+    },
+    "y": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 9007199254740991,
+     "description": "Y in screenshot pixels."
+    },
+    "direction": {
+     "type": "string",
+     "enum": [
+      "up",
+      "down",
+      "left",
+      "right"
+     ]
+    },
+    "amount": {
+     "default": 3,
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 30
+    },
+    "screenshot": {
+     "default": true,
+     "description": "Return a screenshot after the action (default true).",
+     "type": "boolean"
+    },
+    "settleMs": {
+     "description": "Pause in ms before the look after the action (default 10). Lower is faster but can catch the screen before it has changed.",
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 2000
+    },
+    "fastShot": {
+     "description": "Faster, slightly rougher screenshot of the same size; coordinates do not change. Leave it off to read small text.",
+     "type": "boolean"
+    },
+    "quizRun": {
+     "type": "string",
+     "maxLength": 40,
+     "description": "Only in a timed quiz: the quiz run id (qr_...) you were given."
+    }
+   },
+   "required": [
+    "x",
+    "y",
+    "direction"
+   ]
+  }
+ },
+ {
+  "name": "type_text",
+  "title": "Type text",
+  "description": "the owner's Windows PC (computer connector): Type text into whatever has keyboard focus (click the field first). Any language works. A newline presses Enter.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "text": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 5000
+    },
+    "screenshot": {
+     "default": true,
+     "description": "Return a screenshot after the action (default true).",
+     "type": "boolean"
+    },
+    "settleMs": {
+     "description": "Pause in ms before the look after the action (default 10). Lower is faster but can catch the screen before it has changed.",
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 2000
+    },
+    "fastShot": {
+     "description": "Faster, slightly rougher screenshot of the same size; coordinates do not change. Leave it off to read small text.",
+     "type": "boolean"
+    },
+    "quizRun": {
+     "type": "string",
+     "maxLength": 40,
+     "description": "Only in a timed quiz: the quiz run id (qr_...) you were given."
+    }
+   },
+   "required": [
+    "text"
+   ]
+  },
+  "annotations": {
+   "destructiveHint": true
+  }
+ },
+ {
+  "name": "press_keys",
+  "title": "Press keys",
+  "description": "the owner's Windows PC (computer connector): Press one key or a combo: \"enter\", \"ctrl+s\", \"alt+tab\", \"win\", \"ctrl+shift+t\", \"f5\", \"pagedown\". repeat presses ...",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "keys": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 60,
+     "pattern": "^[A-Za-z0-9+ ,.\\/;'\\[\\]\\\\`=-]+$"
+    },
+    "repeat": {
+     "default": 1,
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 50
+    },
+    "screenshot": {
+     "default": true,
+     "description": "Return a screenshot after the action (default true).",
+     "type": "boolean"
+    },
+    "settleMs": {
+     "description": "Pause in ms before the look after the action (default 10). Lower is faster but can catch the screen before it has changed.",
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 2000
+    },
+    "fastShot": {
+     "description": "Faster, slightly rougher screenshot of the same size; coordinates do not change. Leave it off to read small text.",
+     "type": "boolean"
+    },
+    "quizRun": {
+     "type": "string",
+     "maxLength": 40,
+     "description": "Only in a timed quiz: the quiz run id (qr_...) you were given."
+    }
+   },
+   "required": [
+    "keys"
+   ]
+  },
+  "annotations": {
+   "destructiveHint": true
+  }
+ },
+ {
+  "name": "focus_window",
+  "title": "Bring a window to the front",
+  "description": "the owner's Windows PC (computer connector): Restore and focus a window by hwnd (from list_windows).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "hwnd": {
+     "type": "integer",
+     "exclusiveMinimum": 0,
+     "maximum": 9007199254740991
+    },
+    "screenshot": {
+     "default": true,
+     "description": "Return a screenshot after the action (default true).",
+     "type": "boolean"
+    },
+    "settleMs": {
+     "description": "Pause in ms before the look after the action (default 10). Lower is faster but can catch the screen before it has changed.",
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 2000
+    },
+    "fastShot": {
+     "description": "Faster, slightly rougher screenshot of the same size; coordinates do not change. Leave it off to read small text.",
+     "type": "boolean"
+    },
+    "quizRun": {
+     "type": "string",
+     "maxLength": 40,
+     "description": "Only in a timed quiz: the quiz run id (qr_...) you were given."
+    }
+   },
+   "required": [
+    "hwnd"
+   ]
+  }
+ },
+ {
+  "name": "wait",
+  "title": "Wait, then look",
+  "description": "the owner's Windows PC (computer connector): Wait a few seconds (for a page or app to load), then take a screenshot.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "seconds": {
+     "default": 2,
+     "type": "number",
+     "minimum": 0.5,
+     "maximum": 30
+    },
+    "quizRun": {
+     "type": "string",
+     "maxLength": 40,
+     "description": "Only in a timed quiz: the quiz run id (qr_...) you were given."
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true
+  }
+ },
+ {
+  "name": "await_approval",
+  "title": "Wait for the owner to approve",
+  "description": "the owner's Windows PC (computer connector): Wait (up to timeoutSeconds, max 60) for the owner to approve or deny a held action. Call it after the owner answ...",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "approvalId": {
+     "type": "string",
+     "minLength": 8,
+     "maxLength": 80
+    },
+    "timeoutSeconds": {
+     "default": 20,
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 60
+    },
+    "quizRun": {
+     "type": "string",
+     "maxLength": 40,
+     "description": "Only in a timed quiz: the quiz run id (qr_...) you were given."
+    }
+   },
+   "required": [
+    "approvalId"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true
+  }
+ },
+ {
+  "name": "cancel_approval",
+  "title": "Withdraw a held action",
+  "description": "the owner's Windows PC (computer connector): Withdraw a held action the owner has not decided on yet (for example because the plan changed).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "approvalId": {
+     "type": "string",
+     "minLength": 8,
+     "maxLength": 80
+    },
+    "quizRun": {
+     "type": "string",
+     "maxLength": 40,
+     "description": "Only in a timed quiz: the quiz run id (qr_...) you were given."
+    }
+   },
+   "required": [
+    "approvalId"
+   ]
+  }
+ }
+]

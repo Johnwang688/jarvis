@@ -9,6 +9,13 @@ if __name__ == "__main__" and sys.argv[1:2] in (["agentd"], ["agent"], ["brain"]
 
     sys.exit(v3_main(sys.argv[1:]))
 
+if sys.argv[1:2] == ["v4"] and (__name__ == "__main__" or sys.argv[0].endswith("/jarvis")):
+    # Before the heavy imports below: every `jarvis v4 say` pays for them otherwise. The installed command
+    # imports this module instead of running it, so its name is checked too.
+    from .v4.cli import main as v4_main
+
+    sys.exit(v4_main(sys.argv[2:]))
+
 import argparse
 import json
 import threading
@@ -520,6 +527,12 @@ def cmd_goal(args) -> int:
             "`jarvis daemon` starts.[/yellow]"
         )
     return 0
+
+
+def cmd_v4(args) -> int:
+    from .v4.cli import main as v4_main
+
+    return v4_main(args.words)
 
 
 def cmd_goals(args) -> int:
@@ -1062,6 +1075,10 @@ def build_parser() -> argparse.ArgumentParser:
     from .v3 import cli as v3_cli
 
     v3_cli.add_commands(sub, voice=False)
+
+    v4 = sub.add_parser("v4", help="v4 warm voice agent: start, stop, status, say, timings, link", add_help=False)
+    v4.add_argument("words", nargs=argparse.REMAINDER, help=argparse.SUPPRESS)
+    v4.set_defaults(func=cmd_v4)
 
     discord = sub.add_parser("discord", help="v2 Discord surface (human-only)")
     discord_sub = discord.add_subparsers(dest="action", required=True)

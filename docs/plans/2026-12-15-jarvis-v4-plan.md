@@ -2,6 +2,8 @@
 
 The owner approved milestone 1 on 2026-12-15. v3 code stays as it is. The
 2026-11-28 idea of a cloud core with local daemons is parked.
+Milestone 1 is built, waiting for its live run: [notes](../notes/v4.md),
+[acceptance steps](2026-12-15-jarvis-v4-m1-acceptance.md).
 
 v4 is a small local program: ears and mouth on the PC, one Claude session that
 stays warm, and the owner's T3 connector for everything it does. No HUD. It
