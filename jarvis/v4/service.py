@@ -19,7 +19,7 @@ import sys
 from jarvis.v4 import records
 from jarvis.v4.brain import Brain, BrainError, Result, Turn, preflight
 from jarvis.v4.connector import Connector, ConnectorError
-from jarvis.v4.hands import Hands, kind_of
+from jarvis.v4.hands import Hands, Lane, kind_of
 from jarvis.v4.outbox import Outbox
 from jarvis.v4.threads import Watcher
 
@@ -66,6 +66,7 @@ class Service:
         self.s, self._factory, self._preflight, self._usage = settings, client_factory, preflight, usage
         self.connector = self.outbox = self.brain = self.watcher = self._server = None
         self.connector_state = "unreachable"
+        self.lane = Lane()          # outlives every session, request and set of tools
         self._lock_fd = None
         self._bound = False
         self._ready, self._closed = asyncio.Event(), asyncio.Event()
@@ -113,7 +114,7 @@ class Service:
         self._bound = True
         s.socket.chmod(0o600)
         loaded = await self._load()
-        instructions, hands = loaded or ("", Hands(self.connector, s, []))
+        instructions, hands = loaded or ("", Hands(self.connector, s, [], self.lane))
         failure = await self.brain.start(cli, env, hands, instructions)
         if failure is not None:
             LOG.warning("v4: %s", failure)
@@ -164,6 +165,7 @@ class Service:
                     await self.outbox.flush()
             except Exception:
                 pass
+        await self.lane.close()
         if self.brain is not None:
             await self.brain.close()
         if self.connector is not None:
@@ -219,7 +221,9 @@ class Service:
             await sink.closed.wait()
             return False
         if op == "stop" and isinstance(request.get("id", ""), str):
-            sink.send("stopped", was=await self._stop(request.get("id")))
+            turns = await self._stop(request.get("id"))
+            loose = next((turn.loose for turn in turns if turn.loose), "")
+            sink.send("stopped", was=bool(turns), message=Result("stopped", reason="stopped", loose=loose).message)
         elif op == "shutdown":
             sink.send("bye")
             self.request_close()
@@ -231,7 +235,7 @@ class Service:
             sink.send("error", reason="bad_request", outcome="failed", message="I didn't understand that request.")
         return True
 
-    async def _stop(self, ident: str | None = None) -> bool:
+    async def _stop(self, ident: str | None = None) -> list[Turn]:
         """Stop the running request, or only the one with this id (a client that has gone on to a newer one asks so)."""
         turns = [turn for turn in self._live if ident in (None, turn.clock.id)]
         for turn in turns:
@@ -243,7 +247,7 @@ class Service:
                         pass
             except TimeoutError:
                 pass
-        return bool(turns)
+        return turns
 
     def _stop_all(self) -> None:
         for turn in self._live:
@@ -377,7 +381,7 @@ class Service:
             self.connector_state = "not_linked" if error.code == "not_linked" else "unreachable"
             return None
         self.connector_state = "ok"
-        return instructions, Hands(self.connector, self.s, tools)
+        return instructions, Hands(self.connector, self.s, tools, self.lane)
 
     async def _tools_loop(self) -> None:
         while True:

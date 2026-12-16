@@ -127,6 +127,8 @@ def say(args) -> int:
                 elif kind == "approval":
                     say_err(f"Needs your OK: {event.get('summary')}")
                     say_err(f"  {event['link']}" if event.get("link") else "  Approve it on the PC.")
+                elif kind == "blocked":
+                    say_err(f"  {event.get('message')}")
                 elif kind == "approval_settled":
                     say_err(f"  approval {event.get('status')}")
                 elif kind == "reply":
@@ -165,8 +167,10 @@ def say(args) -> int:
 def _interrupted(settings: cfg.Settings, started: str | None) -> int:
     """Stop this request only, once its id is known: a newer one may have replaced it since."""
     try:
-        _one(settings, {"op": "stop", **({"id": started} if isinstance(started, str) else {})}, timeout=5.0)
-        say_err("Stopped.")
+        event = _one(settings, {"op": "stop", **({"id": started} if isinstance(started, str) else {})}, timeout=5.0)
+        say_err(event.get("message") or "Stopped.")
+    except TimeoutError:
+        say_err("Stopping. The last action may still be running, so check the screen.")
     except (NotRunning, OSError, ConnectionError):
         pass
     return 130

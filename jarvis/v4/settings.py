@@ -49,7 +49,10 @@ class Settings:
     settle_ms: int = 250              # the connector's own default is 700
     call_timeout: float = 90.0
     action_settle_s: float = 4.0      # how long a finished request waits for actions that already left
+    pc_wait_s: float = 10.0           # how long a new action waits for an earlier one to let go of the PC
     approval_poll_s: int = 30
+    approval_retry_s: float = 1.0     # between tries to close an approval that nobody waits for any more
+    approval_limit_s: float = 600.0   # no approval stays open this long: the PC's own limit is 5 minutes
     tools_retry_s: float = 15.0       # while the PC tools are missing
     tools_refresh_s: float = 300.0
 

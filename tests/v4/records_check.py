@@ -50,6 +50,13 @@ class Records(unittest.TestCase):
         record = clock.finish(kind="chat", outcome="stopped")
         self.assertEqual((record["actionsMs"], record["modelMs"], record["unexplainedMs"]), (500, 500, 0))
 
+    def test_an_action_still_running_at_the_end_is_timed_up_to_it(self):
+        clock, now = task()
+        with clock.action():
+            now.now = 101.0
+            record = clock.finish(kind="computer", outcome="stopped")
+        self.assertEqual((record["actionsMs"], record["unexplainedMs"]), (1000, 0))
+
     def test_what_did_not_happen_is_absent(self):
         clock, now = task()
         now.now = 100.2

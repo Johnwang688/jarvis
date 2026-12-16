@@ -23,7 +23,7 @@ _REFRESH_S = 15.0
 
 
 class ConnectorError(Exception):
-    """`code`: not_linked, unreachable, refused or bad_answer. `ran`: False means it certainly did not run."""
+    """`code`: not_linked, unreachable, refused, bad_answer or ended. `ran`: False means it certainly did not run."""
 
     def __init__(self, code: str, message: str, ran: bool | None = None):
         super().__init__(message)
@@ -65,11 +65,13 @@ class Connector:
         listed = await self._rpc("tools/list", {}, 15.0)
         return hello.get("instructions") or "", listed["tools"]
 
-    async def call(self, name, arguments, *, task: str | None = None, timeout: float = 90.0) -> dict:
+    async def call(self, name, arguments, *, task: str | None = None, timeout: float = 90.0,
+                   over: asyncio.Event | None = None) -> dict:
+        """One tool. Once `over` is set it isn't sent any more; a call that already left is followed to its answer."""
         params = {"name": name, "arguments": arguments}
         if task:
             params["_meta"] = {"jarvis/task": task}
-        return await self._rpc("tools/call", params, timeout)
+        return await self._rpc("tools/call", params, timeout, over)
 
     async def post_task(self, record: dict) -> int:
         async def attempt(token):
@@ -95,7 +97,7 @@ class Connector:
         except (ConnectorError, ValueError, KeyError, TypeError):
             return None
 
-    async def _rpc(self, method: str, params: dict, timeout: float) -> dict:
+    async def _rpc(self, method: str, params: dict, timeout: float, over: asyncio.Event | None = None) -> dict:
         body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
 
         async def attempt(token):
@@ -117,25 +119,40 @@ class Connector:
             raise ConnectorError("bad_answer", "The connector ended without an answer.")
 
         try:
-            return await self._authed(attempt, timeout)
+            return await self._authed(attempt, timeout, over)
         except ValueError:
             raise ConnectorError("bad_answer", "The connector gave an answer I couldn't read.") from None
 
-    async def _authed(self, attempt, timeout: float):
+    async def _authed(self, attempt, timeout: float, over: asyncio.Event | None = None):
         try:
             async with asyncio.timeout(timeout):
-                token = await self._token()
+                token = await self._token_unless(over)
                 try:
                     return await attempt(token)
                 except _Unauthorized:
                     pass
-                token = await self._token(stale=token)
+                token = await self._token_unless(over, stale=token)
                 try:
                     return await attempt(token)
                 except _Unauthorized:
                     raise ConnectorError("not_linked", RELINK, ran=False) from None
         except TimeoutError:
             raise ConnectorError("unreachable", "The connector didn't answer in time.", ran=None) from None
+
+    async def _token_unless(self, over: asyncio.Event | None, stale: str | None = None) -> str:
+        """The token for a send that follows at once, or an error when the request ended while it was being renewed."""
+        if over is None:
+            return await self._token(stale)
+        token, ended = asyncio.ensure_future(self._token(stale)), asyncio.ensure_future(over.wait())
+        try:
+            await asyncio.wait({token, ended}, return_when=asyncio.FIRST_COMPLETED)
+            if over.is_set():
+                raise ConnectorError("ended", "This request is ending.", ran=False)
+            return token.result()
+        finally:
+            token.cancel()      # the renewal itself is shielded and still saves what it gets
+            ended.cancel()
+            await asyncio.gather(token, ended, return_exceptions=True)
 
     async def _token(self, stale: str | None = None) -> str:
         """A good access token; `stale` is one the server just refused."""

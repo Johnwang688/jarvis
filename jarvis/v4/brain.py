@@ -30,6 +30,7 @@ MESSAGES = {
     "time_limit": "That took too long, so I stopped.",
     "stopped": "Stopped.",
 }
+LOOSE = "The last action ({}) had already been sent, so it may still go through. Check before you ask for it again."
 UNSETTLED = "An earlier action may still be finishing, so look at the screen first."
 DISCONNECT_S = 15.0     # the SDK's own disconnect ends with terminate and reap: let it finish
 _NOTE = ("The connector's own notes follow. Jarvis v4 already handles approvals and waiting for threads by "
@@ -57,10 +58,12 @@ class Result:
     outcome: str          # done, failed, stopped or timeout
     text: str = ""
     reason: str = ""
+    loose: str = ""       # the action that had been sent and whose end isn't known
 
     @property
     def message(self) -> str:
-        return MESSAGES.get(self.reason, "")
+        said = MESSAGES.get(self.reason, "")
+        return f"{said} {LOOSE.format(self.loose)}" if self.loose else said
 
 
 def preflight(settings) -> tuple[str, dict]:
@@ -92,8 +95,9 @@ class Turn:
     def __init__(self, clock, emit, settings, *, report: bool = False):
         self.clock, self.emit, self.settings, self.report = clock, emit, settings, report
         self.interrupt = asyncio.Event()    # set by a stop, a limit or the end of the service
-        self.lost = asyncio.Event()         # the session died under this request: open approvals are withdrawn
-        self.tasks = set()                  # connector calls that left and are not finished
+        self.calls = set()                  # each tool call's own "over": nothing is sent once it is set
+        self.tasks = set()                  # calls that were let go and are not finished
+        self.blocked = False                # an earlier action kept the PC: later calls don't wait for it again
         self.reason = None                  # why: stopped, step_limit or time_limit
         self.drain_until = None
         self.lock = asyncio.Lock()          # one tool call at a time, in the order they arrived
@@ -109,12 +113,25 @@ class Turn:
         self.text = []                      # this step's text
         self.step_in = self.step_cached = self.step_out = 0
 
+    @property
+    def loose(self) -> str:
+        """The last action, when it was sent and its end isn't known: still running, or its answer was lost."""
+        if not self.ran or not (self.tasks or self.ran[-1][1] is None):
+            return ""
+        return next((name for name, ok in reversed(self.ran) if ok is None), "")
+
     def end(self, reason: str) -> None:
         if self.reason is None:
             self.reason = reason
             self.drain_until = asyncio.get_running_loop().time() + self.settings.interrupt_timeout
             self.interrupt.set()
+            self.recall()
             self.arm()
+
+    def recall(self) -> None:
+        """Nothing more leaves for the calls made so far. What has left is followed to its end, approvals are withdrawn."""
+        for over in self.calls:
+            over.set()
 
     def tool_start(self) -> None:
         self.busy += 1
@@ -225,9 +242,12 @@ class Brain:
 
     async def _run(self, turn, text) -> Result:
         try:
-            return await self._go(turn, text)
+            result = await self._go(turn, text)
         finally:
             await self._settle(turn)
+        if result.outcome != "done" and turn.loose:
+            result.loose, self.unsettled = turn.loose, True
+        return result
 
     async def _go(self, turn, text) -> Result:
         if turn.interrupt.is_set():
@@ -246,9 +266,7 @@ class Brain:
             try:
                 reply = await self._attempt(session, turn, text)
             except _Failure as failure:
-                turn.lost.set()
-                await self._settle(turn)        # before anything else is sent to the PC
-                turn.lost = asyncio.Event()
+                await self._settle(turn)
                 if failure.reason != "usage_limit":     # the limit isn't the session's fault
                     self._drop(session)
                 if failure.reason in ("not_signed_in", "usage_limit"):
@@ -279,14 +297,8 @@ class Brain:
         return self._ended(turn)
 
     async def _settle(self, turn) -> None:
-        """Follow the actions that left to their end, up to action_settle_s, so nothing new reaches the PC beside them."""
-        if not turn.tasks:
-            return
-        _, running = await asyncio.wait(set(turn.tasks), timeout=self.s.action_settle_s)
-        if running:
-            for task in running:
-                task.cancel()
-            await asyncio.gather(*running, return_exceptions=True)
+        """Wait for the actions that left, up to action_settle_s. One that takes longer goes on and keeps the PC."""
+        if turn.tasks and (await asyncio.wait(set(turn.tasks), timeout=self.s.action_settle_s))[1]:
             self.unsettled = self.unsettled or any(ok is None for _, ok in turn.ran)
 
     def _unavailable(self, turn, error) -> Result:
@@ -374,6 +386,7 @@ class Brain:
             raise _Failure(_why(str(error))) from None
         finally:
             turn.quiet = session.turn = None
+            turn.recall()       # before any wait: a call that is still queued must not slip out
             interrupter.cancel()
             await asyncio.gather(interrupter, return_exceptions=True)
 

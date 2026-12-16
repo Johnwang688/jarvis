@@ -84,11 +84,12 @@ class TaskClock:
 
     @contextmanager
     def stage(self, stage: str):
-        start = self.clock()
+        row = [self.clock(), math.inf]      # open until it ends: `finish` cuts it to the request
+        self._spans[stage].append(row)
         try:
             yield
         finally:
-            self.span(stage, start)
+            row[1] = self.clock()
 
     @contextmanager
     def action(self):
