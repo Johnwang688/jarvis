@@ -264,7 +264,7 @@ class Service(Fixture):
         svc = self.service()
         svc.start("Session with a queue")
         text = svc.status()
-        self.assertIn("Queued (low memory): Fix login (sample-app) - only 3.1 GiB of memory free, need 6.0 GiB", text)
+        self.assertIn("Queued (low memory or disk): Fix login (sample-app) - only 3.1 GiB of memory free, need 6.0 GiB", text)
         self.assertIn("Failed to start: Old work - Unknown project.", text)
         self.assertNotIn("Before session", text)
 

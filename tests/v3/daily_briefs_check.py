@@ -23,6 +23,9 @@ from jarvis.v3.feed import Feed
 from jarvis.v3.index import Index
 from jarvis.v3.messages import Result as DeliveryResult
 from jarvis.v3.tools.calendar import CalendarTools
+from jarvis.v3 import resources
+
+resources.start_gate = lambda: resources.Gate(True)     # these checks never read the PC
 
 CHICAGO = ZoneInfo("America/Chicago")
 NOW = datetime(2030, 1, 16, 8, tzinfo=CHICAGO)

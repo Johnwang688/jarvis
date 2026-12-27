@@ -5216,6 +5216,8 @@ def _peel_runner(tokens: list[str], state: _Owner, appends: bool = False
             if not tokens:
                 break
             stem = rules._basename(tokens[0])
+            if stem == rules._OWN_CLI:
+                break           # judged as Jarvis's own CLI, `heavy run` included (`_owner_cli`)
             if stem != "env" and stem not in rules._WRAPPER_OPTS and \
                     stem not in rules._RUNNER_SPECS and stem not in rules._REMOTE_OPTS:
                 break
@@ -5260,13 +5262,28 @@ def _peel_runner(tokens: list[str], state: _Owner, appends: bool = False
     return readings
 
 
+def _owner_cli(words: list[str], segment: str, state: _Owner, depth: int, appends: bool) -> str | None:
+    """The refusal for the jarvis CLI with these words (quoted braces still
+    marked): an owner op itself, or one that `jarvis heavy run -- CMD` starts,
+    in every spelling of the CLI."""
+    why = _owner_path([_owner_word(_unmark(t), state, environ=False) for t in words], appends, state)
+    if why or depth >= _OWNER_DEPTH:
+        return why
+    started = rules.starts([rules._OWN_CLI, *words])
+    for program in started.programs if started else ():
+        why = _owner_command(list(program), segment, state, depth + 1, appends)
+        if why:
+            return why
+    return None
+
+
 def _python_target_op(kind: str, what: str | None, argv: list[str], segment: str, state: _Owner,
                       depth: int, appends: bool) -> str | None:
     """The refusal for what a Python is told to run (`_python_targets`)."""
     if kind == "module":
         what = _owner_word(what or "", state, environ=False)
         if what in _CLI_MODULES:
-            return _owner_path([_owner_word(t, state, environ=False) for t in argv], appends, state)
+            return _owner_cli(argv, segment, state, depth, appends)
         if not state.policy_only and what in _LEGACY_OWNER_MODULES:
             return OWNER_OPS[_LEGACY_OWNER_MODULES[what][0]]
         return None
@@ -5282,7 +5299,7 @@ def _python_target_op(kind: str, what: str | None, argv: list[str], segment: str
         # (`python3 ~/.local/bin/jarvis restart`) or the package itself.
         if (stem_of in _LAUNCHERS or script in state.launchers
                 or (stem_of == "__main__.py" and rules._basename(os.path.dirname(script)) == "jarvis")):
-            return _owner_path([_owner_word(t, state, environ=False) for t in argv], appends, state)
+            return _owner_cli(argv, segment, state, depth, appends)
         return None
     source = what if kind == "source" else ""
     if kind == "stdin":
@@ -5375,7 +5392,7 @@ def _owner_reading_of(tokens: list[str], appends: bool, joined: bool, segment: s
             return None
     stem = rules._basename(tokens[0])
     if _is_launcher(tokens[0], state):
-        return _owner_path([_owner_word(t, state, environ=False) for t in tokens[1:]], appends, state)
+        return _owner_cli(marked[1:], segment, state, depth, appends)
     if stem == "ln":
         # `ln -s …/jarvis /tmp/jv && /tmp/jv hud install`: the link is a launcher.
         operands = [t for t in tokens[1:] if not t.startswith("-")]

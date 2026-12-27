@@ -22,6 +22,9 @@ from jarvis.v3.messages import Message, proposal_message, proposal_prompt
 from jarvis.v3.t3_client import T3, T3Error
 from jarvis.v3.voice.turns import _approval_sentence
 from jarvis.v3.work import DELEGATE_PROMPT, Ledger, Registry, WorkError, WorkService
+from jarvis.v3 import resources
+
+resources.start_gate = lambda: resources.Gate(True)     # these checks never read the PC
 
 OPUS = {"provider": "claudeAgent", "model": "claude-opus-5-5"}
 HIGH = {"effort": "high"}

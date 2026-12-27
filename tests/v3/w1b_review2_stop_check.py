@@ -6,6 +6,9 @@ import w1b_acceptance_check as acceptance
 from jarvis.v3 import t3_client, work
 from jarvis.v3.daemon import Daemon
 from jarvis.v3.work_watch import FINAL
+from jarvis.v3 import resources
+
+resources.start_gate = lambda: resources.Gate(True)     # these checks never read the PC
 
 
 class StopAtWorkBoundary(acceptance.Base):

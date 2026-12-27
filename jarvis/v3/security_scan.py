@@ -12,8 +12,9 @@ Boundaries this module keeps:
   `.git`, no symlinks, no credential files and no binaries.
 - Everything repo-derived is untrusted data: fenced in prompts, scrubbed of secret values at
   every boundary where it is written, and never allowed to choose a tool, a path or a command.
-- A deferral (not enough memory, usage too high) changes nothing, so the repo is simply still
-  due at the next check. An audit that fails does not advance `last_sha`.
+- A deferral (not enough memory or disk, no turn in the `jarvis heavy` queue, usage too high)
+  changes nothing, so the repo is simply still due at the next check. An audit that fails does
+  not advance `last_sha`.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ import stat
 import subprocess
 import tempfile
 import time
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field, is_dataclass, replace
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -39,7 +41,7 @@ from zoneinfo import ZoneInfo
 from jarvis import config, untrusted
 from jarvis.v2 import redact
 
-from . import resources
+from . import heavy, resources
 
 LOG = logging.getLogger(__name__)
 
@@ -975,14 +977,19 @@ def claude_runner(model: str, *, timeout_s: int, max_turns: int, max_budget_usd:
 
 def default_gate():
     def gate() -> resources.Gate:
-        memory = resources.memory_gate()
-        if not memory.ok:
-            return memory
+        room = resources.start_gate()
+        if not room.ok:
+            return room
         from .claude_usage import read_windows
 
         return resources.usage_gate(usage=read_windows)
 
     return gate
+
+
+def default_turn():
+    """A turn in the `jarvis heavy` queue, held while a repository is really scanned. Never waits: no turn, no scan."""
+    return heavy.turn("tests", "security scan")
 
 
 # --------------------------------------------------------------------- scanner
@@ -1038,11 +1045,13 @@ def _counts_text(counts: dict) -> str:
 
 class Scanner:
     def __init__(self, *, root=None, clock=time.time, git=None, gate=None, tools=None, audit=None, verify=None,
-                 feed=None, work=None, skill_text=None, repos=None, log=None, budget=None):
+                 feed=None, work=None, skill_text=None, repos=None, log=None, budget=None, turn=None):
         self._root = Path(config.V3_DIR / "security" if root is None else root)
         self._clock = clock
         self._git = Git() if git is None else git
         self._gate = default_gate() if gate is None else gate
+        # A caller that brings its own gate decides about the PC itself, so it gets no turn it didn't ask for.
+        self._turn = turn or (default_turn if gate is None else nullcontext)
         self._tools = Tools() if tools is None else tools
         self._audit_fn = audit
         self._verify_fn = verify
@@ -1256,6 +1265,8 @@ class Scanner:
                 else:
                     scanned = True
                     outcomes.append(self._scan_locked(repo, force=False, info=info))
+                    if outcomes[-1].outcome == "deferred":
+                        return outcomes     # like the gate: nothing changes, everything is still due
             state = self._read_state()
             if state.get("pending") is not (scanned and others_due) and (scanned or "pending" in state):
                 state["pending"] = scanned and others_due
@@ -1285,7 +1296,10 @@ class Scanner:
             if not info.due.due:
                 return Outcome(repo.name, "not-due", reason=info.due.reason, sha=info.head)
         try:
-            return self._scan_repo(repo, state, row, info, now)
+            with self._turn():
+                return self._scan_repo(repo, state, row, info, now)
+        except heavy.HeavyError as exc:
+            return Outcome(repo.name, "deferred", reason=_clean(str(exc), 200), sha=info.head)
         except Exception as exc:
             self._say(f"security-scan {repo.name}: failed ({type(exc).__name__})")
             try:
@@ -1623,8 +1637,8 @@ class Scanner:
                         work.start(work.plan_start(project.name, title, _thread_brief(repo.name, head, finding)))
                         entry.update(status="started", line=f"{finding.title}: fix thread started in project {project.name}.")
                     except StartQueued:
-                        entry.update(status="queued", line=f"{finding.title}: fix thread queued until memory "
-                                     f"frees up in project {project.name}.")
+                        entry.update(status="queued", line=f"{finding.title}: fix thread queued until the PC "
+                                     f"has room in project {project.name}.")
                     try:
                         self._mark_threaded(repo.name, finding)
                     except Exception:

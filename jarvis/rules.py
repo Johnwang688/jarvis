@@ -2868,10 +2868,19 @@ _YARN_SPEC = (_opts("h", lvalues="cwd", lflags="help"),
                "workspace": (_opts(positionals=1), {"exec": _opts(), "dlx": _YARN_DLX}),
                "workspaces": (_PLAIN, {"foreach": (_YARN_FOREACH, {"exec": _opts()})})})
 
+# `jarvis heavy run [options] -- CMD` waits for its turn and runs CMD
+# (`jarvis/v3/heavy.py`, whose parser takes no abbreviated options). No other
+# `jarvis` command is a runner: for those `starts` says None, and the programs
+# that ask "does some table know this stem" are still told no (`_OWN_CLI`).
+_OWN_CLI = "jarvis"
+_HEAVY_RUN = _opts("h", lflags="help",
+                   lvalues="kind label max-wait windows-gib linux-gib disk-gib")
+
 # Runners: a stem's own program table, or (its options before a subcommand,
 # {subcommand: what follows}). A subcommand not listed starts no program —
 # `uv pip`, `npm run` (a package.json script by that name, not a program).
 _RUNNER_SPECS = {
+    _OWN_CLI: (_PLAIN, {"heavy": (_PLAIN, {"run": _HEAVY_RUN})}),
     "npx": _NPX, "bunx": _BUNX, "uvx": _UV_RUN, "pnpx": _PNPM_DLX,
     "uv": (_UV, {"run": _UV_RUN, "tool": (_UV, {"run": _UV_RUN})}),
     "poetry": (_POETRY, {"run": _POETRY}),
@@ -3169,6 +3178,8 @@ def starts(tokens: list[str], *, remote: bool = False) -> Started | None:
     places, strings, module, shell = _runner_walk(tokens, spec)
     if len(places) > STARTS_READINGS or len(strings) > STARTS_READINGS:
         raise _TooComplex
+    if stem == _OWN_CLI and not places:
+        return None
     return Started(tuple(tuple(tokens[p:]) for p in sorted(places) if p < len(tokens)),
                    tuple(strings), joined=shell, module=module, open_end=len(tokens) in places)
 
@@ -4457,7 +4468,10 @@ class _Walk:
                 self.progs.append(_Prog("", certain, (), True, replace))
             return
         word, args = tokens[0], tokens[1:]
-        self.progs.append(_Prog(word, certain, tuple(args), via_input, replace, literal, tuple(here)))
+        # Named so that no table knows it: the merge gate keeps its raw-line
+        # check for a program that may run what it is handed.
+        shown = f"{word} (its own CLI)" if _basename(word) == _OWN_CLI else word
+        self.progs.append(_Prog(shown, certain, tuple(args), via_input, replace, literal, tuple(here)))
         stem = _basename(word)
         if _PYTHON.fullmatch(stem) and _module_run(args):
             self.modules = True
@@ -5129,7 +5143,8 @@ def known_program(stem: str) -> bool:
     return (stem in _ALLOW_STEMS or stem in _NEVER_AUTO_STEMS or stem in _INTERPRETERS
             or stem in _ASKS_ON_ITS_OWN or stem in _ESCALATION or stem in _DESTRUCTION
             or stem in READER_HAZARDS or stem in _NO_HAZARD or stem in _WRAPPER_OPTS
-            or stem in _RUNNER_SPECS or stem in _REMOTE_OPTS or stem in _WRAPPERS
+            or (stem in _RUNNER_SPECS and stem != _OWN_CLI)
+            or stem in _REMOTE_OPTS or stem in _WRAPPERS
             or stem in protected_state._WRITERS or stem in protected_state._READERS
             or stem in protected_state._INTERPRETERS or stem in protected_state._SHELLS)
 

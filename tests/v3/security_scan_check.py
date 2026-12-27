@@ -1063,6 +1063,45 @@ class Deferral(Base):
         self.gate_result = resources.Gate(True)
         self.assertEqual(scanner.scan("fps").outcome, "scanned")
 
+    def test_no_turn_in_the_heavy_queue_defers_and_changes_nothing(self):
+        from contextlib import contextmanager
+        from jarvis.v3 import heavy
+
+        @contextmanager
+        def busy():
+            raise heavy.NoTurn('waiting for "film" (render)')
+            yield
+
+        self.gate_result = resources.Gate(True)
+        before = self.state_bytes()
+        scanner = self.scanner(turn=busy)
+        for outcome in (scanner.scan("fps", force=True), *scanner.tick()):
+            self.assertEqual((outcome.outcome, outcome.reason), ("deferred", 'waiting for "film" (render)'))
+        self.assertEqual((self.tools.calls, self.audit.calls, self.feed.posts), ([], [], []))
+        self.assertEqual(self.state_bytes(), before)
+
+    def test_the_turn_is_held_only_while_scanning_and_dropped_on_failure(self):
+        from contextlib import contextmanager
+        seen = []
+
+        @contextmanager
+        def turn():
+            seen.append("taken")
+            try:
+                yield
+            finally:
+                seen.append("dropped")
+
+        self.gate_result = resources.Gate(True)
+        scanner = self.scanner(turn=turn)
+        with patch.object(scanner, "_scan_repo", side_effect=OSError("disk")) as scan:
+            self.assertEqual(scanner.scan("fps", force=True).outcome, "error")
+        scan.assert_called_once()
+        self.assertEqual(seen, ["taken", "dropped"])
+        self.assertEqual(self.scanner(turn=turn).scan("fps", force=True).outcome, "scanned")
+        self.assertEqual(self.scanner(turn=turn).scan("fps").outcome, "not-due")
+        self.assertEqual(seen, ["taken", "dropped"] * 2)
+
 
 class Locking(Base):
     def test_a_held_lock_means_busy(self):

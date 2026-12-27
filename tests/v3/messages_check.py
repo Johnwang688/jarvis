@@ -23,6 +23,9 @@ from jarvis.v3.messages import Message, MessageService, thread_prompt
 from jarvis.v3.t3_client import Run, State, T3, T3Error
 from jarvis.v3.work import Ledger, Registry, WorkError, WorkService
 from jarvis.v3.work_watch import Watcher
+from jarvis.v3 import resources
+
+resources.start_gate = lambda: resources.Gate(True)     # these checks never read the PC
 
 
 class Prompt(unittest.TestCase):

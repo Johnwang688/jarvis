@@ -3,6 +3,9 @@ import unittest
 from unittest.mock import patch
 
 import messages_check as fixtures
+from jarvis.v3 import resources
+
+resources.start_gate = lambda: resources.Gate(True)     # these checks never read the PC
 
 
 class CompletionDelivery(unittest.TestCase):

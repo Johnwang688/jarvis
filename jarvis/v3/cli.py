@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+from contextlib import nullcontext
 from datetime import datetime
 import fcntl
 import getpass
@@ -22,7 +23,7 @@ import warnings
 from jarvis import config
 from jarvis.v2 import hud_install
 from windows.v3voice_problems import PROBLEMS, UNKNOWN
-from . import hud, switch
+from . import heavy, hud, switch
 from .daemon import Daemon, SERVICE_NAME
 
 
@@ -93,8 +94,9 @@ def restart(_args) -> int:
 def install(args) -> int:
     env = switch.default_env()
     try:
-        built = hud.install_hud(allow_dirty=args.allow_dirty)
-    except (hud_install.InstallRefused, OSError) as exc:
+        with getattr(env, "build_turn", nullcontext)():
+            built = hud.install_hud(allow_dirty=args.allow_dirty)
+    except (hud_install.InstallRefused, heavy.HeavyError, OSError) as exc:
         env.out(f"jarvis agent install: {exc}")
         return 1
     description = hud_install.describe(built)
@@ -816,6 +818,8 @@ def add_commands(sub, *, voice=True):
     agent_install = agent_sub.add_parser("install", help="install the v3 HUD and systemd user unit")
     agent_install.add_argument("--allow-dirty", action="store_true", help="install with uncommitted frontend changes")
     agent_install.set_defaults(func=install)
+
+    heavy.add_commands(sub)
 
     skills = sub.add_parser("learned", help="owner controls for learned skills")
     skills.set_defaults(func=learned)

@@ -17,10 +17,12 @@ still applies the resource gate.
 
 ## Pipeline
 
-1. **Resource gate** (`resources.py`): defer, never fail, when `MemAvailable` is under 6 GiB or Claude
-   usage is at or above 60% (or unknown). Every scanner and model process runs under
-   `systemd-run --user --scope -p MemoryMax=4G -p MemorySwapMax=0` with a timeout. The helper is meant
-   to be reused for thread starts later.
+1. **Resource gate** (`resources.py`): defer, never fail, when `MemAvailable` is under 6 GiB, Windows has
+   under 4 GiB free, C: has under 12 GiB free, or Claude usage is at or above 60% (or any of them is
+   unknown). While a repo is really scanned, the job holds a `tests` turn in the
+   [`jarvis heavy` queue](heavy-jobs.md); no turn also means deferred. Every scanner and model process runs under
+   `systemd-run --user --scope -p MemoryMax=4G -p MemorySwapMax=0` with a timeout. Coding-thread
+   starts use the same memory and disk gate.
 2. **Snapshot**: `git fetch` in the owner's repo (remote refs only), then a `--shared --no-checkout`
    clone at the pinned default-branch commit in a private work dir. The model's tree has no `.git`, no
    symlinks, no credential-named files, no vendor trees and no big files. The target's code is never run.

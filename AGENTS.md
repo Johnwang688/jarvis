@@ -260,12 +260,10 @@ summaries do not replace detailed matchers, exceptions or owner choices.
 
 ## Jarvis versioning
 
-`jarvis --version` and `jarvis -v` report the version from
-`jarvis/__init__.py`, which also supplies the package version. Start at
-`3.0.1`. For each commit, bump the patch for routine changes (for example,
-`3.0.1` to `3.0.2`). For a major change or a new feature, bump the minor
-and reset the patch to zero (for example, `3.0.1` to `3.1.0`). End the
-commit subject with the resulting version, as in `Fix CLI help (3.0.2)`.
+The version is in `jarvis/__init__.py` (`jarvis --version`). Each
+commit bumps the patch for routine changes, or for a major change or a new
+feature the minor, with patch zero (`3.0.2` to `3.1.0`). End the commit
+subject with it: `Fix CLI help (3.0.2)`.
 
 ## Testing and operating the checkout
 
@@ -280,6 +278,8 @@ In this WSL workflow, cap each test/build tree with
 worktree's PYTHONPATH/shared venv. Tests use temporary HOME/config,
 fake providers and ephemeral ports, never live 8402/8403/8405 or owner state.
 Browser tests need an isolated mock server; do not operate the live daemon.
+Start renders, big builds, full sweeps and agent batches with
+`jarvis heavy run --kind render|build|tests|agents -- CMD`.
 
 Under load, wait for the actual state, not a sleep. Measure with a clock
 suited to the path; keep active deadlines, pin guard-strength constants and
@@ -307,6 +307,7 @@ comparisons. The [old validation list](docs/notes/live-validation.md) is history
 | VEX build/device/project work | [VEX](docs/notes/vex.md) |
 | Loop/transcript contracts | [Invariant snapshot](docs/notes/invariants.md); active copy below |
 | Owner decisions | [Decision snapshot](docs/notes/decisions.md); active copy below |
+| Heavy jobs | [Notes](docs/notes/heavy-jobs.md) |
 | Suites and benchmark results | [Tests/benchmarks](docs/notes/testing-benchmarks.md) |
 | Routing, reasoning and models | [Models](docs/notes/models.md) |
 | Voice, avatars and older face | [Voice/face](docs/notes/voice-face.md) |

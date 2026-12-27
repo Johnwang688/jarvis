@@ -20,6 +20,9 @@ from jarvis.v3.voice.approving import VoiceApproving
 from jarvis.v3.voice.claude_brain import ClaudeVoiceBrain, STEP_LIMIT_REPLY
 from jarvis.v3.voice.turns import _approval_sentence
 from jarvis.v3.work import DELEGATE_PROMPT, WORKFLOW_PREAMBLE, Ledger, Registry, WorkError, WorkService
+from jarvis.v3 import resources
+
+resources.start_gate = lambda: resources.Gate(True)     # these checks never read the PC
 
 
 TASK = "Write the fixture tests."

@@ -664,13 +664,13 @@ class SessionService:
             ("Waiting on you", [f"{v.title} ({v.project})" for v in by["waiting"]]
              + [f"{_line(title, 120)}: {_line(text, 200)}" for title, text, _ in state.questions]),
             ("Stopped", [f"{v.title} ({v.status})" for v in by["stopped"]]),
-            ("Queued (low memory)", [f"{_line(e.title, 120)} ({_line(e.project)}) - {_line(e.reason, 200)}"
+            ("Queued (low memory or disk)", [f"{_line(e.title, 120)} ({_line(e.project)}) - {_line(e.reason, 200)}"
                                       for e in state.queued]),
             ("Failed to start", [f"{_line(e.title, 120)} - {_line(d, 200)}" for e, d, _ in state.failures]),
         ]
         lines += [f"{name}: {'; '.join(items)}" for name, items in sections if items]
         steps = [f"- {v.title}: {v.next_step}" for v in state.views]
-        steps += [f"- {_line(e.title, 120)}: Queued until memory frees up." for e in state.queued]
+        steps += [f"- {_line(e.title, 120)}: Queued until the PC has room." for e in state.queued]
         lines += ["Next:", *(steps or ["- Nothing running yet."])]
         return _clip("\n".join(lines), BRIEF_LIMIT)
 
@@ -725,7 +725,7 @@ class SessionService:
         if state.questions:
             return f"{_line(state.questions[0][0], 80)}: {_line(state.questions[0][1], 100)}"
         if state.queued:
-            return f"{_line(state.queued[0].title, 120)} is queued until memory frees up."
+            return f"{_line(state.queued[0].title, 120)} is queued until the PC has room."
         return ""
 
     def _supersede(self, feed_id, state, **fields):
@@ -818,7 +818,7 @@ class SessionService:
 
 
 def run_tick(*, work, feed, clock=time.time) -> str:
-    """The session job: start one queued start if memory allows, then update the open session's item."""
+    """The session job: start one queued start if the PC has room, then update the open session's item."""
     drain = getattr(work, "drain_queue", None)
     if callable(drain):
         try:

@@ -16,6 +16,12 @@ if sys.argv[1:2] == ["v4"] and (__name__ == "__main__" or sys.argv[0].endswith("
 
     sys.exit(v4_main(sys.argv[2:]))
 
+if sys.argv[1:2] == ["heavy"] and (__name__ == "__main__" or sys.argv[0].endswith("/jarvis")):
+    # The same here: a job may wait its turn for an hour, and should not hold those imports in memory meanwhile.
+    from .v3.heavy import main as heavy_main
+
+    sys.exit(heavy_main(sys.argv[1:]))
+
 import argparse
 import json
 import threading
