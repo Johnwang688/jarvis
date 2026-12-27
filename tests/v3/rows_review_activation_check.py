@@ -117,9 +117,14 @@ class RowsReview(e2e_window_check.Window):
         container = chips.bounding_box()
         bounds = chip.bounding_box()
         self.assertLessEqual(bounds["x"] + bounds["width"], container["x"] + container["width"] + 1)
+        self.assertGreaterEqual(bounds["y"], container["y"] - 1)
+        self.assertLessEqual(bounds["y"] + bounds["height"], container["y"] + container["height"] + 1)
         if recent:
-            scroll_w, client_w = chip.evaluate("el => [el.scrollWidth, el.clientWidth]")
+            # A squeezed chip still sits inside its row, so its text must fit the chip too.
+            scroll_w, client_w, scroll_h, client_h = chip.evaluate(
+                "el => [el.scrollWidth, el.clientWidth, el.scrollHeight, el.clientHeight]")
             self.assertLessEqual(scroll_w, client_w)
+            self.assertLessEqual(scroll_h, client_h)
 
     def test_row_news_due_chip_fits(self):
         self.check_chip(recent=False)
