@@ -1,7 +1,7 @@
 """Orchestrator-owned acceptance tests for K3 (implementers: do not edit; if one is wrong, stop and say why).
 
 Contract: jarvis/v3/budget.py
-  CAPS = {"reviewer": 40, "consolidate": 2, "planner": 24, "style": 2, "brief": 4}; DAILY_CAP = 60; USAGE_LIMIT = 75.0
+  CAPS = {"reviewer": 40, "consolidate": 2, "planner": 24, "style": 2, "brief": 4, "security": 12}; DAILY_CAP = 60; USAGE_LIMIT = 75.0
   Budget(path=None, *, usage, now=time.time, caps=None, daily_cap=None)      path defaults to config.V3_DIR / "budget.jsonl"
       usage() -> list[dict] | None      windows {"name", "used_percent", "resets_at"}; None, [] or an exception = unknown
   admit(job) -> Admission(ok: bool, reason: str, outcome: "ok"|"skipped-budget"|"skipped-usage", usage_pct: float|None, ticket: str|None)
@@ -75,7 +75,7 @@ class Base(unittest.TestCase):
 
 class Caps(Base):
     def test_defaults(self):
-        self.assertEqual(budget.CAPS, {"reviewer": 40, "consolidate": 2, "planner": 24, "style": 2, "brief": 4})
+        self.assertEqual(budget.CAPS, {"reviewer": 40, "consolidate": 2, "planner": 24, "style": 2, "brief": 4, "security": 12})
         self.assertEqual((budget.DAILY_CAP, budget.USAGE_LIMIT), (60, 75.0))
 
     def test_per_job_cap(self):

@@ -145,6 +145,14 @@ class PhonePage(unittest.TestCase):
                 self.assertEqual(self.page.evaluate("innerWidth"), VIEW["width"])
                 self.assertLessEqual(self.page.evaluate("document.documentElement.scrollWidth"), VIEW["width"])
                 self.assertLessEqual(self.page.evaluate("document.documentElement.scrollHeight"), VIEW["height"])
+                # A just-pressed button is scaled down until its release transition ends. The
+                # deadline lets the strict measurement below fail a button that stays short.
+                self.page.evaluate("""async () => {
+                    const deadline = performance.now() + 2000;
+                    while (performance.now() < deadline && (document.querySelector("button:active")
+                        || document.getAnimations().some((a) => a instanceof CSSTransition && a.playState === "running")))
+                        await new Promise(requestAnimationFrame);
+                }""")
                 short = self.page.locator("button:visible, summary:visible, textarea:visible").evaluate_all(
                     "(nodes) => nodes.filter(node => node.getBoundingClientRect().height < 44).map(node => node.textContent)"
                 )

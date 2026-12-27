@@ -20,6 +20,8 @@ LOGIN_VERIFY = "/m/api/login/verify"
 FEED_ANSWER = "/m/api/feed/answer"
 APPROVAL_ANSWER = "/m/api/approvals/answer"
 DENIED_ENTRY = {**VAULT_ENTRY, "name": "fixture-denied"}
+# Chromium counts a second tap within 500 ms as a double click.
+DOUBLE_TAP_MS = 600
 
 
 class PhonePasskey(unittest.TestCase):
@@ -161,7 +163,8 @@ class PhonePasskey(unittest.TestCase):
 
     def expect_tabs(self):
         tabs = self.page.get_by_role("tablist", name="Dashboard").get_by_role("tab")
-        self.expect(tabs).to_have_text(["Feed", "Chat", "Work"])
+        # Chat's text also holds its badge and the screen-reader count while a decision is open.
+        self.expect(tabs).to_have_text(["Feed", re.compile(r"^Chat(11 open decision)?$"), "Work"])
         self.assertEqual(self.page.evaluate("[innerWidth, innerHeight]"), [VIEW["width"], VIEW["height"]])
 
     def expect_lock(self, locked):
@@ -206,7 +209,10 @@ class PhonePasskey(unittest.TestCase):
         self.expect_tabs()
         self.page.reload()
         self.expect_tabs()
-        self.expect(self.page.get_by_role("article", name=brief["ask"], exact=True)).to_be_visible()
+        chat = self.page.get_by_role("tab", name="Chat 1 open decision", exact=True)
+        self.expect(chat.locator(".phone-badge")).to_have_text("1")
+        feed = self.page.get_by_role("tabpanel", name="Feed")
+        self.expect(feed.get_by_role("article", name=brief["ask"], exact=True)).to_have_count(0)
         self.shot("dashboard")
 
     def post_decision(self, question):
@@ -216,8 +222,12 @@ class PhonePasskey(unittest.TestCase):
         })
 
     def open_decision(self, brief):
-        card = self.page.get_by_role("article", name=brief["ask"], exact=True)
-        card.get_by_role("button", name=brief["ask"], exact=True).tap()
+        self.page.get_by_role("tab", name=re.compile(r"^Chat")).tap()
+        card = self.page.get_by_role("tabpanel", name="Chat").get_by_role("article", name=brief["ask"], exact=True)
+        row = card.get_by_role("button", name=brief["ask"], exact=True)
+        self.expect(row).to_have_attribute("aria-expanded", "false")
+        self.expect(card.get_by_role("button", name=re.compile(r"Approve|Unlock"))).to_have_count(0)
+        row.tap()
         return card
 
     def unlock_from(self, card):
@@ -275,14 +285,21 @@ class PhonePasskey(unittest.TestCase):
         self.assertEqual(self.model.steps, [])
 
     def restart(self):
+        from jarvis.v3.feed import Feed
+
         brief = self.post_decision("Review the second fixture?")
         self.page.reload()
+        answered = list(self.answers)
         self.unlock_from(self.open_decision(brief))
         self.daemon.stop()
         self.start_daemon(self.model)
         self.page.reload()
         self.expect_tabs()
         self.expect_lock(True)
+        # Unlocking alone must not have answered the second decision.
+        self.expect(self.page.get_by_role("tab", name="Chat 1 open decision", exact=True)).to_be_visible()
+        self.assertEqual(Feed(self.feed.root).get(brief["id"])["state"], "open")
+        self.assertEqual(self.answers, answered)
 
     def sign_out(self):
         (session,) = self.context.cookies(ORIGIN)
@@ -311,11 +328,13 @@ class PhonePasskey(unittest.TestCase):
         self.assertEqual(self.answers, [])
         self.assertEqual(Feed(self.feed.root).get(brief["id"])["state"], "open")
         self.shot("unlocked")
+        # A person meets a passkey prompt here; the virtual one is instant and the card drops a double tap.
+        self.page.wait_for_timeout(DOUBLE_TAP_MS)
         with self.page.expect_response(ORIGIN + FEED_ANSWER) as approved:
             card.get_by_role("button", name="Approve", exact=True).tap()
         self.assertEqual(approved.value.status, 200)
-        recent = self.page.get_by_role("region", name="Recent")
-        self.expect(recent.get_by_role("article", name=brief["ask"]).get_by_text("Approved", exact=True)).to_be_visible()
+        self.expect(self.page.get_by_role("article", name=brief["ask"], exact=True)).to_have_count(0)
+        self.expect(self.page.get_by_role("tab", name=re.compile(r"^Chat")).locator(".phone-badge")).to_have_count(0)
         self.assertEqual(Feed(self.feed.root).get(brief["id"])["state"], "approved")
 
         self.answer_tool_cards()
