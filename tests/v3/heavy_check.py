@@ -529,10 +529,17 @@ class Turns(Base):
         second = self.start("build", self.span(0), label="second")
         self.until(lambda: self.is_waiting("second"), "the second waits")
         self.assertFalse(self.is_running("first")["being_stopped"])
+        guardian = next(int(name) for name in os.listdir("/proc") if name.isdigit()
+                        and (heavy._stat(name) or [0])[0] == first.pid
+                        and Path(f"/proc/{name}/comm").read_text() == "turn-guardian\n")
+        os.kill(guardian, signal.SIGSTOP)       # so the job is still there while we look
+        self.addCleanup(lambda: self.gone(guardian) or os.kill(guardian, signal.SIGCONT))
         first.kill()
+        first.wait()
         self.assertTrue(self.is_running("first")["being_stopped"])
         self.assertRegex(self.heavy("status").stdout, r'"first" \(build\), runner pid \d+ is dead: the job is being stopped, '
                                                       r"since .* holds")
+        os.kill(guardian, signal.SIGCONT)
         self.finish(second)
         self.assertTrue(all(map(self.gone, pids)))
         self.assert_clean()
