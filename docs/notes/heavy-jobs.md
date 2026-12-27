@@ -13,7 +13,8 @@ Tests: `tests/v3/heavy_check.py`.
   returns its exit status (128+n for a signal). It gives up after 60 minutes unless told otherwise, with exit
   75 and the reason, and CMD is not started. The time counts from the start of the command; the first look at the
   PC always counts, so `--max-wait 0` works. 126/127: CMD could not be started.
-- `jarvis heavy status [--json]` shows the readings, what runs and holds what, and who waits, in order, and why.
+- `jarvis heavy status [--json]` shows the readings, what runs and holds what, and who waits, in order, and why. The pid is
+  that of `heavy run`, not of CMD; if it is dead, the job is shown as being stopped.
 
 `--windows-gib`, `--linux-gib` and `--disk-gib` replace a kind's needs for one job. `--help` lists the needs, the
 limits and the exit codes from the tables in the code.
@@ -93,6 +94,7 @@ behind it too, and nothing is allowed because of it (`jarvis/rules.py`, `_HEAVY_
 - Our render takes a lent lock back when the script is done with it, but an outside render that was already in line for
   that lock may get in between.
 - Processes that CMD moves to a session of their own (`setsid`) are not stopped with it.
+- Killing the runner and its `turn-guardian` together, but not CMD, leaves CMD running without a turn.
 - On a machine without `/mnt/c` every kind but `light` waits, unless the Windows and C: needs are set to 0.
 
 `JARVIS_HEAVY_DIR` moves the queue (and its render locks) to another private folder; no lock file outside it is

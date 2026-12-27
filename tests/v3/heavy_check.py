@@ -344,8 +344,10 @@ class Answers(Base):
                                                                 else "no check"))
             for row in (heavy.FLOOR, heavy.ROOMY):
                 self.assertRegex(shown, r"\s+".join(map(str, row.values())))
-            for words in ("75", "60 minutes", "--kind build", "GiB"):
-                self.assertIn(words, shown)
+            for words in ("75", "60 minutes", "--kind build", "GiB", "Renders run one at a time",
+                          "on top of what both jobs need", "full test sweep", "several agents", "lint", "seconds to end before",
+                          "`heavy run` inside a job takes a turn of its own"):
+                self.assertIn(words, " ".join(shown.split()))
 
     def test_test_readings_are_refused_with_the_real_folder(self):
         for folder in (None, f"/tmp/jarvis-heavy-{os.getuid()}", f"/tmp/../tmp/jarvis-heavy-{os.getuid()}"):
@@ -413,7 +415,7 @@ class Turns(Base):
         self.until(lambda: self.is_waiting("second"), "the second render waits")
         self.finish(self.start("tests", "true"), self.start("light", "true"))
         shown = self.heavy("status").stdout
-        self.assertRegex(shown, r'"film" \(render\), pid \d+, since \d\d:\d\d \(\d+ min\), holds the graphics card, 1\.5 GiB')
+        self.assertRegex(shown, r'"film" \(render\), runner pid \d+, since \d\d:\d\d \(\d+ min\), holds the graphics card, 1\.5 GiB')
         self.assertRegex(shown, r'1\. "second" \(render\), since .*: waiting for "film" \(render\)')
         film.terminate()
         self.finish(film, code=143)
@@ -526,7 +528,11 @@ class Turns(Base):
         pids = [self.pid_from("pid"), self.pid_from("child")]
         second = self.start("build", self.span(0), label="second")
         self.until(lambda: self.is_waiting("second"), "the second waits")
+        self.assertFalse(self.is_running("first")["being_stopped"])
         first.kill()
+        self.assertTrue(self.is_running("first")["being_stopped"])
+        self.assertRegex(self.heavy("status").stdout, r'"first" \(build\), runner pid \d+ is dead: the job is being stopped, '
+                                                      r"since .* holds")
         self.finish(second)
         self.assertTrue(all(map(self.gone, pids)))
         self.assert_clean()

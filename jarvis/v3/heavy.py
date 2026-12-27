@@ -111,6 +111,11 @@ class Job:
     stuck: bool = False
 
     @property
+    def orphaned(self):
+        """Its runner is dead, so the guardian is stopping it. A pid of another sandbox says nothing here."""
+        return self.pid_space == os.readlink("/proc/self/ns/pid") and _stat(self.pid) is None
+
+    @property
     def title(self):
         return f'"{self.label}" ({self.kind})' if self.label else f"this {self.kind} job"
 
@@ -744,15 +749,16 @@ def _status(place, args):
     if args.json:
         print(json.dumps({
             **_as_json(place, readings), "outside_render": readings.outside or None,
-            "running": [{"id": job.id, "label": job.label, "kind": job.kind, "pid": job.pid, "since": job.started,
-                         "holds": holds(job)} for job in running],
-            "waiting": [{"id": job.id, "label": job.label, "kind": job.kind, "pid": job.pid, "since": job.since,
-                         "why": why(job)} for job in waiting]}))
+            "running": [{"id": job.id, "label": job.label, "kind": job.kind, "runner_pid": job.pid,
+                         "being_stopped": job.orphaned, "since": job.started, "holds": holds(job)} for job in running],
+            "waiting": [{"id": job.id, "label": job.label, "kind": job.kind, "runner_pid": job.pid,
+                         "since": job.since, "why": why(job)} for job in waiting]}))
         return 0
     print(f"{place.note}Free now, in GiB:", *_reading_lines(readings), sep="\n")
     print("Running:" if running else "Running: nothing.")
     for job in running:
-        print(f"  {job.title}, pid {job.pid}, since {since(job.started)}, holds {', '.join(holds(job))}")
+        print(f"  {job.title}, runner pid {job.pid}{' is dead: the job is being stopped' if job.orphaned else ''}, "
+              f"since {since(job.started)}, holds {', '.join(holds(job))}")
     if readings.outside:
         print(f"  {readings.outside}")
     print("Waiting, in order:" if waiting else "Waiting: nothing.")
@@ -789,10 +795,14 @@ def _facts():
     yield row("Must stay free after that", FLOOR.values())
     yield row("Left to start next to another job", ROOMY.values())
     yield f"""\
-A render also needs {GRAPHICS_FLOOR} GiB of free graphics memory. --windows-gib, --linux-gib and
---disk-gib replace a kind's needs. `check` assumes --kind {CHECK_KIND}. `run` waits up to
-{MAX_WAIT_MIN} minutes (--max-wait). A job that asks for more than is free now keeps its place
-in the line on purpose: small jobs would starve it.
+What is left next to another job comes on top of what both jobs need.
+Kinds: build is a big build, tests a full test sweep, agents a batch of several agents,
+light a lint or a single test file. Renders run one at a time and also need {GRAPHICS_FLOOR} GiB of
+free graphics memory. --windows-gib, --linux-gib and --disk-gib replace a kind's needs.
+`check` assumes --kind {CHECK_KIND}. `run` waits up to {MAX_WAIT_MIN} minutes (--max-wait). A job that asks
+for more than is free now keeps its place in the line on purpose: small jobs would starve it.
+`heavy run` inside a job takes a turn of its own, and never waits for the job it is in.
+A stopped or killed job gets {GRACE_S} seconds to end before it is killed for good.
 Exit status: 0 go, or CMD's own (128+n: signal n). {EXIT_WAIT} wait, or no turn in time: CMD was
 not started. 2 refused: bad options, or a job that can never fit this PC. 126 or 127:
 CMD could not be started."""
@@ -822,8 +832,7 @@ def add_commands(sub):
         for name, title in NAMES.items():
             parser.add_argument(f"--{name}-gib", type=_number, metavar="GiB", help=f"{title} this job needs")
     run.add_argument("--max-wait", type=_number, default=MAX_WAIT_MIN, metavar="MINUTES",
-                     help="give up after this long, joining the line included; 0 means don't wait. A job that asks for more "
-                          "than is free now keeps its place on purpose")
+                     help="give up after this long, joining the line included; 0 means don't wait")
     run.add_argument("words", nargs=argparse.REMAINDER, metavar="-- CMD ARGS")
     for parser in (check, status):
         parser.add_argument("--json", action="store_true")
