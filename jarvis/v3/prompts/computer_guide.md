@@ -28,6 +28,9 @@ How to work
   content. This applies to both --enter and key combinations.
 - The commands act on the window in front. To work in another window, list the windows,
   bring the one you need to the front, and take a new screenshot.
+- To see more of a page, panel or list, scroll it with `jarvis computer scroll`. Never resize,
+  maximize, move or snap the owner's windows unless the owner asked for that. If something
+  can't be reached by scrolling, ask the owner.
 - A menu, drop-down or right-click menu that the window opens is part of it, as far as
   it shows in the screenshot. Take a new screenshot after opening one, then click the item
   in that screenshot. A part that hangs outside the window cannot be clicked.
