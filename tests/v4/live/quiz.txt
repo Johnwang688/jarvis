@@ -1,0 +1,9 @@
+Take the 20-question quiz that is open in the browser on my PC, timed.
+
+1. Call message_thread on thread THREAD_ID with the message: QUIZ START Jarvis v4
+2. Use only the screen tools. Read every question from screenshots. Don't use dev tools, view-source or another address.
+3. Answer all 20 questions once and remember how many were right the first time. Then retry the misses until all 20 are right, ending on the confirmation page.
+4. Take one separate screenshot of the confirmation page.
+5. Call message_thread on the same thread with the message: QUIZ DONE NN/20 retries=R
+   NN is the first-time score in two digits. R is how many retry rounds it took, 0 if none.
+6. Tell me the score.
