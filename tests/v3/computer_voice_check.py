@@ -23,6 +23,9 @@ from jarvis.v3.voice.claude_brain import ClaudeVoiceBrain
 from jarvis.v3.voice.installation import HelperUnavailable
 from jarvis.v3.work import DELEGATE_DAILY_LIMIT, Ledger, Registry, WorkError, WorkService
 from jarvis.v3.work_watch import Notice
+from jarvis.v3 import resources
+
+resources.start_gate = lambda: resources.Gate(True)     # these checks never read the PC
 
 
 TASK = "Read the title of the front window."

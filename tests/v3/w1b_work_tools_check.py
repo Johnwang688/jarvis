@@ -13,6 +13,9 @@ from jarvis import tools
 from jarvis.v3 import fastpath, t3_client
 from jarvis.v3.approval_card import CARD_TEXT_LIMIT, build_card
 from jarvis.v3.work import WORKFLOW_PREAMBLE, Ledger, Registry, WorkError, WorkService
+from jarvis.v3 import resources
+
+resources.start_gate = lambda: resources.Gate(True)     # these checks never read the PC
 
 
 def hud_cards():

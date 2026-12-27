@@ -11,6 +11,9 @@ from jarvis.v3.daemon import Daemon
 from jarvis.v3.jobs import default_jobs
 from jarvis.v3.policy import set_rule
 from jarvis.v3.proposals import ProposalStore
+from jarvis.v3 import resources
+
+resources.start_gate = lambda: resources.Gate(True)     # these checks never read the PC
 
 
 class ExecutorReview(unittest.TestCase):

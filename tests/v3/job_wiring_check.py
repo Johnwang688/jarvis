@@ -18,6 +18,9 @@ from jarvis import config, google_auth
 from jarvis.v3 import consolidate, daemon, jobs
 from jarvis.v3.index import Index
 from jarvis.v3.ingest import gmail, transcripts
+from jarvis.v3 import resources
+
+resources.start_gate = lambda: resources.Gate(True)     # these checks never read the PC
 
 
 GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"

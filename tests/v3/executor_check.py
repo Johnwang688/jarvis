@@ -25,6 +25,9 @@ from jarvis.v3.policy import Policy, set_rule
 from jarvis.v3.proposals import Draft, ProposalStore, action_sha256
 from jarvis.v3.t3_client import Run
 from jarvis.v3.work import WORKFLOW_PREAMBLE, Ledger, Registry, WorkService
+from jarvis.v3 import resources
+
+resources.start_gate = lambda: resources.Gate(True)     # these checks never read the PC
 
 
 MARKER = "fake private thread brief marker"

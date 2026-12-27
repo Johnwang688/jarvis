@@ -37,7 +37,7 @@ _NEWS = {
     "calendar_disconnected": "Google Calendar is not connected.",
     "calendar_past": "The calendar block's start time has passed.",
     "vault_blocked": "The vault note was blocked by the content scanner.",
-    "memory": "The computer is low on memory, so the thread was not started.",
+    "memory": "The computer is low on memory or disk space, so the thread was not started.",
     "failed": "The proposal could not be completed.",
     "unknown": "The action may or may not have run before the executor stopped.",
 }

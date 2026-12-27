@@ -158,7 +158,7 @@ class Thread:
 
 @dataclass(frozen=True)
 class QueuedStart:
-    """A coding-thread start held back because memory was low (SM-1)."""
+    """A coding-thread start held back because memory or disk space was low (SM-1)."""
     id: str
     kind: str
     title: str
@@ -176,7 +176,7 @@ class QueueEvent:
 
 
 class StartQueued(WorkError):
-    """The start was queued until memory frees up. The text is safe to show to the owner."""
+    """The start was queued until the PC has room. The text is safe to show to the owner."""
 
     def __init__(self, message: str, entry: QueuedStart):
         super().__init__(message)
@@ -791,7 +791,7 @@ def _queued(row):
 
 
 class StartQueue:
-    """Coding-thread starts held back for memory: one private file, oldest first.
+    """Coding-thread starts held back for memory or disk space: one private file, oldest first.
 
     Taking an entry removes it before its replay is tried, so a crash in the middle of a start can lose
     the entry. The last failed replays are kept for the session brief."""
@@ -974,12 +974,12 @@ class WorkService:
         return self.current_project(plan["project"])
 
     def _hold_for_memory(self, kind, payload, title, project):
-        """Queue the start and raise StartQueued when memory is below the floor."""
-        gate = (self._memory_gate or resources.memory_gate)()
+        """Queue the start and raise StartQueued when the PC is short of memory or disk space."""
+        gate = (self._memory_gate or resources.start_gate)()
         if gate.ok:
             return
         entry = self._queue.add(kind, payload, title=title, project=project, reason=gate.reason)
-        raise StartQueued(f'Queued: {gate.reason}. Jarvis will start "{title}" when memory frees up.', entry)
+        raise StartQueued(f'Queued: {gate.reason}. Jarvis will start "{title}" when the PC has room.', entry)
 
     def queued_starts(self) -> list[QueuedStart]:
         return self._queue.list()
@@ -991,11 +991,11 @@ class WorkService:
         return self._queue.failures()
 
     def drain_queue(self) -> QueueEvent | None:
-        """Start the oldest queued start when memory allows. A replay that cannot start is recorded, not raised."""
+        """Start the oldest queued start when the PC has room. A replay that cannot start is recorded, not raised."""
         waiting = self._queue.list()
         if not waiting:
             return None
-        gate = (self._memory_gate or resources.memory_gate)()
+        gate = (self._memory_gate or resources.start_gate)()
         if not gate.ok:
             return QueueEvent(waiting[0], "waiting", None, gate.reason)
         taken = self._queue._take()

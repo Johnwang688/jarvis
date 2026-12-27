@@ -8,7 +8,7 @@ import stat
 from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from a4_acceptance_check import World
 from jarvis import config, protected_state
@@ -517,6 +517,31 @@ class Cli(unittest.TestCase):
             env, unit_path=home / ".config/systemd/user/jarvis-agent.service",
             python=str(repo / ".venv/bin/python"), repo=repo,
         )
+
+    def test_agent_install_builds_only_with_a_turn(self):
+        from contextlib import contextmanager
+        from jarvis.v3 import heavy
+
+        events, env = [], World().env()
+
+        @contextmanager
+        def turn():
+            events.append("turn")
+            yield
+            events.append("dropped")
+        env.build_turn = turn
+        with (patch.object(switch, "default_env", return_value=env),
+              patch.object(hud, "install_hud", side_effect=lambda **_: events.append("build") or Build("b", Path("/x"), {})),
+              patch.object(switch, "install_unit", side_effect=lambda *_a, **_k: events.append("unit") or 0)):
+            self.assertEqual(cli.main(["agent", "install"]), 0)
+            self.assertEqual(events, ["turn", "build", "dropped", "unit"])
+            events.clear()
+            env.build_turn = Mock(side_effect=heavy.NoTurn("couldn't read free Windows memory"))
+            self.assertEqual(cli.main(["agent", "install"]), 1)
+            self.assertEqual(events, [])
+        with patch.object(heavy, "turn") as real:
+            switch.default_env().build_turn()
+        self.assertEqual((real.call_args.args[0], real.call_args.kwargs["max_wait_s"]), ("build", 600))
 
     def test_hud_switches_only_when_v3_is_active_and_stops_on_failure(self):
         from jarvis import __main__ as main

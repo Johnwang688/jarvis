@@ -4,6 +4,9 @@ from unittest.mock import Mock
 
 import messages_check as fixtures
 from jarvis.v3 import daily_briefs
+from jarvis.v3 import resources
+
+resources.start_gate = lambda: resources.Gate(True)     # these checks never read the PC
 
 
 class WriterOutput(unittest.TestCase):

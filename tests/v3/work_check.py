@@ -17,6 +17,9 @@ from unittest.mock import Mock, call, patch
 from jarvis import config
 from jarvis.v3 import cli, t3_client, work
 from jarvis.v3.work import Ledger, Project, Registry, Thread, WorkError, WorkService
+from jarvis.v3 import resources
+
+resources.start_gate = lambda: resources.Gate(True)     # these checks never read the PC
 
 
 class Work(unittest.TestCase):

@@ -7,6 +7,9 @@ from unittest.mock import Mock, patch
 
 from jarvis import config
 from jarvis.v3 import t3_client, work
+from jarvis.v3 import resources
+
+resources.start_gate = lambda: resources.Gate(True)     # these checks never read the PC
 
 
 class WorkBoundaries(unittest.TestCase):

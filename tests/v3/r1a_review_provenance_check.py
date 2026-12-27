@@ -12,7 +12,10 @@ from jarvis.v3.t3_client import Run
 from jarvis.v3.tools.calendar import CalendarTools
 from jarvis.v3.tools.skills import SkillTools
 from jarvis.v3.work import Ledger, Registry, WorkService
+from jarvis.v3 import resources
 from w1b_acceptance_check import Base, START
+
+resources.start_gate = lambda: resources.Gate(True)     # these checks never read the PC
 
 
 class Provenance(Base):

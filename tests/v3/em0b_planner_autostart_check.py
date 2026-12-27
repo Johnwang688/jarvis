@@ -22,6 +22,9 @@ from jarvis.v3.messages import MessageService
 from jarvis.v3.policy import Policy
 from jarvis.v3.proposals import CAPS, ProposalError, ProposalStore
 from jarvis.v3.t3_client import Run
+from jarvis.v3 import resources
+
+resources.start_gate = lambda: resources.Gate(True)     # these checks never read the PC
 
 
 def started_key(pid):

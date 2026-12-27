@@ -1,6 +1,7 @@
 """Owner operations for switching the systemd user service between v2 and v3."""
 
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.client import HTTPConnection, HTTPException
@@ -17,6 +18,7 @@ import tempfile
 import time
 
 from jarvis import config
+from . import heavy
 from .daemon import SERVICE_NAME
 
 V2_UNIT = "jarvis-daemon2"
@@ -42,6 +44,8 @@ class Env:
     clock: Callable[[], float]
     sleep: Callable[[float], None]
     out: Callable[[str], None]
+    # Held around the HUD build. Only the real environment waits for a turn; tests never look at the PC.
+    build_turn: Callable[[], AbstractContextManager] = nullcontext
 
 
 def _is_v3(status: dict | None) -> bool:
@@ -112,7 +116,8 @@ def _run_systemctl(*args: str) -> CompletedProcess:
 
 def default_env() -> Env:
     return Env(_run_systemctl, _read_v2_status, _read_v3_status, _port_free,
-               time.monotonic, time.sleep, print)
+               time.monotonic, time.sleep, print,
+               lambda: heavy.turn("build", "HUD build", max_wait_s=600, say=print))
 
 
 class SwitchError(RuntimeError):
