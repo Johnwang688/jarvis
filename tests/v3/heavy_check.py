@@ -23,7 +23,7 @@ from jarvis import rules
 from jarvis.v3 import heavy, resources
 
 ROOT = Path(__file__).resolve().parents[2]
-PLENTY = {"windows_gb": 30, "linux_gb": 40, "disk_gb": 90, "vram_gb": 8}
+PLENTY = {"windows_gib": 30, "linux_gib": 40, "disk_gib": 90, "vram_gib": 8}
 GIB = 1024**3
 # The real program with shorter waits: polls every 0.2 s, gives a stopped job 1 s instead of 10.
 PROGRAM = "import sys\nfrom jarvis.v3 import heavy\nheavy.POLL_S, heavy.GRACE_S = 0.2, 1\nsys.exit(heavy.main(sys.argv[1:]))"
@@ -54,7 +54,7 @@ class Rules(unittest.TestCase):
                 self.assertTrue(self.judge(room(**{name: at}), [], job("a")).go)
                 verdict = self.judge(room(**{name: at - 0.1}), [], job("a"))
                 self.assertFalse(verdict.go)
-                self.assertIn(f"only {at - 0.1:.1f} GB of {heavy.NAMES[name]} is free", verdict.reason)
+                self.assertIn(f"only {at - 0.1:.1f} GiB of {heavy.NAMES[name]} is free", verdict.reason)
 
     def test_an_unknown_reading_waits_only_for_the_kinds_that_need_it(self):
         for name, words in (("windows", "couldn't read free Windows memory"), ("linux", "couldn't read free Linux memory"),
@@ -75,6 +75,14 @@ class Rules(unittest.TestCase):
         self.assertIn("Linux memory", verdict.reason)
         # The same amount is enough for a job that runs alone.
         self.assertTrue(self.judge(room(linux=13.9), [], job("a")).go)
+
+    def test_the_reasons_say_how_much_would_be_enough_and_do_not_read_alike(self):
+        verdicts = self.judge(room(windows=7.5, linux=13), [running("first")], job("big", seq=1),
+                              job("small", "tests", 2, linux=1))
+        self.assertIn('waiting for "first" (build): running next to it takes 14.0 GiB of free Linux memory, and 13.0 GiB '
+                      'is free', verdicts["big"].reason)
+        self.assertEqual(verdicts["small"].reason, 'waiting for "first" (build): running next to it takes 8.0 GiB of free '
+                         'Windows memory, and 7.5 GiB is free; behind "big" (build) in the line for Linux memory')
 
     def test_memory_a_running_job_has_not_taken_yet_is_kept_for_it(self):
         self.assertFalse(self.judge(room(linux=13), [running("first")], job("a")).go)
@@ -112,8 +120,20 @@ class Rules(unittest.TestCase):
         self.assertFalse(self.judge(room(linux=10), [batch], job("a")).go)
         self.assertTrue(self.judge(room(linux=10), [batch], job("a", parents=["batch"])).go)
         self.assertFalse(self.judge(room(linux=7.9), [batch], job("a", parents=["batch"])).go)
-        film = running("film", "render")
-        self.assertTrue(self.judge(room(outside="", graphics=0), [film], job("r", "render", parents=["film"])).go)
+
+    def test_renders_inside_one_render_take_turns_and_need_graphics_memory(self):
+        film, one, two = running("film", "render"), *(job(name, "render", seq, ["film"])
+                                                      for seq, name in enumerate(("one", "two"), 1))
+        self.assertTrue(self.judge(room(graphics=3), [film], one).go)
+        verdicts = self.judge(room(), [film], one, two)
+        self.assertEqual((verdicts["one"].go, verdicts["two"].go), (True, False))
+        self.assertIn('waiting for "one" (render)', self.judge(room(), [film, running("one", "render", ["film"])],
+                                                                two).reason)
+        # The one that runs can start a render of its own, and that one waits for neither of them.
+        inner = job("inner", "render", 3, ["one", "film"])
+        self.assertTrue(self.judge(room(), [film, running("one", "render", ["film"])], inner).go)
+        self.assertIn("only 2.9 GiB of graphics memory", self.judge(room(graphics=2.9), [film], one).reason)
+        self.assertIn("couldn't read free graphics memory", self.judge(room(graphics=None), [film], one).reason)
 
     def test_a_nested_job_does_not_wait_behind_the_queue_its_parent_holds_up(self):
         verdicts = self.judge(room(linux=10), [running("batch", "agents")], job("queued", seq=1),
@@ -165,10 +185,18 @@ class Readings(unittest.TestCase):
         self.assertIsNone(resources.drive_available_bytes("/no/such/place"))
         self.assertGreater(resources.drive_available_bytes("/"), 0)
 
+    def test_the_totals(self):
+        self.assertEqual(resources.windows_total_bytes(run=self.fake((0, b"4194304\r\n"))), 4 * GIB)
+        self.assertIn("TotalVisibleMemorySize", self.calls[0][-1])
+        self.assertEqual(resources.windows_total_bytes(run=self.fake((1, b""), (0, b"4294967296\r\n"))), 4 * GIB)
+        self.assertGreater(resources.mem_total_bytes(), resources.mem_available_bytes())
+        self.assertGreater(resources.drive_total_bytes("/"), resources.drive_available_bytes("/"))
+        self.assertIsNone(resources.drive_total_bytes("/no/such/place"))
+
     def test_the_start_gate_wants_all_three_and_defers_on_unknown(self):
         ok = resources.Gate(True)
-        for windows, drive, words in ((4 * GIB, 12 * GIB, ""), (4 * GIB - 1, 12 * GIB, "of Windows memory free, need 4.0 GB"),
-                                      (4 * GIB, 11 * GIB, "only 11.0 GB of space on C: free, need 12.0 GB"),
+        for windows, drive, words in ((4 * GIB, 12 * GIB, ""), (4 * GIB - 1, 12 * GIB, "of Windows memory free, need 4.0 GiB"),
+                                      (4 * GIB, 11 * GIB, "only 11.0 GiB of space on C: free, need 12.0 GiB"),
                                       (None, 12 * GIB, "couldn't read free Windows memory"),
                                       (4 * GIB, None, "couldn't read free space on C:")):
             with self.subTest(words=words), patch.object(resources, "memory_gate", return_value=ok):
@@ -255,9 +283,9 @@ class Answers(Base):
         done = self.heavy("check")
         self.assertEqual(done.returncode, 0, done)
         self.assertRegex(done.stdout, r"\AGO: TEST READINGS: ")
-        for key, low, title in (("windows_gb", 3.9, "Windows memory"), ("linux_gb", 7, "Linux memory"),
-                                ("disk_gb", 12, "space on C:")):
-            for value, words in ((low, f"only {low:.1f} GB of {title} is free"), (None, f"couldn't read free {title}"),
+        for key, low, title in (("windows_gib", 3.9, "Windows memory"), ("linux_gib", 7, "Linux memory"),
+                                ("disk_gib", 12, "space on C:")):
+            for value, words in ((low, f"only {low:.1f} GiB of {title} is free"), (None, f"couldn't read free {title}"),
                                  ("lots", f"couldn't read free {title}")):
                 with self.subTest(key=key, value=value):
                     self.readings(**{key: value})
@@ -274,12 +302,50 @@ class Answers(Base):
         self.assertEqual(list(self.queue.glob("*.job")), [])
 
     def test_json_and_overrides(self):
-        self.readings(linux_gb=10)
-        row = json.loads(self.heavy("check", "--json", "--linux-gb", "7").stdout)
-        self.assertEqual((row["go"], row["needs_gb"]["linux"], row["test_readings"]), (False, 7, True))
-        self.assertEqual(row["limits_gb"]["must_stay_free"], {"windows": 3, "linux": 4, "disk": 11, "graphics": 3})
+        self.readings(linux_gib=10)
+        row = json.loads(self.heavy("check", "--json", "--linux-gib", "7").stdout)
+        self.assertEqual((row["go"], row["needs_gib"]["linux"], row["test_readings"]), (False, 7, True))
+        self.assertEqual(row["limits_gib"]["must_stay_free"], {"windows": 3, "linux": 4, "disk": 11, "graphics": 3})
         for bad in ("nan", "-1", "inf", "x"):
-            self.assertEqual(self.heavy("check", f"--linux-gb={bad}").returncode, 2)
+            self.assertEqual(self.heavy("check", f"--linux-gib={bad}").returncode, 2)
+
+    def test_a_bad_number_is_named_in_plain_words(self):
+        for bad in ("abc", "-1"):
+            done = self.heavy("check", f"--windows-gib={bad}")
+            self.assertEqual(done.returncode, 2)
+            self.assertNotIn("_number", done.stderr)
+            self.assertIn(f"must be a number, 0 or more, not '{bad}'", done.stderr)
+
+    def test_a_job_that_can_never_fit_is_refused_and_takes_no_place(self):
+        self.readings(windows_total_gib=31.7, linux_total_gib=21.5, disk_total_gib=100)
+        for option, amount, words in (
+                ("linux", 100, "100.0 GiB of Linux memory and 4.0 GiB must stay free, but the PC has 21.5 GiB"),
+                ("windows", 40, "40.0 GiB of Windows memory and 3.0 GiB must stay free, but the PC has 31.7 GiB"),
+                ("disk", 90, "90.0 GiB of space on C: and 11.0 GiB must stay free, but C: has 100.0 GiB")):
+            for action in (["check"], ["run", "--kind", "build"]):
+                with self.subTest(option=option, action=action[0]):
+                    command = ["--", "touch", str(self.log)] if action[0] == "run" else []
+                    done = self.heavy(*action, f"--{option}-gib", str(amount), *command)
+                    self.assertEqual((done.returncode, done.stdout), (2, ""), done)
+                    self.assertIn(f"this job can never start here: it needs {words}", done.stderr)
+        self.assertFalse(self.log.exists())
+        self.assertEqual(list(self.queue.iterdir()), [])
+        # One that fits an empty PC only has to wait, and so has one on a PC whose size is unknown.
+        self.readings(linux_gib=8, linux_total_gib=21.5)
+        self.assertEqual(self.heavy("check", "--linux-gib", "17.5").returncode, 75)
+        self.readings(linux_gib=8)
+        self.assertEqual(self.heavy("check", "--linux-gib", "100").returncode, 75)
+
+    def test_the_help_tells_the_needs_the_limits_and_the_exit_codes(self):
+        for action in ([], ["run"], ["check"]):
+            shown = self.heavy(*action, "--help").stdout
+            for kind, (_gpu, *needs) in heavy.KINDS.items():
+                self.assertRegex(shown, rf"(?m)^ *{kind} .*" + (r"\s+".join(map(str, needs)) if any(needs)
+                                                                else "no check"))
+            for row in (heavy.FLOOR, heavy.ROOMY):
+                self.assertRegex(shown, r"\s+".join(map(str, row.values())))
+            for words in ("75", "60 minutes", "--kind build", "GiB"):
+                self.assertIn(words, shown)
 
     def test_test_readings_are_refused_with_the_real_folder(self):
         for folder in (None, f"/tmp/jarvis-heavy-{os.getuid()}", f"/tmp/../tmp/jarvis-heavy-{os.getuid()}"):
@@ -324,7 +390,7 @@ class Turns(Base):
             self.assertEqual(process.wait(20), code)
 
     def test_two_builds_take_turns_when_linux_memory_is_short(self):
-        self.readings(linux_gb=12)
+        self.readings(linux_gib=12)
         both = [self.start("build", self.span(), label=name) for name in ("one", "two")]
         self.until(lambda: len(self.lines()) == 1 and self.status()["waiting"], "one runs, one waits")
         (waiting,) = self.status()["waiting"]
@@ -347,7 +413,7 @@ class Turns(Base):
         self.until(lambda: self.is_waiting("second"), "the second render waits")
         self.finish(self.start("tests", "true"), self.start("light", "true"))
         shown = self.heavy("status").stdout
-        self.assertRegex(shown, r'"film" \(render\), pid \d+, since \d\d:\d\d \(\d+ min\), holds the graphics card, 1\.5 GB')
+        self.assertRegex(shown, r'"film" \(render\), pid \d+, since \d\d:\d\d \(\d+ min\), holds the graphics card, 1\.5 GiB')
         self.assertRegex(shown, r'1\. "second" \(render\), since .*: waiting for "film" \(render\)')
         film.terminate()
         self.finish(film, code=143)
@@ -355,10 +421,10 @@ class Turns(Base):
         self.assertIn('WAIT: waiting for "film"', second.stderr.read())
 
     def test_no_turn_in_time_means_not_started(self):
-        self.readings(disk_gb=5)
+        self.readings(disk_gib=5)
         done = self.heavy("run", "--kind", "build", "--max-wait", "0", "--", "touch", str(self.log))
         self.assertEqual(done.returncode, 75)
-        self.assertIn("only 5.0 GB of space on C: is free", done.stderr)
+        self.assertIn("only 5.0 GiB of space on C: is free", done.stderr)
         self.assertFalse(self.log.exists())
         self.assert_clean()
 
@@ -376,6 +442,16 @@ class Turns(Base):
         busy = subprocess.run(["flock", "-n", "-E", "9", str(self.queue / "gpu.lock"), "true"])
         self.assertEqual(busy.returncode, 9)
 
+    def test_a_lent_render_lock_is_taken_back_and_lent_again(self):
+        lock = self.queue / "gpu.lock"
+        ours = self.start("render", f"flock {lock} true; touch {self.dir}/lent; while [ ! -e {self.dir}/go ]; do "
+                                    f"sleep 0.05; done; flock {lock} true", label="ours")
+        self.until((self.dir / "lent").exists, "the script had the lock")
+        self.until(lambda: subprocess.run(["flock", "-n", "-E", "9", str(lock), "true"]).returncode == 9,
+                   "our render holds the lock again")
+        (self.dir / "go").touch()
+        self.finish(ours)
+
     def outside_locks(self):
         """A Place that is not in a test folder, with every path it may look at moved into this test's folder.
         It is never opened, so the real queue folder is not touched either."""
@@ -384,7 +460,7 @@ class Turns(Base):
         listed = self.dir / "render-locks"
         self.enterContext(patch.multiple(heavy, RENDER_LOCKS=(f"{self.dir}/tmp/*-blender.lock", f"{self.dir}/c/*/gpu.lock"),
                                          RENDER_LOCK_LIST=listed, LOCKS_MADE_IN=f"{self.dir}/tmp"))
-        self.enterContext(patch.object(resources, "mem_available_bytes", return_value=40 * GIB))
+        self.enterContext(patch.multiple(resources, mem_available_bytes=lambda: 40 * GIB, drive_available_bytes=lambda: None))
         with patch.dict(os.environ):
             del os.environ["JARVIS_HEAVY_DIR"], os.environ["JARVIS_HEAVY_FAKE"]
             return heavy.Place(), listed
@@ -444,7 +520,7 @@ class Turns(Base):
         self.finish(self.start("render", nested))
 
     def test_a_killed_runner_takes_its_job_with_it_and_frees_the_turn(self):
-        self.readings(linux_gb=12)
+        self.readings(linux_gib=12)
         first = self.start("build", f"trap '' TERM; echo $$ > {self.dir}/pid; sleep 60 & echo $! > {self.dir}/child; "
                                     "while :; do sleep 1; done", label="first")
         pids = [self.pid_from("pid"), self.pid_from("child")]
@@ -456,7 +532,7 @@ class Turns(Base):
         self.assert_clean()
 
     def test_a_killed_command_frees_the_turn(self):
-        self.readings(linux_gb=12)
+        self.readings(linux_gib=12)
         first = self.start("build", f"echo $$ > {self.dir}/pid; exec sleep 60", label="first")
         pid = self.pid_from("pid")
         second = self.start("build", self.span(0), label="second")
@@ -465,8 +541,54 @@ class Turns(Base):
         self.finish(first, code=137)
         self.finish(second)
 
+    def test_what_a_command_killed_by_a_signal_leaves_behind_ends_before_the_turn(self):
+        self.readings(linux_gib=12)
+        first = self.start("build", f"(trap '' TERM; while :; do sleep 1; done) & echo $! > {self.dir}/child; "
+                                    f"echo $$ > {self.dir}/pid; wait", label="first")
+        pid, child = self.pid_from("pid"), self.pid_from("child")
+        self.addCleanup(lambda: self.gone(child) or os.kill(child, signal.SIGKILL))
+        second = self.start("build", self.span(), label="second")
+        self.until(lambda: self.is_waiting("second"), "the second waits")
+        os.kill(pid, signal.SIGKILL)
+        self.until(self.lines, "the second starts")
+        self.assertTrue(self.gone(child))
+        self.finish(first, code=137)
+        self.finish(second)
+
+    def test_a_kill_by_command_line_misses_the_guardian(self):
+        self.readings(linux_gib=12)
+        label = f"job-{os.urandom(8).hex()}"
+        first = self.start("build", f"trap '' TERM; echo $$ > {self.dir}/pid; sleep 60 & echo $! > {self.dir}/child; "
+                                    "while :; do sleep 1; done", label=label)
+        pids = [self.pid_from("pid"), self.pid_from("child")]
+        self.addCleanup(lambda: [os.kill(pid, signal.SIGKILL) for pid in pids if not self.gone(pid)])
+        family = [int(name) for name in os.listdir("/proc")
+                  if name.isdigit() and (heavy._stat(name) or [0])[0] == first.pid]
+        lines = [Path(f"/proc/{pid}/{name}").read_bytes()
+                 for pid in family if pid not in pids for name in ("cmdline", "comm")]
+        second = self.start("build", self.span(0), label="second")
+        self.until(lambda: self.is_waiting("second"), "the second waits")
+        subprocess.run(["pkill", "-9", "-f", label], check=True)
+        self.assertEqual(second.wait(15), 0)
+        self.assertTrue(all(map(self.gone, pids + family)))
+        self.assertEqual((len(lines), lines[1:]), (2, [b"turn-guardian\n"]))
+        self.assertNotRegex(lines[0], rb"python|jarvis|heavy|" + label.encode())
+        self.assert_clean()
+
+    def test_no_guardian_means_no_start(self):
+        for program in ("/no/such/program", "/bin/true"):       # can't be started; ends without a word
+            with self.subTest(program=program):
+                broken = f"import sys\nsys.executable = {program!r}\n{PROGRAM}"
+                done = subprocess.run([sys.executable, "-c", broken, "heavy", "run", "--kind", "build", "--", "touch",
+                                       str(self.log)],
+                                      capture_output=True, text=True, timeout=30)
+                self.assertEqual(done.returncode, 2, done)
+                self.assertIn("was not started", done.stderr)
+                self.assertFalse(self.log.exists())
+                self.assert_clean()
+
     def test_a_killed_waiter_leaves_the_line(self):
-        self.readings(linux_gb=12)
+        self.readings(linux_gib=12)
         first = self.start("build", "exec sleep 60", label="first")
         self.until(lambda: self.is_running("first"), "the first runs")
         second = self.start("build", self.span(0), label="second")
@@ -503,12 +625,12 @@ class Turns(Base):
         self.assertEqual(self.heavy("check", "--kind", "render").returncode, 0)
 
     def test_nested_jobs_in_two_batches_all_finish(self):
-        self.readings(linux_gb=14)      # both batches fit side by side, one nested build at a time
+        self.readings(linux_gib=14)      # both batches fit side by side, one nested build at a time
         nested = (f"echo up >> {self.dir}/up; while [ $(wc -l < {self.dir}/up) -lt 2 ]; do sleep 0.05; done; "
                   f"{sys.executable} -c '{PROGRAM}' heavy run --kind build -- sh -c '{self.span(0.3)}'")
         batches = [self.start("agents", nested, label=name) for name in ("one", "two")]
         self.until(lambda: (self.dir / "up").exists() and len((self.dir / "up").read_text().split()) == 2, "both run")
-        self.readings(linux_gb=9)
+        self.readings(linux_gib=9)
         self.finish(*batches)
         self.assertEqual(self.lines(), ["in", "out"] * 2)
         self.assert_clean()
@@ -542,7 +664,7 @@ class Turns(Base):
                                 "readings": {False}, "held turn": {False}})
 
     def test_eight_that_ask_at_the_same_moment_get_one_turn(self):
-        self.readings(linux_gb=12)
+        self.readings(linux_gib=12)
         turns = [heavy.Turn(heavy.Place(), heavy.make_job("build", str(number))) for number in range(8)]
         together, decide = threading.Barrier(8), heavy.decide
 
@@ -559,8 +681,27 @@ class Turns(Base):
             turn.release()
         self.assert_clean()
 
+    def test_the_time_limit_counts_joining_and_no_attempt_begins_after_it(self):
+        load = heavy.Place.load
+        for joining, poll in ((0.3, 0.01), (0, 5)):
+            asked = []
+
+            def attempt(_turn):
+                asked.append(1)
+                return heavy.Verdict(len(asked) > 1, "short")
+
+            def slow(place):
+                time.sleep(joining)
+                return load(place)
+            with self.subTest(joining=joining), patch.object(heavy.Turn, "attempt", attempt), \
+                    patch.object(heavy.Place, "load", slow), patch.object(heavy, "POLL_S", poll), \
+                    self.assertRaisesRegex(heavy.NoTurn, "short"), heavy.turn("build", "late", max_wait_s=0.2):
+                self.fail("started after the limit")
+            with self.subTest(joining=joining):
+                self.assertEqual(len(asked), 1)
+
     def test_a_turn_inside_this_process(self):
-        self.readings(linux_gb=12)
+        self.readings(linux_gib=12)
         with heavy.turn("tests", "scan"):
             self.assertTrue(self.is_running("scan"))
             with self.assertRaisesRegex(heavy.NoTurn, "scan"), heavy.turn("build", "other"):
@@ -591,6 +732,42 @@ class Shared(Base):
         (self.queue / "windows.reading").write_text("garbage that is longer than a reading")
         self.assertEqual(place._shared("windows", lambda: None), None)
         self.assertEqual(place._shared("windows", self.fail), None)
+
+    def test_no_second_probe_when_the_reading_is_locked_for_too_long(self):
+        place = heavy.Place().open()
+        with open(self.queue / "windows.reading", "w") as busy, patch.object(heavy, "LOCK_WAIT_S", 0.1):
+            fcntl.flock(busy, fcntl.LOCK_EX)
+            self.assertIsNone(place._shared("windows", self.fail))
+
+    def test_the_drive_is_read_after_the_slow_probes(self):
+        free = [90]
+
+        def windows():
+            free[0] = 12        # another job wrote its output meanwhile
+            return 30 * GIB
+        with patch.multiple(resources, windows_available_bytes=windows, mem_available_bytes=lambda: 40 * GIB,
+                            drive_available_bytes=lambda: free[0] * GIB):
+            turn = heavy.Turn(heavy.Place(), heavy.make_job("build", "b"))
+            self.addCleanup(turn.release)
+            self.assertIn("only 12.0 GiB of space on C:", turn.attempt().reason)
+
+    def test_windows_is_asked_for_its_total_only_for_a_need_above_the_usual(self):
+        asked = []
+
+        def total():
+            asked.append(1)
+            return 32 * GIB
+        with patch.multiple(resources, create=True, windows_total_bytes=total, mem_total_bytes=lambda: 22 * GIB,
+                            drive_total_bytes=lambda: None):
+            place = heavy.Place()
+            for windows in (None, 0.5, 1):
+                place.refuse_impossible(heavy.make_job("build", "b", windows=windows, disk=9999))
+            self.assertEqual(asked, [])
+            place.refuse_impossible(heavy.make_job("build", "b", windows=29))
+            with self.assertRaisesRegex(heavy.HeavyError, "can never start here"):
+                place.refuse_impossible(heavy.make_job("build", "b", windows=29.1))
+            with self.assertRaisesRegex(heavy.HeavyError, "can never start here"):
+                place.refuse_impossible(heavy.make_job("build", "b", linux=19))
 
     def test_a_running_job_is_counted_for_what_it_has_not_taken_yet(self):
         place = heavy.Place().open()
@@ -627,7 +804,7 @@ class PermissionRules(unittest.TestCase):
         refused = ("jarvis agent restart", "jarvis hud install", "pkill -f daemon2", "sudo true", "tee .env.production",
                    "sh -c 'jarvis restart'", "timeout 5 jarvis agent stop", "pkill -f 'daemo.{0,1}2'")
         for prefix in ("jarvis heavy run --kind build -- ", "jarvis heavy run --max-wait 5 --label x --kind tests ",
-                       "~/.local/bin/jarvis heavy run --kind build --linux-gb=2 -- ", "uv run jarvis heavy run --kind build -- "):
+                       "~/.local/bin/jarvis heavy run --kind build --linux-gib=2 -- ", "uv run jarvis heavy run --kind build -- "):
             for command in refused:
                 with self.subTest(prefix=prefix, command=command):
                     self.assertEqual(rules.decide("timeout 5 " + command).decision, rules.DENY)

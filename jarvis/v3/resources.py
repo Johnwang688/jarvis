@@ -30,12 +30,12 @@ class Gate:
     reason: str = ""
 
 
-def mem_available_bytes(path="/proc/meminfo") -> int | None:
+def mem_available_bytes(path="/proc/meminfo", name="MemAvailable:") -> int | None:
     """MemAvailable in bytes, or None when the file is unreadable or the line is missing or garbled."""
     try:
         with open(path, encoding="ascii", errors="replace") as stream:
             for line in stream:
-                if line.startswith("MemAvailable:"):
+                if line.startswith(name):
                     parts = line.split()
                     if len(parts) >= 2 and parts[1].isascii() and parts[1].isdigit():
                         return int(parts[1]) * 1024
@@ -43,6 +43,10 @@ def mem_available_bytes(path="/proc/meminfo") -> int | None:
     except (OSError, ValueError):
         return None
     return None
+
+
+def mem_total_bytes() -> int | None:
+    return mem_available_bytes(name="MemTotal:")
 
 
 def memory_gate(*, min_bytes=MIN_AVAILABLE_BYTES, read=mem_available_bytes) -> Gate:
@@ -67,14 +71,22 @@ def _probe(argv, run) -> int | None:
         return None
 
 
-def windows_available_bytes(*, run=subprocess.run) -> int | None:
-    """Free Windows memory in bytes. The CIM service can stall after a restart, so a second way is tried once."""
+def _windows(kib_property, bytes_property, run) -> int | None:
+    """One Windows memory figure in bytes. The CIM service can stall after a restart, so a second way is tried once."""
     shell = [shutil.which("powershell.exe") or _POWERSHELL, "-NoProfile", "-NonInteractive", "-Command"]
-    kib = _probe([*shell, "(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory"], run)
+    kib = _probe([*shell, f"(Get-CimInstance Win32_OperatingSystem).{kib_property}"], run)
     if kib is not None:
         return kib * 1024
     return _probe([*shell, "Add-Type -AssemblyName Microsoft.VisualBasic; "
-                   "(New-Object Microsoft.VisualBasic.Devices.ComputerInfo).AvailablePhysicalMemory"], run)
+                   f"(New-Object Microsoft.VisualBasic.Devices.ComputerInfo).{bytes_property}"], run)
+
+
+def windows_available_bytes(*, run=subprocess.run) -> int | None:
+    return _windows("FreePhysicalMemory", "AvailablePhysicalMemory", run)
+
+
+def windows_total_bytes(*, run=subprocess.run) -> int | None:
+    return _windows("TotalVisibleMemorySize", "TotalPhysicalMemory", run)
 
 
 def graphics_available_bytes(*, run=subprocess.run) -> int | None:
@@ -84,15 +96,19 @@ def graphics_available_bytes(*, run=subprocess.run) -> int | None:
     return None if mib is None else mib * 1024**2
 
 
-def drive_available_bytes(path=WINDOWS_DRIVE) -> int | None:
+def drive_available_bytes(path=WINDOWS_DRIVE, blocks="f_bavail") -> int | None:
     """Free bytes on the Windows drive, or None unless `path` is a mount: unmounted, it is the Linux disk."""
     try:
         if not os.path.ismount(path):
             return None
         stats = os.statvfs(path)
-        return stats.f_bavail * stats.f_frsize
+        return getattr(stats, blocks) * stats.f_frsize
     except OSError:
         return None
+
+
+def drive_total_bytes(path=WINDOWS_DRIVE) -> int | None:
+    return drive_available_bytes(path, "f_blocks")
 
 
 def start_gate(*, windows=windows_available_bytes, drive=drive_available_bytes) -> Gate:
@@ -109,7 +125,7 @@ def start_gate(*, windows=windows_available_bytes, drive=drive_available_bytes) 
         if free is None:
             return Gate(False, f"couldn't read free {name}")
         if free < least:
-            return Gate(False, f"only {free / _GIB:.1f} GB of {name} free, need {least / _GIB:.1f} GB")
+            return Gate(False, f"only {free / _GIB:.1f} GiB of {name} free, need {least / _GIB:.1f} GiB")
     return Gate(True)
 
 

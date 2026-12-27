@@ -2874,7 +2874,7 @@ _YARN_SPEC = (_opts("h", lvalues="cwd", lflags="help"),
 # that ask "does some table know this stem" are still told no (`_OWN_CLI`).
 _OWN_CLI = "jarvis"
 _HEAVY_RUN = _opts("h", lflags="help",
-                   lvalues="kind label max-wait windows-gb linux-gb disk-gb")
+                   lvalues="kind label max-wait windows-gib linux-gib disk-gib")
 
 # Runners: a stem's own program table, or (its options before a subcommand,
 # {subcommand: what follows}). A subcommand not listed starts no program —

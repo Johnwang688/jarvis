@@ -10,9 +10,10 @@ What changes shared state, and the locks it takes, in order (admission = flock o
 - Place.check, Place.status   admission, then the render lock files without waiting, dropped at once.
 - Turn.release    no admission: render locks, then its own record is deleted, then its lock is dropped.
 - Turn.note_session   rewrites its own locked record under admission.
-- Turn.lend_card  drops a render lock this job holds. Takes nothing.
+- Turn.lend_card  no admission: drops a render lock this job holds, or takes it back without waiting.
 - Place._shared   one reading file's lock, never together with admission; a probe program may run under it.
-Nothing sleeps, probes Windows or starts a job while it holds admission.
+Nothing sleeps, probes Windows or starts a job while it holds admission. Linux memory and space on C: are plain system
+calls, so they are read under it, after whatever another job wrote before it freed its turn.
 """
 
 import argparse
@@ -26,26 +27,28 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
 import signal
 import stat
 import subprocess
 import sys
 import time
 
-from . import resources
+from . import resources, turn_guardian
+from .turn_guardian import _end_session, _members, _stat
 
-# What each kind of job needs in GiB (shown as "GB"): graphics card, Windows memory, Linux memory, space on C:.
+# What each kind of job needs in GiB: graphics card, Windows memory, Linux memory, space on C:.
 KINDS = {
     "render": (True, 1.5, 1, 2),    # works on the card; writes frames and video to the Windows drive
     "build": (False, 1, 4, 2),      # compilers and bundlers fill Linux memory
-    "tests": (False, 1, 3, 1),      # one test tree is capped at 3 GB
+    "tests": (False, 1, 3, 1),      # one test tree is capped at 3 GiB
     "agents": (False, 1, 4, 1),     # several agents, each with its own small tools
     "light": (False, 0, 0, 0),      # lint and the like: never waits, takes no turn
 }
 NAMES = {"windows": "Windows memory", "linux": "Linux memory", "disk": "space on C:"}
-# Must still be free after the job's need, even when it runs alone. C: is high because Windows' page file lives
-# there and grows in one step when Windows runs short of memory: a step of about 5.5 GB has been observed, so a job
-# that starts at the limit still leaves several GB after its own need and one such step.
+# Must still be free after the job's need, even when it runs alone. C: is high because a drop of about
+# 5.5 GB (5.2 GiB) within 15 minutes has been observed. Its cause isn't established. A job that starts at the limit
+# still leaves about 5.8 GiB after its own need and one such drop.
 FLOOR = {"windows": 3, "linux": 4, "disk": 11}
 # Must be left for a job to start next to another heavy job that uses the same resource.
 ROOMY = {"windows": 6, "linux": 6, "disk": 20}
@@ -57,6 +60,8 @@ SAY_EVERY_S = 50            # with a poll and a slow probe on top, still at leas
 STUCK_S = 60                # a waiting job that stopped asking (Ctrl-Z) keeps its place but blocks nobody
 GRACE_S = 10
 LOCK_WAIT_S = 25
+MAX_WAIT_MIN = 60
+CHECK_KIND = "build"
 EXIT_WAIT = 75
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 # Render scripts from before this command take lock files of their own with flock(1). Ours takes them all too: the
@@ -147,9 +152,9 @@ def _judge(job, readings, running, waiting, ahead):
         held.add(name)
         why.append(text)
 
-    if job.gpu and not any(other.gpu for other in own):     # a nested render uses the outer one's card
+    if job.gpu:     # a nested render uses the outer one's card, but takes turns with the others inside it
         uses.add("gpu")
-        holder = next((other for other in others if other.gpu), None)
+        holder = next((other for other in running if other.gpu and other.id not in job.ancestors), None)
         if holder:
             wait("gpu", f"waiting for {holder.title}: one render at a time uses the graphics card")
         elif readings.outside:
@@ -157,8 +162,8 @@ def _judge(job, readings, running, waiting, ahead):
         elif readings.graphics is None:
             wait("gpu", "couldn't read free graphics memory")
         elif readings.graphics < GRAPHICS_FLOOR:
-            wait("gpu", f"only {readings.graphics:.1f} GB of graphics memory is free; a render needs "
-                 f"{GRAPHICS_FLOOR:.1f} GB")
+            wait("gpu", f"only {readings.graphics:.1f} GiB of graphics memory is free; a render needs "
+                 f"{GRAPHICS_FLOOR:.1f} GiB")
     if own:     # leaves out its own ancestors and every other job that has a nested one
         parents = {ancestor for other in (*running, *waiting) for ancestor in other.ancestors}
         others = [other for other in running if other.id not in parents]
@@ -173,11 +178,12 @@ def _judge(job, readings, running, waiting, ahead):
         left = free - coming - need
         beside = next((other for other in others if other.needs[name]), None)
         if left < FLOOR[name]:
-            wait(name, f"only {free:.1f} GB of {title} is free"
-                 + (f", and running jobs may still use {coming:.1f} GB of it" if coming else "")
-                 + f"; this job needs {need:.1f} GB and {FLOOR[name]:.1f} GB must stay free")
+            wait(name, f"only {free:.1f} GiB of {title} is free"
+                 + (f", and running jobs may still use {coming:.1f} GiB of it" if coming else "")
+                 + f"; this job needs {need:.1f} GiB and {FLOOR[name]:.1f} GiB must stay free")
         elif beside and left < ROOMY[name]:
-            wait(name, f"waiting for {beside.title}: {free:.1f} GB of free {title} is not enough for both")
+            wait(name, f"waiting for {beside.title}: running next to it takes {coming + need + ROOMY[name]:.1f} GiB of "
+                 f"free {title}, and {free:.1f} GiB is free")
     if not own:
         for earlier, its_held in ahead:
             shared = its_held & uses - held
@@ -195,21 +201,6 @@ def _judge(job, readings, running, waiting, ahead):
 
 
 # ------------------------------------------------------------------ processes
-
-def _stat(pid):
-    """(parent pid, session id) of a live process, or None."""
-    try:
-        raw = Path(f"/proc/{pid}/stat").read_bytes()
-        fields = raw[raw.rindex(b")") + 2:].split()
-        return None if fields[0] in (b"Z", b"X") else (int(fields[1]), int(fields[3]))
-    except (OSError, ValueError, IndexError):
-        return None
-
-
-def _members(sid):
-    return [int(name) for name in os.listdir("/proc")
-            if name.isdigit() and (found := _stat(name)) and found[1] == sid]
-
 
 def _own_memory(sid):
     """GiB of private memory held by a session."""
@@ -232,23 +223,6 @@ def _inside(pid, sid):
             return True
         pid = found[0]
     return False
-
-
-def _end_session(sid, signum):
-    """Ask every process of a session to stop, then kill what is left."""
-    def send(number):
-        members = _members(sid)
-        for pid in members:
-            with suppress(OSError):
-                os.kill(pid, number)
-        return members
-
-    send(signum)
-    end = time.monotonic() + GRACE_S
-    while _members(sid) and time.monotonic() < end:
-        time.sleep(0.1)
-    while send(signal.SIGKILL) and time.monotonic() < end + 5:
-        time.sleep(0.1)
 
 
 def _flock(fd, seconds):
@@ -275,6 +249,10 @@ def _drop(fds):
 
 def _amount(value):
     return float(value) if type(value) in (int, float) and isfinite(value) and value >= 0 else None
+
+
+def _gib(size):
+    return None if size is None else size / _GIB
 
 
 class Place:
@@ -353,35 +331,50 @@ class Place:
     # -- readings
 
     def readings(self, graphics) -> Readings:
-        """Everything but Linux memory, which `now` adds. Not under admission: a probe can take seconds."""
+        """What only a program can tell; `now` adds the rest. Not under admission: a probe can take seconds."""
         if self.fake:
             try:
                 row = json.loads(Path(self.fake).read_text())
-                return Readings(*(_amount(row.get(f"{key}_gb")) for key in ("windows", "linux", "disk", "vram")))
+                return Readings(*(_amount(row.get(f"{key}_gib")) for key in ("windows", "linux", "disk", "vram")))
             except (OSError, ValueError, AttributeError):
                 return Readings()
-        disk = resources.drive_available_bytes()
         return Readings(windows=self._shared("windows", resources.windows_available_bytes),
-                        disk=None if disk is None else disk / _GIB,
                         graphics=self._shared("graphics", resources.graphics_available_bytes) if graphics else None)
 
     def _shared(self, name, read):
         """One reading for everyone who waits: at most READING_MAX_AGE_S old, probed by one process at a time."""
         fd = os.open(self.root / f"{name}.reading", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
-            mine = _flock(fd, LOCK_WAIT_S)
+            if not _flock(fd, LOCK_WAIT_S):
+                return None         # somebody's probe hangs; a second one would hang too
             with suppress(ValueError, TypeError):
                 at, value = json.loads(os.pread(fd, 200, 0))
                 if 0 <= time.time() - at <= READING_MAX_AGE_S:
                     return _amount(value)
-            free = read()
-            free = None if free is None else free / _GIB
-            if mine:
-                os.ftruncate(fd, 0)
-                os.pwrite(fd, json.dumps([time.time(), free]).encode(), 0)
+            free = _gib(read())
+            os.ftruncate(fd, 0)
+            os.pwrite(fd, json.dumps([time.time(), free]).encode(), 0)
             return free
         finally:
             _drop([fd])
+
+    def refuse_impossible(self, job):
+        """Raise for a job that would not fit an empty PC: it could only hold up the line. Unknown is no refusal."""
+        totals = {}
+        if self.fake:
+            with suppress(OSError, ValueError, AttributeError):
+                row = json.loads(Path(self.fake).read_text())
+                totals = {name: _amount(row.get(f"{name}_total_gib")) for name in NAMES}
+        else:
+            totals = {"linux": _gib(resources.mem_total_bytes()), "disk": _gib(resources.drive_total_bytes())}
+            if job.needs["windows"] > KINDS[job.kind][1]:       # a slow program, so only when in doubt
+                totals["windows"] = self._shared("windows-total", resources.windows_total_bytes)
+        for name, title in NAMES.items():
+            need, total = job.needs[name], totals.get(name)
+            if need and total is not None and need + FLOOR[name] > total:
+                raise HeavyError(f"{self.note}this job can never start here: it needs {need:.1f} GiB of {title} and "
+                                 f"{FLOOR[name]:.1f} GiB must stay free, but {'C:' if name == 'disk' else 'the PC'} has "
+                                 f"{total:.1f} GiB")
 
     def _render_locks(self) -> list[tuple[str, bool]]:
         """The render lock files in the order to take them, each with "create it when missing"."""
@@ -424,11 +417,11 @@ class Place:
 
     @contextmanager
     def now(self, readings, jobs):
-        """Under admission: the readings completed with Linux memory and the render locks, and those locks'
-        descriptors while the block runs. The block takes the ones it wants to keep out of the list."""
+        """Under admission: the readings completed with Linux memory, space on C: and the render locks, and those
+        locks' descriptors while the block runs. The block takes the ones it wants to keep out of the list."""
         if not self.fake:
-            free = resources.mem_available_bytes()
-            readings = replace(readings, linux=None if free is None else free / _GIB)
+            readings = replace(readings, linux=_gib(resources.mem_available_bytes()),
+                               disk=_gib(resources.drive_available_bytes()))
         fds = []
         try:
             if any(job.gpu for job in jobs) and not any(job.gpu and job.started for job in jobs):
@@ -522,9 +515,10 @@ class Turn:
                     return True
         return False
 
-    def wait(self, max_wait_s, say, stopped=lambda: False) -> str | None:
-        """None when it is this job's turn (or `stopped`), else why not when time ran out."""
-        deadline, told, told_at = time.monotonic() + max_wait_s, None, 0.0
+    def wait(self, deadline, say, stopped=lambda: False) -> str | None:
+        """None when it is this job's turn (or `stopped`), else why not. The first attempt always counts; no other
+        begins after `deadline` (monotonic)."""
+        told, told_at = None, 0.0
         while True:
             verdict = self.attempt()
             now = time.monotonic()
@@ -537,6 +531,8 @@ class Turn:
                 say(f"WAIT: {verdict.reason}")
                 told, told_at = shape, now
             time.sleep(min(POLL_S, deadline - now))
+            if time.monotonic() >= deadline:
+                return verdict.reason
 
     def note_session(self, sid):
         """Record the job's session, so that others can see how much of its memory need it has taken."""
@@ -545,20 +541,20 @@ class Turn:
             self._write()
 
     def lend_card(self, sid):
-        """Give the render lock to a script of this job that waits for it.
+        """Give the render lock to a script of this job that waits for it, and take it back once it is free.
 
         Scripts written before this queue take the lock themselves, so such a script inside our render would wait
         for us while we wait for it. The queue still counts this job as the one using the card."""
         if not self.card:
             return
         with suppress(OSError):
-            for row in Path("/proc/locks").read_text().splitlines():
-                parts = row.split()
-                if len(parts) < 7 or parts[1:3] != ["->", "FLOCK"]:
-                    continue
-                for fd in self.card:
-                    if parts[6].rpartition(":")[2] == str(os.fstat(fd).st_ino) and _inside(int(parts[5]), sid):
-                        fcntl.flock(fd, fcntl.LOCK_UN)
+            rows = [row.split() for row in Path("/proc/locks").read_text().splitlines()]
+            wanted = {row[6].rpartition(":")[2] for row in rows
+                      if len(row) > 6 and row[1:3] == ["->", "FLOCK"] and _inside(int(row[5]), sid)}
+            for fd in self.card:
+                lend = str(os.fstat(fd).st_ino) in wanted
+                with suppress(BlockingIOError):     # the script has it still, or a render from outside
+                    fcntl.flock(fd, fcntl.LOCK_UN if lend else fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def release(self):
         if self.fd is None:
@@ -572,9 +568,10 @@ class Turn:
 @contextmanager
 def turn(kind, label, *, max_wait_s=0, say=lambda text: None):
     """Hold a turn while the block runs, for work inside this process. Raises NoTurn with the reason."""
+    deadline = time.monotonic() + max_wait_s
     mine = Turn(Place(), make_job(kind, label))
     try:
-        if why := mine.wait(max_wait_s, say):
+        if why := mine.wait(deadline, say):
             raise NoTurn(why)
         yield
     finally:
@@ -583,40 +580,41 @@ def turn(kind, label, *, max_wait_s=0, say=lambda text: None):
 
 # ------------------------------------------------------------------ running a command
 
-def _guard(pipe, keep):
-    """The guardian process: if the runner dies without a word, end the job and with it free the turn.
+def _start_guardian(keep):
+    """(the guardian process, the pipe that tells it about the job), once it is watching (`turn_guardian`).
 
-    It shares the runner's locks, so the turn stays taken until it exits."""
-    os.setsid()
-    os.chdir("/")
-    for number in SIGNALS:
-        signal.signal(number, signal.SIG_IGN)
-    null = os.open(os.devnull, os.O_RDWR)
-    for fd in range(3):
-        os.dup2(null, fd)
-    for name in os.listdir("/proc/self/fd"):
-        if int(name) > 2 and int(name) not in (pipe, *keep):
-            with suppress(OSError):
-                os.close(int(name))
-    said = b""
-    while chunk := os.read(pipe, 64):
-        said += chunk
-    if said and b"done" not in said:
-        _end_session(int(said.split()[0]), signal.SIGTERM)
+    It shares the runner's locks (`keep`), so the turn stays taken until it exits."""
+    pipe, tell = os.pipe()
+    answer, reply = os.pipe()
+    guardian, said = None, b""
+    with suppress(OSError), open(turn_guardian.__file__, "rb") as script:
+        guardian = subprocess.Popen(["turn-guardian", "-I", "-S", "-", str(pipe), str(reply), str(GRACE_S)],
+                                    executable=sys.executable, stdin=script, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, cwd="/", start_new_session=True,
+                                    pass_fds=(pipe, reply, *keep))
+    os.close(pipe)
+    os.close(reply)
+    if guardian and select.select([answer], [], [], LOCK_WAIT_S)[0]:
+        said = os.read(answer, 16)      # nothing: it has already ended
+    os.close(answer)
+    if said:
+        return guardian, tell
+    os.close(tell)
+    if guardian:
+        guardian.kill()
+        guardian.wait()
+    raise HeavyError("the process that guards the turn could not be started, so the command was not started")
 
 
 def _supervise(mine, command, caught):
     """Run the command in its own session while holding the turn. Returns its exit status."""
-    pipe, tell = os.pipe()
-    guardian = os.fork()        # before any thread exists
-    if guardian == 0:
-        try:
-            _guard(pipe, [mine.fd, *mine.card])
-        finally:
-            os._exit(0)
-    os.close(pipe)
+    guardian, tell = _start_guardian([mine.fd, *mine.card])
     over = False
     try:
+        if caught:
+            over = True
+            return 128 + caught[0]
+        _say(mine.place, f"GO: started {mine.job.title}.")
         try:
             # The child reports its own session before it becomes the command, so there is no moment in which the
             # command runs and the guardian doesn't know it. Our descriptors close by themselves on exec.
@@ -631,10 +629,12 @@ def _supervise(mine, command, caught):
         while True:
             with suppress(subprocess.TimeoutExpired):
                 code = child.wait(timeout=0.5)
+                if code < 0:        # killed: what it started is not wanted any more, and would go on without a turn
+                    _end_session(child.pid, signal.SIGTERM, GRACE_S)
                 over = True
                 return code if code >= 0 else 128 - code
             if caught:
-                _end_session(child.pid, caught[0])
+                _end_session(child.pid, caught[0], GRACE_S)
                 child.wait()
                 over = True
                 return 128 + caught[0]
@@ -645,7 +645,7 @@ def _supervise(mine, command, caught):
             with suppress(OSError):
                 os.write(tell, b"done\n")
         os.close(tell)
-        os.waitpid(guardian, 0)
+        guardian.wait()
 
 
 def _say(place, text):
@@ -654,6 +654,7 @@ def _say(place, text):
 
 
 def _run(place, args):
+    deadline = time.monotonic() + args.max_wait * 60
     command = args.words[1:] if args.words[:1] == ["--"] else args.words
     if not command:
         raise HeavyError("Name the command to run after --.")
@@ -670,16 +671,16 @@ def _run(place, args):
     for number in SIGNALS:
         if signal.getsignal(number) != signal.SIG_IGN:      # nohup's choice stands
             signal.signal(number, lambda signum, _frame: caught.append(signum))
+    place.open().refuse_impossible(job)
     mine = Turn(place, job)
     try:
-        why = mine.wait(args.max_wait * 60, lambda text: _say(place, text), lambda: bool(caught))
+        why = mine.wait(deadline, lambda text: _say(place, text), lambda: bool(caught))
         if caught:
             return 128 + caught[0]
         if why:
             _say(place, f"WAIT: {why}. Not started" + (f" after waiting {args.max_wait:g} minutes." if args.max_wait
                                                        else "."))
             return EXIT_WAIT
-        _say(place, f"GO: started {job.title}.")
         return _supervise(mine, command, caught)
     finally:
         mine.release()
@@ -695,13 +696,13 @@ def _reading_lines(readings, needs=None):
         limits = [f"this job needs {needs[name]:.1f}"] if needs and name in NAMES else []
         limits += ([f"{floor:.1f} must stay free", f"{ROOMY[name]:.1f} next to another heavy job"] if name in NAMES
                    else [f"a render needs {floor:.1f}"])
-        shown = "couldn't be read" if free is None else f"{free:.1f} GB free"
+        shown = "couldn't be read" if free is None else f"{free:.1f} GiB free"
         yield f"  {title.rstrip(':')}: {shown} ({', '.join(limits)})"
 
 
 def _as_json(place, readings):
-    return {"readings_gb": {name: getattr(readings, name) for name in (*NAMES, "graphics")},
-            "limits_gb": {"must_stay_free": {**FLOOR, "graphics": GRAPHICS_FLOOR}, "next_to_another_job": ROOMY},
+    return {"readings_gib": {name: getattr(readings, name) for name in (*NAMES, "graphics")},
+            "limits_gib": {"must_stay_free": {**FLOOR, "graphics": GRAPHICS_FLOOR}, "next_to_another_job": ROOMY},
             "test_readings": bool(place.fake)}
 
 
@@ -710,13 +711,14 @@ def _check(place, args):
     if not job.gpu and not any(job.needs.values()):
         readings, verdict = Readings(), Verdict(True, "light jobs never wait")
     else:
+        place.open().refuse_impossible(job)
         try:
-            readings, verdict = place.open().check(job)
+            readings, verdict = place.check(job)
         except NoTurn as exc:
             readings, verdict = Readings(), Verdict(False, str(exc))
     if args.json:
         print(json.dumps({"go": verdict.go, "reason": verdict.reason, "kind": job.kind,
-                          "needs_gb": job.needs, "needs_graphics_card": job.gpu, **_as_json(place, readings)}))
+                          "needs_gib": job.needs, "needs_graphics_card": job.gpu, **_as_json(place, readings)}))
     else:
         print(f"{'GO' if verdict.go else 'WAIT'}: {place.note}{verdict.reason}")
         for line in _reading_lines(readings, {**job.needs, "gpu": job.gpu}):
@@ -733,7 +735,7 @@ def _status(place, args):
 
     def holds(job):
         return [*(["the graphics card"] if job.gpu else []),
-                *(f"{job.needs[name]:.1f} GB {title}" for name, title in NAMES.items() if job.needs[name])]
+                *(f"{job.needs[name]:.1f} GiB {title}" for name, title in NAMES.items() if job.needs[name])]
 
     def why(job):
         return "stopped asking for its turn, others may pass" if job.stuck else (
@@ -747,7 +749,7 @@ def _status(place, args):
             "waiting": [{"id": job.id, "label": job.label, "kind": job.kind, "pid": job.pid, "since": job.since,
                          "why": why(job)} for job in waiting]}))
         return 0
-    print(f"{place.note}Free now, in GB:", *_reading_lines(readings), sep="\n")
+    print(f"{place.note}Free now, in GiB:", *_reading_lines(readings), sep="\n")
     print("Running:" if running else "Running: nothing.")
     for job in running:
         print(f"  {job.title}, pid {job.pid}, since {since(job.started)}, holds {', '.join(holds(job))}")
@@ -760,14 +762,40 @@ def _status(place, args):
 
 
 def _overrides(args):
-    return {"windows": args.windows_gb, "linux": args.linux_gb, "disk": args.disk_gb}
+    return {"windows": args.windows_gib, "linux": args.linux_gib, "disk": args.disk_gib}
 
 
 def _number(text):
-    value = _amount(float(text))
+    value = None
+    with suppress(ValueError):
+        value = _amount(float(text))
     if value is None:
-        raise argparse.ArgumentTypeError("must be a number, 0 or more")
+        raise argparse.ArgumentTypeError(f"must be a number, 0 or more, not '{text}'")
     return value
+
+
+def _facts():
+    """The end of --help, from the tables the rules use."""
+    def row(first, cells):
+        wide = (f"{cell:<{len(title) + 2}}" for cell, title in zip(cells, NAMES.values()))
+        return f"  {first:<34}{''.join(wide)}".rstrip()
+
+    yield row("Needs in GiB", NAMES.values())
+    for kind, (gpu, *needs) in KINDS.items():
+        if gpu or any(needs):
+            yield row(kind + (" (and the graphics card)" if gpu else ""), needs)
+        else:
+            yield f"  {kind:<34}no check, no turn: starts at once"
+    yield row("Must stay free after that", FLOOR.values())
+    yield row("Left to start next to another job", ROOMY.values())
+    yield f"""\
+A render also needs {GRAPHICS_FLOOR} GiB of free graphics memory. --windows-gib, --linux-gib and
+--disk-gib replace a kind's needs. `check` assumes --kind {CHECK_KIND}. `run` waits up to
+{MAX_WAIT_MIN} minutes (--max-wait). A job that asks for more than is free now keeps its place
+in the line on purpose: small jobs would starve it.
+Exit status: 0 go, or CMD's own (128+n: signal n). {EXIT_WAIT} wait, or no turn in time: CMD was
+not started. 2 refused: bad options, or a job that can never fit this PC. 126 or 127:
+CMD could not be started."""
 
 
 def command(args) -> int:
@@ -779,20 +807,23 @@ def command(args) -> int:
 
 
 def add_commands(sub):
-    heavy = sub.add_parser("heavy", help="check free memory and disk before a heavy job, and take turns")
+    facts = {"epilog": "\n".join(_facts()), "formatter_class": argparse.RawDescriptionHelpFormatter}
+    heavy = sub.add_parser("heavy", help="check free memory and disk before a heavy job, and take turns", **facts)
     heavy.set_defaults(func=command)
     actions = heavy.add_subparsers(dest="action", required=True)
     # No abbreviated options: the permission rules read this command line too (`rules._HEAVY_RUN`).
-    check = actions.add_parser("check", help="say go or wait, without taking a turn", allow_abbrev=False)
-    run = actions.add_parser("run", help="wait for a turn, then run a command", allow_abbrev=False)
+    check = actions.add_parser("check", help="say go or wait, without taking a turn", allow_abbrev=False, **facts)
+    run = actions.add_parser("run", help="wait for a turn, then run a command", allow_abbrev=False, **facts)
     status = actions.add_parser("status", help="show what is running, what is waiting and why", allow_abbrev=False)
-    check.add_argument("--kind", choices=KINDS, default="build")
+    check.add_argument("--kind", choices=KINDS, default=CHECK_KIND)
     run.add_argument("--kind", choices=KINDS, required=True)
     for parser in (check, run):
         parser.add_argument("--label", help="a name others will see")
         for name, title in NAMES.items():
-            parser.add_argument(f"--{name}-gb", type=_number, metavar="GB", help=f"{title} this job needs")
-    run.add_argument("--max-wait", type=_number, default=60, metavar="MINUTES", help="0 means don't wait")
+            parser.add_argument(f"--{name}-gib", type=_number, metavar="GiB", help=f"{title} this job needs")
+    run.add_argument("--max-wait", type=_number, default=MAX_WAIT_MIN, metavar="MINUTES",
+                     help="give up after this long, joining the line included; 0 means don't wait. A job that asks for more "
+                          "than is free now keeps its place on purpose")
     run.add_argument("words", nargs=argparse.REMAINDER, metavar="-- CMD ARGS")
     for parser in (check, status):
         parser.add_argument("--json", action="store_true")
