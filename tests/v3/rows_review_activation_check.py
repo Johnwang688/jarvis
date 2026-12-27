@@ -99,14 +99,27 @@ class RowsReview(e2e_window_check.Window):
         self.start_daemon()
         self.open_window()
         self.page.set_viewport_size({"width": 1280, "height": 720})
-        row = self.feed_panel.get_by_role("article", name=ask)
+        if recent:
+            # Handled briefs sit in the folded Done section, closed until opened (#562).
+            done = self.feed_panel.locator("details.feed-recent")
+            row = done.get_by_role("article", name=ask)
+            summary = done.locator(":scope > summary")
+            self.expect(summary).to_be_visible()  # Loaded, so a hidden row means a closed fold.
+            self.expect(row).to_be_hidden()
+            summary.click()
+        else:
+            row = self.feed_panel.get_by_role("article", name=ask)
         self.expect(row).to_have_attribute("data-collapsed", "true")
         self.page.evaluate("document.fonts.ready")
         chips = row.locator(".feed-chips")
         chip = chips.get_by_text("Approved", exact=True) if recent else chips.get_by_text("Due", exact=False)
+        self.expect(chip).to_be_visible()
         container = chips.bounding_box()
         bounds = chip.bounding_box()
         self.assertLessEqual(bounds["x"] + bounds["width"], container["x"] + container["width"] + 1)
+        if recent:
+            scroll_w, client_w = chip.evaluate("el => [el.scrollWidth, el.clientWidth]")
+            self.assertLessEqual(scroll_w, client_w)
 
     def test_row_news_due_chip_fits(self):
         self.check_chip(recent=False)
