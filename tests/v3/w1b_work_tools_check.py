@@ -70,7 +70,7 @@ class WorkTools(acceptance.Base):
                 t3.start.assert_called_once_with(str(self.tmp / "example"),
                                                  f"{WORKFLOW_PREAMBLE}\n\n{args['brief']}",
                                                  provider="codex", model="example-model",
-                                                 title=args["title"], **options)
+                                                 title=args["title"], options={"serviceTier": "priority"}, **options)
                 self.assertIn(f"thread-{index}", self.results()[-1])
 
     def test_message_count_accepts_both_bounds_and_rejects_invalid_values(self):

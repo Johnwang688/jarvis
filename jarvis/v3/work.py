@@ -71,6 +71,8 @@ _WORKSPACE_PROJECT = "jarvis-workspace"
 GENERAL_WORKSPACE = "General workspace"
 _MESSAGE_PROVIDER = "codex"
 _MESSAGE_MODEL = "gpt-6.2-sol"
+# The OpenAI speed rule (claude-workflows skill): ultrafast where a model has it, else priority.
+_CODEX_ULTRAFAST = frozenset({"gpt-6.2-sol"})
 _DELEGATE_PROVIDER = "claudeAgent"
 _DELEGATE_MODEL = "claude-opus-5-5"
 DELEGATE_MODEL_LABEL = "Claude Opus 5.5"
@@ -1270,8 +1272,11 @@ class WorkService:
     def _model_options(project) -> dict:
         if project.provider == "claudeAgent":
             return {"effort": project.effort or _DEFAULT_CLAUDE_EFFORT}
-        if project.provider == "codex" and project.effort is not None:
-            return {"reasoningEffort": project.effort}
+        if project.provider == "codex":
+            options = {"serviceTier": "ultrafast" if project.model in _CODEX_ULTRAFAST else "priority"}
+            if project.effort is not None:
+                options["reasoningEffort"] = project.effort
+            return options
         return {}
 
     def _check_not_future(self, at):

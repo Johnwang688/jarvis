@@ -84,7 +84,7 @@ class AutoStart(unittest.TestCase):
         self.assertEqual(wire, f"{WORKFLOW_PREAMBLE}\n\n{plan['brief']}")
         self.assertNotIn("DO NOT START UNTIL THE OWNER AGREES", wire)
         self.assertEqual(options, dict(provider="codex", model="test-model", title="Review the regression",
-                                       worktree="main", branch=plan["branch"]))
+                                       worktree="main", branch=plan["branch"], options={"serviceTier": "priority"}))
         work = self.ledger.get(row["result"])
         self.assertFalse(work.message)
         self.assertEqual((work.project, work.title, work.branch), ("demo", "Review the regression", plan["branch"]))

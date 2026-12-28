@@ -143,7 +143,8 @@ class Delivery(unittest.TestCase):
         result = self.messages.send(message)
         self.assertEqual(result.outcome, "sent")
         self.t3.start.assert_called_once_with(folder, thread_prompt(message), title=message.subject,
-                                             provider="codex", model="gpt-6.2-sol")
+                                             provider="codex", model="gpt-6.2-sol",
+                                             options={"serviceTier": "ultrafast"})
         row = self.ledger.get(result.thread.thread_id)
         self.assertEqual((row.message, row.title, row.project, row.branch, row.started_at),
                          (True, message.subject, "example", None, self.clock()))
