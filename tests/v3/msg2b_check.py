@@ -228,7 +228,7 @@ class PlannerMessages(unittest.TestCase):
         self.assertEqual(path, self.demo.path)
         self.assertEqual(options, dict(provider="codex", model="test-model",
                                        title="Proposal: Review the regression", worktree="main",
-                                       branch=plan["branch"]))
+                                       branch=plan["branch"], options={"serviceTier": "priority"}))
         self.assertRegex(wire, r"\n--- PROPOSED WORK [0-9a-f]{12}\. DO NOT START UNTIL THE OWNER AGREES\. ---\n"
                          + re.escape(plan["brief"]) + r"\n--- END OF PROPOSED WORK [0-9a-f]{12} ---" + re.escape(SUFFIX) + r"\Z")
         self.assertIn("This proposal is based on text from outside sources", wire)

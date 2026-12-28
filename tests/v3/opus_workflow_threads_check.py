@@ -174,11 +174,19 @@ class ProjectStarts(Fixture):
 
     def test_codex_project_effort_uses_reasoning_effort(self):
         self.add("sol", provider="codex", model="gpt-6.2-sol", effort="xhigh")
-        self.assertEqual(self.start("sol")[1]["options"], {"reasoningEffort": "xhigh"})
+        self.assertEqual(self.start("sol")[1]["options"], {"reasoningEffort": "xhigh", "serviceTier": "ultrafast"})
 
-    def test_codex_project_without_effort_sends_no_options(self):
+    def test_codex_project_without_effort_sends_only_the_speed_tier(self):
         self.add("sol", provider="codex", model="gpt-6.2-sol")
-        self.assertNotIn("options", self.start("sol")[1])
+        self.assertEqual(self.start("sol")[1]["options"], {"serviceTier": "ultrafast"})
+
+    def test_a_codex_model_without_ultrafast_starts_on_priority(self):
+        for model in ("gpt-6.3-astra", "gpt-6.1-terra", "gpt-6-luna"):
+            name = model.rsplit("-", 1)[1]
+            self.t3.start.reset_mock()
+            self.t3.start.return_value = t3_client.Run(f"thread-{name}", "run-1", "queued")
+            self.add(name, provider="codex", model=model)
+            self.assertEqual(self.start(name)[1]["options"], {"serviceTier": "priority"}, model)
 
     def test_plan_versus_registry_check_still_refuses_a_changed_project(self):
         self.add("fps")
@@ -255,7 +263,7 @@ class ProposalAndMessageStarts(unittest.TestCase):
         self.assertTrue(wire.startswith(base + "\n\n"))
         self.assertIn(work.WORKFLOW_RULES, wire[len(base):])
 
-    def test_message_threads_get_no_preamble_and_no_options(self):
+    def test_message_threads_get_no_preamble_and_only_the_speed_tier(self):
         fx = self.fx
         fx.register("example")
         fx.work.start_message(Message("A short update", "The build passed.", "example"), at=fx.clock())
@@ -263,7 +271,7 @@ class ProposalAndMessageStarts(unittest.TestCase):
         args, kwargs = fx.t3.start.call_args
         self.assertNotIn(work.WORKFLOW_RULES, args[1])
         self.assertNotIn("/claude-workflows", args[1])
-        self.assertNotIn("options", kwargs)
+        self.assertEqual(kwargs["options"], {"serviceTier": "ultrafast"})
         self.assertEqual((kwargs["provider"], kwargs["model"]), ("codex", "gpt-6.2-sol"))
 
     def test_message_threads_ignore_a_registered_effort(self):
@@ -275,7 +283,7 @@ class ProposalAndMessageStarts(unittest.TestCase):
         fx.projects.add(str(folder))
         fx.work.start_message(Message("A short update", "The build passed.", "effort"), at=fx.clock())
         args, kwargs = fx.t3.start.call_args
-        self.assertNotIn("options", kwargs)
+        self.assertEqual(kwargs["options"], {"serviceTier": "ultrafast"})
         self.assertEqual((kwargs["provider"], kwargs["model"]), ("codex", "gpt-6.2-sol"))
 
 
