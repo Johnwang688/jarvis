@@ -1,8 +1,10 @@
 // The page shows the service's state and sends it commands. All words arrive as data and are only ever set as text.
-// Elements are kept and updated, never rebuilt, so an update can't take what he is typing, his focus or his place.
+// Elements are kept and updated, never rebuilt, so an update can't take his words, his focus or his place.
 "use strict";
 
 const $ = (id) => document.getElementById(id);
+const on = (node, event, run) => node.addEventListener(event, run);
+const focused = () => document.activeElement;
 const OPEN_AGAIN = "Open this window again with `jarvis v4 hud`.";
 const WORDS = {
   waiting: "Waiting", starting: "Starting", running: "Running", "needs-you": "Needs you", finished: "Finished",
@@ -23,6 +25,8 @@ let boot = "";
 let heard = 0;            // when the service last answered
 let run = 0;              // a new key starts a new polling run; the old one stops
 let seen = null;          // what was already announced
+let count = 0;            // decisions waiting for him
+let inView = true;        // whether he can see them
 const dirty = new Set();  // settings fields he changed and hasn't saved
 
 function h(tag, className, text) {
@@ -35,25 +39,55 @@ function h(tag, className, text) {
 function button(text, press) {
   const node = h("button", "", text);
   node.type = "button";
-  if (press) node.addEventListener("click", () => press(node));
+  on(node, "click", () => press(node));
   return node;
 }
 
 const put = (node, text) => { if (node.textContent !== text) node.textContent = text; };
 const able = (node, yes = true) => { node.disabled = !online || !yes || node.dataset.busy === "1"; };
 
-function tell(out, message, bad) {
-  put(out, message || "");
-  out.classList.toggle("bad", !!bad);
+// Good news clears by itself; what went wrong stays until the next action there.
+function tell(out, message = "", bad = false) {
+  put(out, message);
+  out.classList.toggle("bad", bad);
   clearTimeout(out.timer);
-  out.timer = setTimeout(() => put(out, ""), 8000);
+  if (!bad) out.timer = setTimeout(() => put(out, ""), 8000);
 }
 
-// One request per press: the button stays off until the answer is in.
-// A quiet press says only what went wrong: the page itself shows that it worked.
-async function send(body, pressed, out, quiet) {
-  if (!online || pressed.dataset.busy === "1") return false;
-  const focused = document.activeElement === pressed;
+// For a screen reader only. A line of its own each time, so several at once, or the same words twice, are all said.
+function say(words) {
+  const line = h("p", "", words);
+  $("announce").append(line);
+  setTimeout(() => line.remove(), 10000);
+}
+
+// Where the focus goes when `node` is taken away: the heading of its part, never another card's button.
+const homeOf = (node) =>
+  node.closest(".bar") ? $("state") : (node.closest(".pane") || document.body).querySelector("h1, h2, summary");
+
+function settle(node, home) {
+  const now = focused();
+  if (node === document.body || node.dataset.busy || (now !== node && now !== document.body)) return;
+  const usable = node.isConnected && node.checkVisibility() && !node.disabled;
+  if (usable && now === node) return;
+  (usable ? node : home.checkVisibility() ? home : $("words")).focus({ preventScroll: true });
+}
+
+function keeping(change) {
+  const active = focused();
+  const home = homeOf(active);
+  change();
+  settle(active, home);
+}
+
+// One request per press: the button stays off until the answer is in. `done` runs once Jarvis has taken it.
+// quiet: say only what went wrong. leaves: success takes the card away, so the good news goes to the header.
+async function send(body, pressed, out, { quiet, leaves, done } = {}) {
+  if (!online || pressed.dataset.busy) return;
+  const held = focused() === pressed;
+  const home = homeOf(pressed);
+  tell(out);
+  tell($("toast"));
   pressed.dataset.busy = "1";
   pressed.disabled = true;
   let answer;
@@ -70,60 +104,92 @@ async function send(body, pressed, out, quiet) {
   }
   delete pressed.dataset.busy;
   able(pressed);
+  if (answer.ok && done) done();
   render();
-  if (focused && document.activeElement === document.body) pressed.focus({ preventScroll: true });
-  if (quiet && answer.ok) {
-    put(out, "");
-    return true;
-  }
-  const gone = !out.isConnected || !out.parentElement.checkVisibility();
+  if (held) settle(pressed, home);
+  if (quiet && answer.ok) return;
+  const gone = (leaves && answer.ok) || !out.isConnected || !out.parentElement.checkVisibility();
   tell(gone ? $("toast") : out, answer.message || (answer.ok ? "Done." : "That didn't work."), !answer.ok);
-  return answer.ok;
 }
 
-// A field with its send button. Enter sends; the words stay until Jarvis has taken them.
-function field(label, action, body, out, close) {
-  const form = h("form", "row");
-  const input = h("input");
-  input.type = "text";
-  input.maxLength = 4000;
-  input.autocomplete = "off";
-  input.placeholder = label;
-  input.setAttribute("aria-label", label);
-  const go = h("button", "main", action);
-  form.append(input, go);
-  form.addEventListener("submit", async (event) => {
+// A card is named by its title, and so is every button in it.
+// Its `fill` shows a row, with every button on that shouldn't be off.
+function newCard(name, kind = "title") {
+  const card = h("article", "card");
+  card.heading = h("p", kind);
+  card.heading.id = "title-" + name;
+  card.setAttribute("aria-labelledby", card.heading.id);
+  card.out = h("p", "said");
+  card.out.role = "status";
+  card.fit = (nodes, fill) => {
+    card.append(...nodes, card.out);
+    const buttons = card.querySelectorAll("button");
+    for (const node of buttons) node.setAttribute("aria-describedby", card.heading.id);
+    card.fill = (item) => {
+      for (const node of buttons) able(node);
+      fill(item);
+    };
+  };
+  return card;
+}
+
+function row(...nodes) {
+  const node = h("div", "row");
+  node.append(...nodes);
+  return node;
+}
+
+// Close a part of a card. The focus goes back to what opened it, unless he has gone elsewhere.
+function shut(part, opener) {
+  const active = focused();
+  const had = part.contains(active) || active === document.body;
+  part.hidden = true;
+  if (had) opener.focus();
+}
+
+// Enter sends and Escape leaves. The words stay until Jarvis has taken them.
+function sends(form, input, out, body, close) {
+  on(form, "submit", (event) => {
     event.preventDefault();
     const sent = input.value;
     if (!sent.trim()) return input.focus();
-    if (await send(body(sent.trim()), go, out) && input.value === sent) {
+    if (form.hold && form.hold()) return;
+    send({ ...body, text: sent.trim() }, form.querySelector("button"), out, { leaves: form.leaves, done: () => {
+      if (input.value !== sent) return;
       input.value = "";
       if (close) close();
-    }
+    } });
   });
-  form.addEventListener("keydown", (event) => {
+  on(form, "keydown", (event) => {
     if (event.key !== "Escape") return;
     if (close) close();
     else input.blur();
   });
+}
+
+// A field in a card, for words to that job or task.
+function field(card, id, label, action, close) {
+  const form = h("form", "row");
+  const input = Object.assign(h("input"), { maxLength: 4000, autocomplete: "off", placeholder: label, ariaLabel: label });
+  form.append(input, h("button", "main", action));
   form.input = input;
-  form.go = go;
+  sends(form, input, card.out, { op: "steer", id }, close);
   return form;
 }
 
 // True while he is using something in this card, so it mustn't move or vanish.
 function inUse(node) {
-  const active = document.activeElement;
+  const active = focused();
   return (node.contains(active) && active.tagName === "INPUT") ||
     [...node.querySelectorAll("form:not([hidden]) input")].some((input) => input.value);
 }
 
 // Put these nodes in the box in this order, keeping the focus where it was.
 function place(box, nodes) {
-  const active = document.activeElement;
+  const active = focused();
   for (const node of [...box.children]) if (!nodes.includes(node)) node.remove();
   nodes.forEach((node, i) => { if (box.children[i] !== node) box.insertBefore(node, box.children[i] || null); });
-  if (active && active.isConnected && document.activeElement !== active) active.focus({ preventScroll: true });
+  if (active.isConnected && focused() !== active) active.focus({ preventScroll: true });
 }
 
 function ago(at) {
@@ -133,112 +199,126 @@ function ago(at) {
   return s < 3600 ? `${Math.floor(s / 60)} min ago` : `${Math.floor(s / 3600)} h ago`;
 }
 
-// Time left on a held action, marked in its last minute.
+// Time left on a held action: marked and said once in its last minute, and no way on after that.
 function countdown(card) {
-  const given = card.expires;
-  const at = typeof given === "number" ? (given > 1e12 ? given : given * 1000) : Date.parse(given);
+  const at = card.expires < 1e12 ? card.expires * 1000 : +new Date(card.expires);     // seconds, or a date
   const s = Math.round((at - Date.now()) / 1000);
-  put(card.time, !at ? "" : s <= 0 ? "Time is up" : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} left`);
+  const over = s <= 0;
+  put(card.time, !at || over ? "" : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} left`);
+  put(card.status, over ? "Expired" : "Held until you decide on the approval page");
   card.time.classList.toggle("soon", s < 60);
+  able(card.open, !over);
+  if (card.left >= 60 && s < 60 && !over) say("Less than a minute left to decide: " + card.heading.textContent);
+  card.left = s;
 }
 
 const jobName = (id) => (state.jobs.find((job) => job.id === id) || {}).title || id;
 // A job like this has its card under Needs you.
 const asking = (job) => !!(job.question || job.state === "needs-you") && !ENDED.has(job.state);
 
+const opener = (card, id, text) => button(text, (b) => send({ op: "open", id }, b, card.out));
+
 // Stop, with a second press for a job, asked in the card itself.
-function stopper(id, out, isJob) {
+function stopper(card, id, isJob) {
   const stop = button("Stop", (b) => {
-    if (!isJob) return send({ op: "stop", id }, b, out);
+    if (!isJob) return send({ op: "stop", id }, b, card.out);
+    put(ask, `Stop “${card.heading.textContent}”?`);
     confirm.hidden = false;
     keep.focus();
   });
-  const confirm = h("div", "row confirm");
-  const close = () => { confirm.hidden = true; stop.focus(); };
+  const ask = h("span");
+  const close = () => shut(confirm, stop);
   const yes = button("Yes, stop it", async (b) => {
-    await send({ op: "stop", id }, b, out);
+    await send({ op: "stop", id }, b, card.out);
     close();
   });
   const keep = button("Keep it running", close);
-  confirm.append(h("span", "", "Stop this job?"), yes, keep);
+  const confirm = row(ask, yes, keep);
+  confirm.classList.add("confirm");
   confirm.hidden = true;
-  confirm.addEventListener("keydown", (event) => { if (event.key === "Escape") close(); });
-  return { stop, confirm, yes, keep };
+  on(confirm, "keydown", (event) => { if (event.key === "Escape") close(); });
+  return { stop, confirm };
 }
 
 // ---- Needs you ----
 
 const needs = new Map();
 
-function approvalCard(id) {
-  const card = h("article", "card");
-  const title = h("p", "title");
-  const time = h("p", "countdown");
-  const out = h("p", "said");
-  out.setAttribute("role", "status");
-  const open = button("Open approval page", (b) => send({ op: "open", id }, b, out));
-  const withdraw = button("Withdraw", (b) => send({ op: "withdraw", id }, b, $("toast")));
-  open.className = "main";
+function approvalCard(id, name) {
+  const card = newCard(name);
+  const withdraw = button("Withdraw", (b) => send({ op: "withdraw", id }, b, card.out, { leaves: true }));
+  card.open = opener(card, id, "Open approval page");
+  card.open.className = "main";
   withdraw.className = "quiet";
-  const row = h("div", "row");
-  row.append(open, withdraw);
-  const head = h("div", "row head");
-  head.append(h("p", "status", "Held until you decide on the approval page"), time);
-  card.append(head, title, row, out);
-  card.fill = (item) => {
-    put(title, item.summary || "An action is waiting.");
+  card.status = h("p", "status");
+  card.time = h("p", "countdown");
+  const head = row(card.status, card.time);
+  head.classList.add("head");
+  card.fit([head, card.heading, row(card.open, withdraw)], (item) => {
+    put(card.heading, item.summary || "An action is waiting.");
     card.expires = item.expiresAt;
-    card.time = time;
     countdown(card);
-    able(open);
-    able(withdraw);
-  };
+  });
   return card;
 }
 
-function questionCard(id) {
-  const card = h("article", "card");
-  const title = h("p", "title");
+const questionOf = (job) => job.question || "Its thread is waiting for you in T3, for an approval or an answer.";
+
+function questionCard(id, name) {
+  const card = newCard(name);
+  const where = h("p", "muted");
   const question = h("p");
-  const out = h("p", "said");
-  out.setAttribute("role", "status");
-  const reply = field("Your reply", "Reply", (text) => ({ op: "steer", id, text }), out);
-  const open = button("Open in T3", (b) => send({ op: "open", id }, b, out));
   const status = h("p", "status");
-  const { stop, confirm, yes, keep } = stopper(id, out, true);
-  const row = h("div", "row");
-  row.append(stop, open);
-  card.append(title, question, status, reply, row, confirm, out);
-  card.fill = (job) => {
-    if (job) {
-      put(title, job.title);
-      put(question, job.question || "Its thread is waiting for you in T3, for an approval or an answer.");
-      open.hidden = !job.link;
-    } else {
-      put(question, "This question is no longer open. What you typed can still be sent.");
+  status.role = "status";
+  const reply = field(card, id, "Your reply", "Reply");
+  reply.leaves = true;
+  const open = opener(card, id, "Open in T3");
+  const { stop, confirm } = stopper(card, id, true);
+  // He typed an answer and the question became another one: the next press only points that out.
+  let changed = false;
+  let note = "";
+  reply.hold = () => {
+    if (!changed) return false;
+    changed = false;
+    put(status, note = "The question changed. Press Reply again to send this answer.");
+    return true;
+  };
+  card.box = reply.input;
+  card.fit([card.heading, where, question, status, reply, row(stop, open), confirm], (job) => {
+    if (!job && reply.lastChild.dataset.busy) return;      // it closed because of the reply that is on its way
+    if (!card.box.value.trim()) {
+      changed = false;
+      note = "";
     }
-    put(status, job && job.stopAsked ? "Stop asked" : "");
+    if (job) {
+      const words = questionOf(job);
+      if (question.textContent && card.asked !== words && card.box.value.trim()) {
+        changed = true;
+        note = "The question changed.";
+      }
+      card.asked = words;
+      put(card.heading, job.title);
+      put(where, [id, job.project].filter(Boolean).join(" · "));
+      put(question, words);
+      open.hidden = !job.link;
+    } else put(question, "This question is no longer open. What you typed can still be sent.");
+    put(status, job && job.stopAsked ? "Stop asked" : note);
     stop.hidden = !job;
     if (!job || job.stopAsked) confirm.hidden = true;
-    for (const node of [reply.go, open, yes, keep]) able(node);
     able(stop, !!job && !job.stopAsked);
-  };
+  });
   return card;
 }
 
-function reportCard(id) {
-  const card = h("article", "card report");
-  const title = h("p", "status");
+function reportCard(id, name) {
+  const card = newCard(name, "status");
+  card.classList.add("report");
   const text = h("p");
-  const read = button("Mark as read", (b) => send({ op: "read", id }, b, $("toast")));
-  const row = h("div", "row");
-  row.append(read);
-  card.append(title, text, row);
-  card.fill = (report) => {
-    put(title, `${report.job ? "Report: " + jobName(report.job) : "Report"}, ${ago(report.at)}`);
+  const read = button("Mark as read", (b) => send({ op: "read", id }, b, card.out, { leaves: true }));
+  card.fit([card.heading, text, row(read)], (report) => {
+    put(card.heading, `${report.job ? "Report: " + jobName(report.job) : "Report"}, ${ago(report.at)}`);
     put(text, report.text);
-    able(read);
-  };
+  });
   return card;
 }
 
@@ -249,25 +329,40 @@ function renderNeeds() {
     ...state.reports.filter((r) => !r.heard).map((r) => ["r" + r.id, reportCard, r.id, r]),
   ];
   const nodes = wanted.map(([name, make, id, item]) => {
-    if (!needs.has(name)) needs.set(name, make(id));
+    if (!needs.has(name)) needs.set(name, make(id, name));
     needs.get(name).fill(item);
     return needs.get(name);
   });
   for (const [name, node] of needs) {
     if (nodes.includes(node)) continue;
-    if (name[0] === "q" && inUse(node)) {
+    if (node.box && node.box.value.trim()) {
       node.fill(null);
       nodes.push(node);
     } else needs.delete(name);
   }
   place($("needs-list"), nodes);
-  $("needs").hidden = !nodes.length;
+  const panel = $("needs");
+  if (nodes.length && panel.hidden) {
+    inView = true;            // until the observer has looked again
+    looking.unobserve(panel);
+    looking.observe(panel);
+  }
+  panel.hidden = !nodes.length;
   // Finished reports are news, not decisions: they are not counted and don't turn the panel amber.
   const news = nodes.every((node) => node.classList.contains("report"));
-  $("needs").classList.toggle("neutral", news);
+  panel.classList.toggle("neutral", news);
   put($("needs-h"), news ? "New reports" : "Needs you");
-  const count = state.approvals.length + state.jobs.filter(asking).length;
+  count = state.approvals.length + state.jobs.filter(asking).length;
   document.title = count ? `(${count}) Jarvis` : "Jarvis";
+  point();
+}
+
+// The way back to Needs you while it is out of sight.
+function point() {
+  for (const id of ["want", "bar-want"]) {
+    put($(id), count === 1 ? "1 needs you" : `${count} need you`);
+    $(id).hidden = !online || !count || inView;
+  }
 }
 
 // ---- Running ----
@@ -275,28 +370,21 @@ function renderNeeds() {
 const work = new Map();
 
 function workCard(id, isJob) {
-  const card = h("article");
-  const title = h("p", "title");
+  const card = newCard("w" + id);
   const meta = h("p", "meta");
   const status = h("span", "status");
   const info = h("span", "muted");
   meta.append(status, info);
   const last = h("p");
-  const out = h("p", "said");
-  out.setAttribute("role", "status");
   const steer = button("Steer", () => { form.hidden = false; form.input.focus(); });
-  const form = field("Tell it what to change", "Send", (text) => ({ op: "steer", id, text }), out,
-    () => { form.hidden = true; steer.focus(); });
+  const form = field(card, id, "Tell it what to change", "Send", () => shut(form, steer));
   form.hidden = true;
-  const { stop, confirm, yes, keep } = stopper(id, out, isJob);
-  const open = button("Open in T3", (b) => send({ op: "open", id }, b, out));
-  const row = h("div", "row");
-  row.append(stop, steer, open);
-  card.append(title, meta, last, row, confirm, form, out);
-  card.fill = (item) => {
+  const { stop, confirm } = stopper(card, id, isJob);
+  const open = opener(card, id, "Open in T3");
+  card.fit([card.heading, meta, last, row(stop, steer, open), confirm, form], (item) => {
     const ended = ENDED.has(item.state);
     card.className = "card " + item.state;
-    put(title, isJob ? item.title : item.text);
+    put(card.heading, isJob ? item.title : item.text);
     let words = WORDS[item.state] || item.state;
     if (isJob && item.state === "waiting" && item.after) words = `Waiting for “${jobName(item.after)}”`;
     if (item.stopAsked && !ended) words += ". Stop asked";
@@ -308,11 +396,12 @@ function workCard(id, isJob) {
     stop.hidden = steer.hidden = ended;
     if (ended || item.stopAsked) confirm.hidden = true;
     if (ended && !inUse(card)) form.hidden = true;
-    for (const node of [steer, form.go, yes, keep, open]) able(node);
     able(stop, !item.stopAsked);
-  };
+  });
   return card;
 }
+
+const OPEN_PART = "form:not([hidden]), .confirm:not([hidden])";
 
 function renderWork() {
   // A manager task is over once its job exists; both are listed while they run.
@@ -326,13 +415,11 @@ function renderWork() {
     card.fill(item);
     const here = card.parentElement === $("running");
     // A job that asks is shown under Needs you. Its card here stays while he is in it.
-    if (isJob && asking(item) &&
-        !(here && (card.contains(document.activeElement) || inUse(card) || card.querySelector("form:not([hidden]), .confirm:not([hidden])")))) {
+    if (isJob && asking(item) && !(here && (card.contains(focused()) || card.querySelector(OPEN_PART)))) {
       asked = true;
       continue;
     }
-    const held = here && inUse(card);
-    (ENDED.has(item.state) && !held ? finished : running).push(card);
+    (ENDED.has(item.state) && !(here && inUse(card)) ? finished : running).push(card);
   }
   for (const id of work.keys()) if (!items.some(([item]) => item.id === id)) work.delete(id);
   place($("running"), running);
@@ -346,6 +433,7 @@ function renderWork() {
 // ---- Conversation ----
 
 const lines = new Map();
+const NOTHING = h("p", "muted", "Nothing said yet.");
 
 function renderLines() {
   const box = $("lines");
@@ -357,22 +445,24 @@ function renderLines() {
       lines.set(line.id, node);
     }
     const node = lines.get(line.id);
-    node.className = `line ${line.who === "jarvis" ? "jarvis" : "you"}${line.final ? "" : " partial"}`;
-    const who = line.who === "jarvis" ? "Jarvis" : line.via === "typed" ? "You, typed" : "You";
-    put(node.firstChild, line.final ? who : who + (line.who === "jarvis" ? ", speaking" : ", still hearing"));
+    const his = line.who === "jarvis";
+    node.className = `line${his ? " jarvis" : ""}${line.final ? "" : " partial"}`;
+    const who = his ? "Jarvis" : line.via === "typed" ? "You, typed" : "You";
+    put(node.firstChild, line.final ? who : who + (his ? ", speaking" : ", still hearing"));
     put(node.lastChild, line.text);
     return node;
   });
   for (const [id, node] of lines) if (!nodes.includes(node)) lines.delete(id);
-  if (!nodes.length) nodes.push(renderLines.empty || (renderLines.empty = h("p", "muted", "Nothing said yet.")));
+  if (!nodes.length) nodes.push(NOTHING);
   place(box, nodes);
   if (following) box.scrollTop = box.scrollHeight;
 }
 
 // ---- Top bar and settings ----
 
+const FIELDS = ["voiceId", "voiceDescription", "usdLimit"];
 const VOICE_ONLY = ["mic", "speaker", "hush", "bar-mic"];
-const title = (words) => { put($("state"), words); put($("bar-state"), words); };
+const headline = (words) => { put($("state"), words); put($("bar-state"), words); };
 
 function renderVoice() {
   const voice = state.voice;
@@ -380,45 +470,40 @@ function renderVoice() {
   document.body.dataset.voice = voice.state || "off";
   document.body.toggleAttribute("data-muted", muted);
   let words = VOICE[voice.state] || voice.state;
-  if (muted) {
-    words = ["speaking", "working", "error"].includes(voice.state) ? words + " · mic muted" : "Mic muted. Nothing is heard.";
-  }
-  title(words);
+  const doing = ["speaking", "working", "error"].includes(voice.state);
+  if (muted) words = doing ? words + " · mic muted" : "Mic muted. Nothing is heard.";
+  headline(words);
   put($("note"), [voice.note, voice.on && voice.speakerMuted ? "Speaker muted." : ""].filter(Boolean).join(" "));
-  const seeing = state.desktop;
-  let sees = "";
-  if (seeing.watching && seeing.app) {
-    const front = seeing.title || "no title";
-    const project = seeing.project && !front.includes(seeing.project) ? ` (${seeing.project})` : "";
-    sees = `Sees ${seeing.app}: ${front}${project}`;
-  }
+  const { watching, app, project, title } = state.desktop;
+  const where = project && !(title || "").includes(project) ? ` (${project})` : "";
+  const sees = watching && app ? `Sees ${app}: ${title || "no title"}${where}` : "";
   put($("sees"), sees);
   $("sees").title = sees;
   put($("voice"), voice.on ? "Turn voice off" : "Turn voice on");
-  for (const id of ["mic", "bar-mic"]) {
-    put($(id), voice.micMuted ? "Unmute mic" : "Mute mic");
-    $(id).setAttribute("aria-pressed", !!voice.micMuted);
-  }
-  put($("speaker"), voice.speakerMuted ? "Unmute speaker" : "Mute speaker");
-  $("speaker").setAttribute("aria-pressed", !!voice.speakerMuted);
+  $("voice").classList.toggle("main", !voice.on);
   able($("voice"));
+  for (const id of ["mic", "bar-mic", "speaker"]) {
+    const [what, off] = id === "speaker" ? [id, voice.speakerMuted] : ["mic", voice.micMuted];
+    put($(id), `${off ? "Unmute" : "Mute"} ${what}`);
+    $(id).toggleAttribute("data-muted", !!off);
+  }
   for (const id of VOICE_ONLY) {
-    if (!voice.on && document.activeElement === $(id)) $("voice").focus();
     $(id).hidden = !voice.on;
-    able($(id), voice.on);
+    able($(id), voice.on && (id !== "hush" || voice.state === "speaking"));
   }
-}
-
-function options(select, values, chosen) {
-  if ([...select.options].map((o) => o.value).join() !== values.join()) {
-    select.replaceChildren(...values.map((value) => new Option(value, value)));
-  }
-  if (chosen !== undefined && values.includes(chosen)) select.value = chosen;
 }
 
 const capital = (word) => word === "gpt" ? "GPT" : word.charAt(0).toUpperCase() + word.slice(1);
 // "claude-opus-5-6" reads as "Claude Opus 5.6".
 const modelName = (id) => String(id || "").replace(/(\d)-(?=\d)/g, "$1.").split("-").map(capital).join(" ");
+const providerName = (id) => id === "claude" ? "Claude Code" : capital(id);
+
+function options(select, values, chosen, name = String) {
+  if ([...select.options].map((o) => o.value).join() !== values.join()) {
+    select.replaceChildren(...values.map((value) => new Option(name(value), value)));
+  }
+  if (chosen !== undefined && values.includes(chosen)) select.value = chosen;
+}
 
 function renderManager() {
   const manager = state.manager;
@@ -426,8 +511,8 @@ function renderManager() {
   const picked = dirty.has("manager");
   const provider = picked ? $("provider").value : manager.provider;
   const set = choices[provider] || { models: [], efforts: [] };
-  options($("provider"), Object.keys(choices), provider);
-  options($("model"), set.models, picked ? $("model").value : manager.model);
+  options($("provider"), Object.keys(choices), provider, providerName);
+  options($("model"), set.models, picked ? $("model").value : manager.model, modelName);
   options($("effort"), set.efforts, picked ? $("effort").value : manager.effort);
   put($("manager-state"), manager.state
     ? `${capital(manager.state)}: ${modelName(manager.model)}, ${manager.effort} effort. ${manager.note || ""}` : "");
@@ -435,61 +520,72 @@ function renderManager() {
 }
 
 function renderSettings() {
-  const settings = state.settings;
+  const { settings, voice } = state;
   renderManager();
   put($("cloud"), settings.cloudAllowed ? "Turn cloud voice off" : "Allow cloud voice");
   put($("cloud-state"), [settings.cloudAllowed ? "Cloud voice is allowed." : "Cloud voice is off.",
     settings.keySet ? "" : "No OpenAI key yet: run `jarvis v4 voice key` in a terminal.",
     settings.localReady === false ? "Local voice isn't installed." : "",
-    state.voice.on && state.voice.engine === "local" ? "Local voice. The models are still in the cloud." : ""].filter(Boolean).join(" "));
+    voice.on && voice.engine === "local" ? "Your voice is processed on this PC. The words still go to cloud models." : "",
+  ].filter(Boolean).join(" "));
   able($("cloud"), "cloudAllowed" in settings);
-  for (const id of ["voiceId", "voiceDescription", "usdLimit"]) {
-    if (!dirty.has(id) && document.activeElement !== $(id)) $(id).value = settings[id] ?? "";
+  for (const id of FIELDS) {
+    if (!dirty.has(id) && focused() !== $(id)) $(id).value = settings[id] ?? "";
   }
-  const minutes = Math.round((state.voice.secondsToday || 0) / 60);
-  put($("spend"), `Today: $${Number(state.voice.usdToday || 0).toFixed(2)} of $${Number(settings.usdLimit || 0).toFixed(2)}, ${minutes} min of audio.`);
+  const usd = (amount) => "$" + (amount || 0).toFixed(2);
+  const minutes = Math.round((voice.secondsToday || 0) / 60);
+  put($("spend"), `Today: ${usd(voice.usdToday)} of ${usd(settings.usdLimit)}, ${minutes} min of audio.`);
   able($("voice-form").querySelector("button"), "usdLimit" in settings);
 }
 
+// Says what is new since the last look: nothing the first time, and not what he hears Jarvis say.
 function announce() {
+  const { voice } = state;
+  const muted = !!(voice.on && voice.micMuted);
+  const wasOn = seen && seen.has("on-true");
   const now = new Map([
-    ...state.reports.filter((r) => !r.heard).map((r) => ["r" + r.id, "New report: " + r.text]),
+    ["on-" + !!voice.on, voice.on ? "Voice is on." : `${VOICE.off} ${voice.note || ""}`],
+    ["mic-" + muted, muted ? "Mic muted." : voice.on && wasOn && "Mic unmuted."],
+    voice.state === "error" ? ["e" + voice.note, `${VOICE.error}. ${voice.note || ""}`] : ["fine", ""],
     ...state.approvals.map((a) => ["a" + a.id, "Jarvis needs your approval: " + a.summary]),
-    ...state.jobs.filter((j) => j.question).map((j) => ["q" + j.id + j.question, "Question: " + j.question]),
-    ...state.transcript.filter((l) => l.final && l.who === "jarvis").map((l) => ["l" + l.id, "Jarvis: " + l.text]),
+    ...state.jobs.filter(asking).map((j) => ["q" + j.id + j.question, `Question about ${j.title}: ${questionOf(j)}`]),
+    ...state.reports.filter((r) => !r.heard).map((r) => ["r" + r.id, "New report: " + r.text]),
+    ...state.transcript.filter((l) => l.final && l.who === "jarvis")
+      .map((l) => ["l" + l.id, (l.via !== "voice" || voice.speakerMuted) && "Jarvis: " + l.text]),
   ]);
-  if (seen) {
-    const fresh = [...now].filter(([name]) => !seen.has(name)).map(([, words]) => words);
-    if (fresh.length) put($("announce"), fresh.join(" "));
-  }
+  if (seen) for (const [name, words] of now) if (words && !seen.has(name)) say(words);
   seen = new Set(now.keys());
 }
 
 // Never while disconnected: that would put old news back as if it were live.
 function render() {
   if (!state || !online) return;
-  renderVoice();
-  renderNeeds();
-  renderWork();
-  renderLines();
-  renderSettings();
-  able($("composer").querySelector("button"));
+  keeping(() => {
+    renderVoice();
+    renderNeeds();
+    renderWork();
+    renderLines();
+    renderSettings();
+    able($("composer").querySelector("button"));
+  });
+  announce();
 }
 
 // ---- Connection ----
 
 function connected(yes, problem) {
   online = yes;
-  const old = problem && state
-    ? ` Showing what was last received at ${new Date(heard).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}.`
-    : "";
+  const old = state ? ` Showing what was last received at ${new Date(heard).toTimeString().slice(0, 5)}.` : "";
   $("banner").hidden = !problem;
   put($("banner"), problem ? problem + old : "");
   document.body.classList.toggle("offline", !!problem);
   if (!yes) {
-    for (const node of document.querySelectorAll("button")) node.disabled = true;
-    for (const id of VOICE_ONLY) $(id).hidden = false;
-    title(problem ? "Not connected" : "Connecting…");
+    keeping(() => {
+      for (const node of document.querySelectorAll("button:not(#type, .want)")) node.disabled = true;
+      for (const id of VOICE_ONLY) $(id).hidden = false;
+      point();
+    });
+    headline(problem ? "Not connected" : "Connecting…");
     put($("note"), "");
     put($("sees"), "");
     document.body.dataset.voice = "off";
@@ -497,11 +593,20 @@ function connected(yes, problem) {
   }
 }
 
+// Another service, with other jobs. What he was typing to an old one moves to the message box.
 function startFresh() {
+  const boxes = [...document.querySelectorAll("article form:not([hidden]) input")].filter((box) => box.value.trim());
+  const typed = boxes.map((box) => box.value.trim()).join(" ");
+  const typing = boxes.includes(focused());
   state = seen = null;
   for (const map of [needs, work, lines]) map.clear();
   for (const id of ["needs-list", "running", "finished", "lines"]) $(id).replaceChildren();
   dirty.clear();
+  if (!typed) return;
+  const free = !$("words").value.trim();
+  if (free) $("words").value = typed;
+  if (typing) $("words").focus();
+  tell($("toast"), `Jarvis restarted. Your unsent text ${free ? "is in the message box." : `was: “${typed}”`}`, !free);
 }
 
 async function poll(mine) {
@@ -548,70 +653,79 @@ function begin() {
 }
 
 function press(id, body, out = "top-said") {
-  $(id).addEventListener("click", () => send(body(), $(id), $(out), true));
+  on($(id), "click", () => send(body(), $(id), $(out), { quiet: true }));
 }
 press("voice", () => ({ op: "voice", on: !state.voice.on }));
 press("mic", () => ({ op: "mute", mic: !state.voice.micMuted }));
 press("bar-mic", () => ({ op: "mute", mic: !state.voice.micMuted }), "toast");
 press("speaker", () => ({ op: "mute", speaker: !state.voice.speakerMuted }));
 press("hush", () => ({ op: "hush" }));
-$("cloud").addEventListener("click", () =>
-  send({ op: "settings", cloudAllowed: !state.settings.cloudAllowed }, $("cloud"), $("cloud").nextElementSibling));
+on($("cloud"), "click", ({ target }) =>
+  send({ op: "settings", cloudAllowed: !state.settings.cloudAllowed }, target, target.nextElementSibling));
 
-$("composer").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const input = $("words");
-  const sent = input.value;
-  if (!sent.trim()) return input.focus();
-  const go = event.target.querySelector("button");
-  if (await send({ op: "say", text: sent.trim() }, go, $("words-said")) && input.value === sent) input.value = "";
-});
-$("words").addEventListener("keydown", (event) => { if (event.key === "Escape") event.target.blur(); });
+sends($("composer"), $("words"), $("words-said"), { op: "say" });
 
-$("manager").addEventListener("change", () => { dirty.add("manager"); if (state) renderManager(); });
-$("manager").addEventListener("submit", async (event) => {
+const submit = (form, body, done) => send(body, form.querySelector("button"), form.querySelector(".said"), { done });
+
+on($("manager"), "change", () => { dirty.add("manager"); if (state) renderManager(); });
+on($("manager"), "submit", (event) => {
   event.preventDefault();
   const body = { op: "manager", provider: $("provider").value, model: $("model").value, effort: $("effort").value };
-  const form = event.target;
-  if (await send(body, form.querySelector("button"), form.querySelector(".said"))) {
-    dirty.delete("manager");
-    render();
-  }
+  submit(event.target, body, () => dirty.delete("manager"));
 });
 
-$("voice-form").addEventListener("input", (event) => dirty.add(event.target.id));
-$("voice-form").addEventListener("submit", async (event) => {
+on($("voice-form"), "input", (event) => dirty.add(event.target.id));
+on($("voice-form"), "submit", (event) => {
   event.preventDefault();
   const form = event.target;
   const body = { op: "settings" };
-  for (const id of ["voiceId", "voiceDescription", "usdLimit"]) {
+  for (const id of FIELDS) {
     if (dirty.has(id)) body[id] = id === "usdLimit" ? Number($(id).value) : $(id).value.trim();
   }
   if (Object.keys(body).length === 1) return tell(form.querySelector(".said"), "Nothing was changed.");
-  if (await send(body, form.querySelector("button"), form.querySelector(".said"))) {
-    for (const id of Object.keys(body)) dirty.delete(id);
-    render();
-  }
+  submit(form, body, () => { for (const id of Object.keys(body)) dirty.delete(id); });
 });
 
 // The short bar takes over once the header has scrolled away.
-new IntersectionObserver(([entry]) => { $("bar").hidden = entry.isIntersecting; }).observe($("top"));
+new IntersectionObserver(([entry]) => keeping(() => { $("bar").hidden = entry.isIntersecting; })).observe($("top"));
+on($("type"), "click", () => $("words").focus());
 
-// Settings sits with the other panels on a wide window and after the conversation on a narrow one, so the
-// keyboard order matches what he sees.
+// Under the short bar is out of sight too.
+const looking = new IntersectionObserver((entries) => {
+  inView = entries[entries.length - 1].isIntersecting;
+  keeping(point);
+}, { rootMargin: "-44px 0px 0px" });
+looking.observe($("needs"));
+for (const id of ["want", "bar-want"]) {
+  on($(id), "click", () => {
+    $("needs").scrollIntoView();
+    $("needs-h").focus({ preventScroll: true });
+  });
+}
+
+on($("settings"), "toggle", (event) => { if (event.target.open) event.target.scrollIntoView(); });
+
+// The keyboard order matches what he sees. Wide: conversation, then the panels and settings beside it. Narrow:
+// panels, conversation, settings. The conversation itself never moves, so it keeps its place.
 const wide = matchMedia("(min-width: 860px) and (min-height: 440px)");
 function arrange() {
-  const panel = $("settings");
-  const active = document.activeElement;
-  (wide.matches ? $("side") : $("side").parentElement).append(panel);
-  if (panel.contains(active)) active.focus({ preventScroll: true });
+  const active = focused();
+  const side = $("side");
+  if (wide.matches) {
+    side.append($("settings"));
+    side.parentElement.append(side);
+  } else {
+    side.parentElement.prepend(side);
+    side.parentElement.append($("settings"));
+  }
+  if (focused() !== active) active.focus();
 }
-wide.addEventListener("change", arrange);
+on(wide, "change", arrange);
 arrange();
 
 // Time left and "min ago" move without news from the service.
 setInterval(() => {
-  for (const node of needs.values()) if (node.time) countdown(node);
+  if (online) keeping(() => { for (const node of needs.values()) if (node.time) countdown(node); });
 }, 1000);
 setInterval(render, 30000);
 addEventListener("hashchange", () => { if (location.hash.startsWith("#k=")) begin(); });

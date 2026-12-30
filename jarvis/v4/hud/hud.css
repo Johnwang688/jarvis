@@ -24,6 +24,8 @@
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html { scroll-padding-top: 52px; } /* a focused field never lands under the short bar */
 [hidden] { display: none !important; }
+/* Smooth corners where the browser has them. The orb's rings stay circles. */
+@supports (corner-shape: squircle) { :not(.orb i) { corner-shape: squircle; } }
 
 body {
   font: 14px/1.45 "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif;
@@ -55,7 +57,7 @@ p[role="status"]:empty { position: absolute; }
 .pane {
   min-width: 0;
   border: 1px solid var(--rim);
-  border-radius: 8px;
+  border-radius: 11px;
   background: var(--sheen), var(--pane);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12);
   padding: 12px;
@@ -69,13 +71,13 @@ button {
   color: var(--text);
   background: var(--raise);
   border: 1px solid var(--edge);
-  border-radius: 4px;
+  border-radius: 6px;
   cursor: pointer;
   transition: background-color .12s;
 }
 button:hover:not(:disabled) { background: var(--hover); }
 button:disabled { opacity: .45; cursor: default; }
-button.main, button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent-line); }
+button.main, button[data-muted] { background: var(--accent-soft); border-color: var(--accent-line); }
 
 input, select {
   width: 100%;
@@ -85,7 +87,7 @@ input, select {
   color: var(--text);
   background: var(--raise);
   border: 1px solid var(--edge);
-  border-radius: 8px;
+  border-radius: 11px;
 }
 select option { background: #16212a; }
 input::placeholder { color: var(--muted); }
@@ -94,11 +96,11 @@ input::placeholder { color: var(--muted); }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .row > input { flex: 1 1 140px; width: auto; }
 .grow { flex: 1; min-width: 0; }
-.stack { display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
+main, .stack, .card, .set .group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 
 .banner {
   border: 1px solid var(--red-line);
-  border-radius: 8px;
+  border-radius: 11px;
   color: var(--red);
   padding: 8px 12px;
   margin-bottom: 12px;
@@ -116,8 +118,7 @@ input::placeholder { color: var(--muted); }
 .orb i:nth-child(2) { inset: 6px; border-width: 2px; border-left-color: transparent; border-right-color: transparent; }
 .orb i:nth-child(3) { inset: 15px; border: 0; background: currentColor; }
 [data-voice]:not([data-voice="off"]) .orb { color: var(--accent); }
-[data-voice="listening"] .orb i, [data-voice="working"] .orb i, [data-voice="speaking"] .orb i,
-[data-voice="starting"] .orb i { animation: turn 2.4s linear infinite; }
+:is([data-voice="listening"], [data-voice="working"], [data-voice="speaking"], [data-voice="starting"]) .orb i { animation: turn 2.4s linear infinite; }
 [data-voice="listening"] .orb i:nth-child(2), [data-voice="speaking"] .orb i:nth-child(2) { animation-duration: 1.2s; animation-direction: reverse; }
 /* Listening, ready and muted differ without movement: a big dot, thin rings, a grey bar. */
 [data-voice="listening"] .orb i:nth-child(3) { inset: 12px; }
@@ -142,16 +143,17 @@ body[data-voice="listening"]:not([data-muted]) .top { border-color: var(--accent
   background: var(--base);
   border-bottom: 1px solid var(--rim);
 }
-.bar .orb { transform: scale(.7); }
+.bar .orb { transform: scale(.7); margin: 0 -6px; }
+.bar button { padding: 4px 8px; }
 .bar b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* Out of touch: what is on the page is old. Dimmed, and its greys turned white so it can still be read. */
-.offline main { opacity: .55; --muted: var(--text); --amber: var(--text); --accent-hi: var(--text); }
+.offline main { opacity: .6; --muted: var(--text); --amber: var(--text); --accent-hi: var(--text); --red: var(--text); }
 .offline main button:disabled { opacity: .8; }
 .offline .countdown, .offline .line.partial { display: none; }
 @keyframes turn { to { transform: rotate(1turn); } }
 
-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; }
+main { gap: 12px; align-items: start; }
 .needs { border-color: var(--amber-line); }
 .needs h2 { color: var(--amber); }
 .needs.neutral { border-color: var(--rim); }
@@ -168,25 +170,24 @@ section h2 { margin-bottom: 8px; }
 .line.jarvis b { color: var(--accent-hi); }
 .line.partial p { color: var(--muted); border-left: 2px dashed var(--edge); padding-left: 8px; }
 
-.card { border: 1px solid var(--edge); border-radius: 8px; padding: 6px 8px; display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
+.card { border: 1px solid var(--edge); border-radius: 11px; padding: 6px 8px; }
 .needs .card { border-color: var(--amber-line); background: var(--amber-soft); }
 .needs .card.report { border-color: var(--edge); background: none; }
 .head { flex-wrap: nowrap; }
 .countdown { flex: none; margin-left: auto; font-size: 12px; color: var(--amber); }
-.countdown.soon { font-weight: 700; }
+.countdown.soon { font-size: 16px; font-weight: 700; }
+button.want { color: var(--amber); background: var(--amber-soft); border-color: var(--amber-line); }
 button.quiet { margin-left: auto; background: none; }
 .meta { font-size: 12px; }
 .card.failed { border-color: var(--red-line); }
-.card.failed .status { color: var(--red); }
 .card.needs-you .status, .card.approval .status { color: var(--amber); }
 .card.running .status, .card.working .status, .card.starting .status { color: var(--accent-hi); }
 .status { font-size: 12px; font-weight: 600; color: var(--muted); }
 .title { font-weight: 600; }
 
 details > summary { cursor: pointer; font-weight: 600; padding: 2px 0; }
-#done { margin-top: 8px; }
-#finished { margin-top: 8px; }
-.set .group { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); border-top: 1px solid var(--rim); margin-top: 12px; padding-top: 12px; }
+#done, #finished { margin-top: 8px; }
+.set .group { gap: 8px; border-top: 1px solid var(--rim); margin-top: 12px; padding-top: 12px; }
 .set label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
 .set label > * { color: var(--text); font-size: 14px; }
 .set button { justify-self: start; }
@@ -194,22 +195,18 @@ dt { font-weight: 600; font-size: 12px; }
 dd { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
 
 .said { font-size: 12px; color: var(--accent-hi); }
-.said.bad { color: var(--red); }
+.said.bad, .card.failed .status { color: var(--red); }
 
+/* Beside the shortcut hint, where it covers nothing. With the header scrolled away it hangs under the short bar. */
 .toast:not(:empty) {
-  position: fixed;
-  top: 12px;
-  right: 12px;
-  z-index: 3;
-  pointer-events: none;
-  max-width: min(420px, calc(100vw - 24px));
-  padding: 8px 14px;
+  margin-left: auto;
+  padding: 4px 12px;
   border: 1px solid var(--accent-line);
-  border-radius: 8px;
+  border-radius: 11px;
   background: #16212a;
 }
-.bar:not([hidden]) ~ .toast { top: 52px; }
-.toast.bad:not(:empty) { border-color: var(--red-line); color: var(--red); }
+.bar:not([hidden]) ~ .top .toast { position: fixed; top: 52px; left: 12px; z-index: 3; pointer-events: none; }
+.toast.bad { border-color: var(--red-line); color: var(--red); }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Room enough: the header stays put, and the panels beside the conversation scroll on their own. */
@@ -217,9 +214,11 @@ dd { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
   body { display: flex; flex-direction: column; height: 100dvh; }
   body > .banner, .top { flex: none; }
   main { flex: 1; min-height: 0; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); align-items: stretch; }
-  .talk { grid-column: 1; grid-row: 1; height: auto; min-height: 0; }
+  .talk { height: auto; min-height: 0; }
+  /* What comes and goes beside the hint leaves the header's height alone. */
+  .hint > button, .hint > .toast { margin-block: -8px; }
   /* The padding leaves room for the focus ring, which a scrolling box would cut off. */
-  .side { grid-column: 2; grid-row: 1; min-height: 0; overflow-y: auto; margin: -3px; padding: 3px; scroll-padding: 8px; }
+  .side { min-height: 0; overflow-y: auto; margin: -3px; padding: 3px; scroll-padding: 8px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

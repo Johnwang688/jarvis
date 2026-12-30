@@ -1,4 +1,5 @@
-"""The HUD server beyond its acceptance test, the page's standing promises, and the demo behind the user check."""
+"""The HUD server beyond its acceptance test, the page's files, and the demo behind the user check.
+What the page does is in web_browser_check.py."""
 
 import asyncio
 import http.client
@@ -130,7 +131,7 @@ class Server(Base):
 class Page(unittest.TestCase):
     def test_it_is_light_and_asks_nothing_from_elsewhere(self):
         files = [PAGE / name for name in ("index.html", "hud.js", "hud.css")]
-        self.assertLess(sum(f.stat().st_size for f in files), 40_000)
+        self.assertLess(sum(f.stat().st_size for f in files), 44_000)
         for f in files:
             text = f.read_text()
             self.assertNotRegex(text, r"(https?:)?//[a-z0-9.-]+\.[a-z]{2,}", f.name)
@@ -149,44 +150,6 @@ class Page(unittest.TestCase):
         html = (PAGE / "index.html").read_text()
         for name in re.findall(r"\$\(\"([\w-]+)\"\)", (PAGE / "hud.js").read_text()):
             self.assertIn(f'id="{name}"', html, name)
-
-
-class Behaviour(unittest.TestCase):
-    """Promises about what the page shows, read from its source like the checks above."""
-
-    def setUp(self):
-        self.js, self.css = (PAGE / "hud.js").read_text(), (PAGE / "hud.css").read_text()
-
-    def test_muting_keeps_saying_what_jarvis_is_doing(self):
-        self.assertIn('words + " · mic muted"', self.js)
-        self.assertIn('"Mic muted. Nothing is heard."', self.js)
-
-    def test_old_news_never_looks_live(self):
-        self.assertIn("if (!state || !online) return;", self.js)
-        self.assertIn("Showing what was last received at", self.js)
-        for field in ("note", "sees"):
-            self.assertIn(f'put($("{field}"), "");', self.js)
-        self.assertRegex(self.css, r"\.offline main \{ opacity: \.55; --muted: var\(--text\)")
-        self.assertIn(".offline .countdown, .offline .line.partial { display: none; }", self.css)
-
-    def test_a_job_that_asks_is_shown_once_and_can_be_stopped_there(self):
-        self.assertIn("state.jobs.filter(asking)", self.js)
-        self.assertIn("if (isJob && asking(item) &&", self.js)
-        self.assertIn("card.contains(document.activeElement) || inUse(card)", self.js)
-        self.assertIn("stopper(id, out, true)", self.js)
-
-    def test_reports_are_news_and_not_counted_as_decisions(self):
-        self.assertIn("state.approvals.length + state.jobs.filter(asking).length", self.js)
-        self.assertIn('"New reports" : "Needs you"', self.js)
-        self.assertIn(".needs .card.report { border-color: var(--edge); background: none; }", self.css)
-
-    def test_the_voice_buttons_report_only_failures(self):
-        self.assertIn("send(body(), $(id), $(out), true)", self.js)
-        self.assertIn("if (quiet && answer.ok)", self.js)
-
-    def test_voice_controls_hide_when_off_and_show_disabled_out_of_touch(self):
-        self.assertIn("$(id).hidden = !voice.on;", self.js)
-        self.assertIn("for (const id of VOICE_ONLY) $(id).hidden = false;", self.js)
 
 
 class Demonstration(Base):

@@ -170,15 +170,16 @@ class Demo:
             job = f"J{next(self._ids)}"
             self.hub.set("jobs", self.hub.get("jobs") + [self._job(job, text[:80], "running", last="Starting work.")])
             self._later(6, self._ask, job)
-        line = self.hub.line("jarvis", reply.split()[0], final=False)
-        self._later(0.8, self._speak, ident, line, reply)
+        voice = self.hub.get("voice")
+        aloud = voice["state"] == "ready" and not voice["speakerMuted"]
+        line = self.hub.line("jarvis", reply.split()[0], final=False, via="voice" if aloud else "typed")
+        self._later(0.8, self._speak, ident, line, reply, aloud)
 
-    def _speak(self, ident, line, reply):
-        self.hub.line("jarvis", reply, id=line)
+    def _speak(self, ident, line, reply, aloud):
+        self.hub.line("jarvis", reply, id=line, via="voice" if aloud else "typed")
         if self._find("tasks", ident) and self._find("tasks", ident)["state"] == "working":
             self._change("tasks", ident, state="done")
-        voice = self.hub.get("voice")
-        if voice["state"] == "ready" and not voice["speakerMuted"]:
+        if aloud and self.hub.get("voice")["state"] == "ready":
             self.hub.update("voice", state="speaking")
             self._later(4, self._quiet)
 
