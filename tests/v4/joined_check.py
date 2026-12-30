@@ -24,7 +24,7 @@ from fake_claude import crash, frame, result, say, use
 from fake_connector import done, held, text
 from jarvis.v4 import cli, hands
 from jarvis.v4.connector import ConnectorError
-from service_check import CLICK, QUIET, THREAD, Case, changed
+from service_check import CLICK, HAND_OVER, JOB, QUIET, THREAD, Case, changed
 
 
 def utc_now():
@@ -93,6 +93,7 @@ class Actions(Case):
         await self.warm()
         old = await self.open(op="say", text="Switch to the other window.")
         await self.until(lambda: self.fake.named("click"), "the old click to reach the connector")
+        await self.stopping()
         new = await self.open(op="say", text="Type Fixture.")
         await self.until(lambda: self.claude.clients[0].interrupts, "the first turn's interrupt")
         try:
@@ -229,11 +230,9 @@ class Sessions(Case):
         await self.start(connect=connect)
         await asyncio.wait_for(connecting.wait(), 2)
         reader = await self.open(op="say", text="Hello.")
-        await self.until(lambda: self.service._turn_lock.locked(), "the say to be connecting")
-        stop = asyncio.create_task(self.ask(op="stop"))
-        await self.until(lambda: any(turn.interrupt.is_set() for turn in self.service._live), "the stop")
+        await self.until(lambda: self.service.desk.running, "the say to be connecting")
+        self.assertTrue(self.one(await self.ask(op="stop"), "stopped")["was"])     # it doesn't wait for the connect
         fail_connect.set()
-        self.assertTrue(self.one(await stop, "stopped")["was"])
         event = self.one(await self.events(reader), "error")
         await self.until(lambda: self.fake.tasks, "the cold request record")
         self.assertEqual((event["outcome"], next(iter(self.fake.tasks.values()))["outcome"]), ("stopped", "stopped"))
@@ -251,14 +250,14 @@ class Sessions(Case):
         await self.start(connect=connect)
         await asyncio.wait_for(connecting.wait(), 2)
         await self.open(op="say", text="Hello.")
-        await self.until(lambda: self.service._turn_lock.locked(), "the request to acquire the connection")
+        await self.until(lambda: self.service.desk.running, "the request to acquire the connection")
         try:
             await asyncio.wait_for(self.service.close(), 5)
             records = [*self.fake.tasks.values(), *self.service.outbox.pending()]
             self.assertEqual([row["outcome"] for row in records], ["stopped"])
         finally:
             release.set()
-            await asyncio.gather(*self.service._requests, return_exceptions=True)
+            await asyncio.gather(*self.service.desk._serving, return_exceptions=True)
             # Contain a broken implementation in this test's temporary directory.
             await self.service.brain.close()
 
@@ -305,8 +304,7 @@ class Sessions(Case):
         await self.warm()
         await self.say("Remember the folder is Blue.")
         self.fake.pc_online = True
-        await self.until(lambda: self.service.brain.hands.has_pc and not self.service._turn_lock.locked(),
-                         "the sessions with PC tools")
+        await self.until(lambda: self.service.brain.hands.has_pc, "the sessions with PC tools")
         await self.say("Which folder did I name?")
         self.assertIn("Remember the folder is Blue.", self.claude.queries[-1])
 
@@ -336,22 +334,22 @@ class Threads(Case):
             time.sleep(0.02)
             return QUIET
 
-        self.settings = replace(self.settings, watch_limit_s=0.45)
+        self.settings = replace(self.settings, watch_limit_s=2)
         self.fake.replies.update(start_thread=start, wait_for_threads=wait)
-        await self.start([use(("start_thread", {"project": "fixture", "task": "work"})), say("Started.")],
-                         [say("Finished.")])
-        events = await self.say()
-        record = await self.record(events)
+        await self.start(HAND_OVER, manager=[[use(("start_job", JOB)), say("Started.")], [say("Finished.")]])
+        await self.say()
+        record = await self.thread_record()
         self.assertEqual(record["outcome"], "done", "a thread already finished before its start reply")
 
     async def test_two_threads_close_one_record_when_one_finishes_between_scans(self):
         second = "thread-fixture-2"
 
         def wait(_args):
-            call_count = len(self.fake.named("wait_for_threads"))
+            asked = [call["arguments"]["threadIds"] for call in self.fake.named("wait_for_threads")]
+            call_count = sum(any(second in ids for ids in asked[:end]) for end in range(1, len(asked) + 1))
             first = json.loads(changed("needs-you", "waiting")["content"][0]["text"])["changed"][0]
             other = {**first, "threadId": second, "reason": "finished", "status": "completed", "needsYou": False}
-            if call_count == 1:
+            if call_count == 1:     # the first call that asks for both
                 return text({"checkedAt": utc_now(), "changed": [first, other]})
             if call_count == 2:
                 # A waiting -> completed transition can skip the active snapshot.
@@ -360,24 +358,27 @@ class Threads(Case):
             time.sleep(0.02)
             return QUIET
 
-        self.settings = replace(self.settings, watch_limit_s=0.5)
+        self.settings = replace(self.settings, watch_limit_s=2)
         self.fake.replies.update(
             start_thread=lambda args: text({**THREAD, "threadId": args["title"]}), wait_for_threads=wait)
-        await self.start([use(
-            ("start_thread", {"title": THREAD["threadId"], "project": "fixture", "task": "one"}),
-            ("start_thread", {"title": second, "project": "fixture", "task": "two"})), say("Started.")])
-        events = await self.say()
-        record = await self.record(events)
-        self.assertEqual((record["outcome"], self.fake.task_posts), ("done", 1))
+        await self.start(HAND_OVER, manager=[[use(
+            ("start_job", {**JOB, "title": THREAD["threadId"]}), ("start_job", {**JOB, "title": second})),
+            say("Started.")]])
+        await self.say()
+        record = await self.thread_record()
+        await self.until(lambda: self.fake.task_posts == 2, "the request's own record")
+        kinds = [row["kind"] for row in self.fake.tasks.values()]
+        self.assertEqual((record["outcome"], kinds.count("thread")), ("done", 1))
 
     async def test_report_turn_uses_a_warm_session_without_relabelling_thread_text(self):
         self.settings = replace(self.settings, rotate_tokens=1000)
         self.fake.replies.update(start_thread=text(THREAD), wait_for_threads=changed())
-        await self.start([use(("start_thread", {"project": "fixture", "task": "work"})),
-                          say("Started.", cache_read_input_tokens=5000)], [say("It finished.")])
+        await self.start(HAND_OVER, manager=[[use(("start_job", JOB)), say("Started.", cache_read_input_tokens=5000)],
+                                             [say("It finished.")]])
         await self.warm()
-        self.one(await self.say(), "report")
-        report_prompt = self.claude.queries[-1]
+        self.report(await self.say(), "finished")
+        self.assertEqual(len(self.manager.clients), 2)      # the long session made room for another
+        report_prompt = self.manager.queries[-1]
         self.assertNotIn("The owner now says:", report_prompt, "the spare labels the internal report as owner speech")
 
 
@@ -392,7 +393,11 @@ class Integration(Case):
             await release.wait()
             yield result()
 
-        await self.start(old_turn, [say("New request completed.")])
+        async def new_turn(_client, _prompt):
+            await release.wait()
+            yield result("New request completed.")
+
+        await self.start(old_turn, new_turn)
         await self.warm()
         old = await asyncio.create_subprocess_exec(
             sys.executable, "-m", "jarvis", "v4", "say", "Old request.",
@@ -401,8 +406,9 @@ class Integration(Case):
         try:
             await self.until(lambda: self.claude.queries, "the old CLI request")
             new = await self.open(op="say", text="New request.")
-            await asyncio.wait_for(draining.wait(), 2)
+            await self.until(lambda: len(self.claude.queries) == 2, "the new request beside it")
             old.send_signal(signal.SIGINT)
+            await asyncio.wait_for(draining.wait(), 5)
             # Wait until the old CLI's second socket is accepted while its turn drains.
             try:
                 await self.until(lambda: len(self.service._handlers) >= 3, "the CLI stop request", timeout=0.3)

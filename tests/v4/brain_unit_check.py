@@ -7,19 +7,20 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from fake_claude import FakeClaude, result
 from fake_connector import TOOLS, text
-from jarvis.v4 import records
-from jarvis.v4.brain import Brain, Turn, _why
+from jarvis.v4 import records, threads
+from jarvis.v4.brain import Brain, Turn, _Session, _why
 from jarvis.v4.connector import ConnectorError
 from jarvis.v4.hands import Hands, kind_of
+from jarvis.v4.jobs import Book, Job, Jobs
 from jarvis.v4.settings import Settings
-from jarvis.v4.threads import Watcher
 
 SETTINGS = Settings(data_dir=Path("/nonexistent"), link_file=Path("/nonexistent"), settle_ms=111,
                     wait_s=1, wait_retry_s=0.01)
-THREAD = {"id": "t-1", "title": "Work", "link": None, "at": "2030-01-08T10:00:00.000Z"}
+AT = "2030-01-08T10:00:00.000Z"
 
 
 def change(reason, status="completed"):
@@ -33,9 +34,8 @@ class Rules(unittest.TestCase):
         self.assertEqual(kind_of([]), "chat")
         self.assertEqual(kind_of([("list_projects", True)]), "chat")
         self.assertEqual(kind_of([("click", True), ("dictate", True)]), "dictation")
-        self.assertEqual(kind_of([("click", True), ("start_thread", True)]), "thread")
-        self.assertEqual(kind_of([("start_thread", False)]), "chat")
-        self.assertEqual(kind_of([("start_thread", False), ("screenshot", True)]), "computer")
+        self.assertEqual(kind_of([("hand_to_manager", True)]), "chat")
+        self.assertEqual(kind_of([("hand_to_manager", True), ("screenshot", True)]), "computer")
 
     def test_speed_defaults_only_where_a_picture_comes_back(self):
         hands = Hands(None, SETTINGS, TOOLS)
@@ -56,6 +56,13 @@ class Rules(unittest.TestCase):
         for tool in hands.tools.values():
             self.assertNotIn("quiz", json.dumps(tool.model_dump(mode="json")))
 
+    def test_a_tool_v4_does_not_know_is_not_offered(self):
+        extra = [{**TOOLS[0], "name": name} for name in ("approve_computer_action", "continue_after_stop", "new_tool")]
+        batch = {**TOOLS[0], "name": "run_actions"}
+        before, after = Hands(None, SETTINGS, TOOLS), Hands(None, SETTINGS, [*TOOLS, *extra, batch])
+        self.assertEqual(set(after.names) - set(before.names), {"run_actions"})
+        self.assertLessEqual({"screenshot", "click", "type_text", "focus_window", "wait"}, set(after.names))
+
     def test_failures_are_told_apart(self):
         self.assertEqual(_why("Not logged in · Please run /login"), "not_signed_in")
         self.assertEqual(_why("", 401), "not_signed_in")
@@ -67,14 +74,29 @@ class Rules(unittest.TestCase):
         brain = Brain(replace(SETTINGS, recap_chars=10, recap_turns=2))
         for number in range(3):
             brain.remember(f"ask {number} " + "x" * 50, f"answer {number} " + "y" * 50)
-        session = SimpleNamespace(fresh=True)
-        turn = SimpleNamespace(ran=[("click", True), ("type_text", False), ("scroll", None)], report=False)
+        session = _Session(1, None, spare=False)
+        turn = Turn(records.TaskClock(model="m"), None, SETTINGS)
+        turn.ran = [("click", True), ("type_text", False), ("scroll", None)]
         message = brain._message(session, turn, "now this")
         self.assertNotIn("ask 0", message)
         self.assertNotIn("x" * 11, message)
         self.assertIn("click (ok), type_text (failed), scroll (may have run)", message)
         self.assertTrue(message.endswith("now this"))
+        turn.seat = session.number
         self.assertEqual(brain._message(session, turn, "again"), "again")      # only the first message
+
+    def test_a_session_hears_only_what_other_sessions_said_since_its_last_request(self):
+        brain = Brain(SETTINGS)
+        session, turn = _Session(1, None, spare=False), Turn(records.TaskClock(model="m"), None, SETTINGS)
+        brain.remember("mine", "yes", by=1)
+        brain._message(session, turn, "first")
+        brain.remember("mine too", "yes", by=1)
+        self.assertEqual(brain._message(session, turn, "second"), "second")
+        brain.remember("the other one", "blue", by=2)
+        told = brain._message(session, turn, "third")
+        self.assertIn("the other one", told)
+        self.assertNotIn("mine", told)
+        self.assertEqual(brain._message(session, turn, "fourth"), "fourth")
 
 
 def frame(kind, **fields):
@@ -174,8 +196,16 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
 
 
 class Watching(unittest.IsolatedAsyncioTestCase):
-    def watcher(self, answers, **overrides):
-        self.calls, self.reports, self.finished, self.ended = [], [], [], []
+    """The shared wait, over a real book. A hand-over's record and its limit are in jobs_check."""
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.book = Book(Path(folder.name) / "jobs.json")
+        self.enterContext(patch.object(threads, "GIVE_UP_S", 0))
+
+    def watch(self, answers, *ids):
+        self.calls, self.news = [], []
 
         async def call(name, arguments, **_kw):
             self.calls.append(arguments)
@@ -184,12 +214,16 @@ class Watching(unittest.IsolatedAsyncioTestCase):
                 raise answer
             return await answer() if callable(answer) else answer
 
-        watcher = Watcher(SimpleNamespace(call=call), replace(SETTINGS, **overrides),
-                          report=lambda _watch, item: self.reports.append(item),
-                          ended=self.ended.append, record=self.finished.append)
-        self.task = asyncio.create_task(watcher.run())
+        for number, thread in enumerate(ids or ("t-1",), start=1):
+            id = f"J{number}"
+            self.book.jobs[id] = Job(id, "Work", "fixture", "running", 0.0, thread=thread, since=AT, moved=AT)
+        connector = SimpleNamespace(call=call)
+        jobs = Jobs(connector, SETTINGS, self.book, changed=lambda _job: None,
+                    news=lambda _job, row, _change: self.news.append(row["kind"]))
+        self.watcher = threads.Watcher(connector, SETTINGS, jobs)
+        self.task = asyncio.create_task(self.watcher.run())
         self.addAsyncCleanup(self._stop)
-        return watcher
+        return self.book.jobs["J1"]
 
     async def _stop(self):
         self.task.cancel()
@@ -201,78 +235,47 @@ class Watching(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.01)
 
     async def test_a_thread_that_stays_unreadable_ends_failed(self):
-        watcher = self.watcher([change("unreadable")])
-        watcher.add(records.TaskClock(model="m"), object(), [THREAD])
-        await self.until(lambda: self.finished)
-        self.assertEqual(self.finished[0]["outcome"], "failed")
+        job = self.watch([change("unreadable")])
+        await self.until(lambda: job.state == "failed")
         self.assertEqual(len(self.calls), 3)
-        self.assertEqual(self.calls[0]["since"], THREAD["at"])
+        self.assertEqual(self.calls[0]["since"], AT)
         self.assertEqual(self.calls[1]["since"], "2030-01-08T10:00:05.000Z")
+        self.assertEqual(self.watcher.count, 0)
+
+    async def test_t3_may_be_away_for_a_while_before_a_job_is_given_up(self):
+        self.enterContext(patch.object(threads, "GIVE_UP_S", 60))
+        job = self.watch([change("unreadable")])
+        await self.until(lambda: len(self.calls) > 5)
+        self.assertEqual(job.state, "running")
 
     async def test_one_unreadable_read_is_forgiven(self):
         quiet = text({"timedOut": True, "changed": [], "checkedAt": "2030-01-08T10:00:06.000Z"})
-        watcher = self.watcher([change("unreadable"), quiet, change("unreadable"), quiet, change("finished")])
-        watcher.add(records.TaskClock(model="m"), object(), [THREAD])
-        await self.until(lambda: self.finished)
-        self.assertEqual(self.finished[0]["outcome"], "done")
+        job = self.watch([change("unreadable"), quiet, change("unreadable"), quiet, change("finished")])
+        await self.until(lambda: job.ended)
+        self.assertEqual(job.state, "finished")
 
     async def test_a_connector_that_is_down_is_waited_out(self):
-        watcher = self.watcher([ConnectorError("unreachable", "down", ran=False), change("failed", "failed")])
-        watcher.add(records.TaskClock(model="m"), object(), [THREAD])
-        await self.until(lambda: self.finished)
-        self.assertEqual(self.finished[0]["outcome"], "failed")
-
-    async def test_the_record_waits_for_the_last_of_two_threads(self):
-        def finished(thread):
-            return text({"timedOut": False, "checkedAt": "2030-01-08T10:00:05.000Z", "changed": [{
-                "threadId": thread, "reason": "finished", "status": "completed", "title": "Work", "link": None,
-                "lastAssistantMessage": "x"}]})
-
-        second = asyncio.Event()
-
-        async def later():
-            await second.wait()
-            return finished("t-2")
-
-        watcher = self.watcher([finished("t-1"), later])
-        watcher.add(records.TaskClock(model="m"), object(), [THREAD, {**THREAD, "id": "t-2"}])
-        await self.until(lambda: len(self.calls) >= 2)
-        self.assertEqual(self.finished, [])
-        second.set()
-        await self.until(lambda: self.finished)
-        self.assertEqual([record["outcome"] for record in self.finished], ["done"])
+        job = self.watch([ConnectorError("unreachable", "down", ran=False), change("failed", "failed")])
+        await self.until(lambda: job.ended)
+        self.assertEqual((job.state, len(self.calls)), ("failed", 2))
 
     async def test_a_status_change_to_an_end_ends_the_thread_and_another_status_is_ignored(self):
-        def moved(status):
-            return text({"timedOut": False, "checkedAt": "2030-01-08T10:00:05.000Z", "changed": [{
-                "threadId": "t-1", "reason": "status-changed", "status": status, "title": "Work", "link": None,
-                "lastAssistantMessage": "x"}]})
+        job = self.watch([change("status-changed", "running"), change("status-changed", "completed")])
+        await self.until(lambda: job.ended)
+        self.assertEqual((len(self.calls), job.state, self.news), (2, "finished", ["finished"]))
 
-        watcher = self.watcher([moved("running"), moved("completed")])
-        watcher.add(records.TaskClock(model="m"), object(), [THREAD])
-        await self.until(lambda: self.finished)
-        self.assertEqual((len(self.calls), self.finished[0]["outcome"], self.reports[0]["reason"]), (2, "done", "finished"))
+    async def test_more_jobs_than_one_call_takes_are_asked_for_in_turns(self):
+        ids = [f"t-{number}" for number in range(45)]
+        quiet = text({"timedOut": True, "changed": [], "checkedAt": "2030-01-08T10:00:06.000Z"})
 
-    async def test_the_watch_has_a_limit(self):
-        async def forever():
-            await asyncio.sleep(60)
+        async def slowly():
+            await asyncio.sleep(0.01)
+            return quiet
 
-        watcher = self.watcher([forever], watch_limit_s=0.2)
-        watcher.add(records.TaskClock(model="m"), object(), [THREAD])
-        await self.until(lambda: self.finished)
-        self.assertEqual(self.finished[0]["outcome"], "timeout")
-        self.assertEqual(watcher.count, 0)
-
-    async def test_stopping_ends_the_records_as_stopped(self):
-        async def forever():
-            await asyncio.sleep(60)
-
-        watcher = self.watcher([forever])
-        watcher.add(records.TaskClock(model="m"), object(), [THREAD])
-        await asyncio.sleep(0.05)
-        await watcher.stop()
-        self.assertEqual([r["outcome"] for r in self.finished], ["stopped"])
-        self.assertEqual(len(self.ended), 1)
+        self.watch([slowly], *ids)
+        await self.until(lambda: len(self.calls) >= 6)
+        self.assertEqual({len(call["threadIds"]) for call in self.calls}, {20})
+        self.assertEqual({thread for call in self.calls[:3] for thread in call["threadIds"]}, set(ids))
 
 
 if __name__ == "__main__":
