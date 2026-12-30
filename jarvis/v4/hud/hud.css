@@ -22,6 +22,7 @@
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-padding-top: 52px; } /* a focused field never lands under the short bar */
 [hidden] { display: none !important; }
 
 body {
@@ -93,7 +94,7 @@ input::placeholder { color: var(--muted); }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .row > input { flex: 1 1 140px; width: auto; }
 .grow { flex: 1; min-width: 0; }
-.stack { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); }
+.stack { display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
 
 .banner {
   border: 1px solid var(--red-line);
@@ -115,27 +116,66 @@ input::placeholder { color: var(--muted); }
 .orb i:nth-child(2) { inset: 6px; border-width: 2px; border-left-color: transparent; border-right-color: transparent; }
 .orb i:nth-child(3) { inset: 15px; border: 0; background: currentColor; }
 [data-voice]:not([data-voice="off"]) .orb { color: var(--accent); }
-[data-voice="error"] .orb { color: var(--red); }
 [data-voice="listening"] .orb i, [data-voice="working"] .orb i, [data-voice="speaking"] .orb i,
 [data-voice="starting"] .orb i { animation: turn 2.4s linear infinite; }
 [data-voice="listening"] .orb i:nth-child(2), [data-voice="speaking"] .orb i:nth-child(2) { animation-duration: 1.2s; animation-direction: reverse; }
-[data-voice="error"] h1 { color: var(--red); }
+/* Listening, ready and muted differ without movement: a big dot, thin rings, a grey bar. */
+[data-voice="listening"] .orb i:nth-child(3) { inset: 12px; }
+[data-voice="ready"] .orb i:nth-child(2) { border-width: 1px; }
+body[data-voice="listening"]:not([data-muted]) h1 { color: var(--accent-hi); }
+body[data-voice="listening"]:not([data-muted]) .top { border-color: var(--accent-line); }
+[data-voice][data-muted] .orb { color: var(--muted); }
+[data-voice][data-muted] .orb i { animation: none; }
+[data-voice][data-muted] .orb i:nth-child(3) { inset: 18px 10px; border-radius: 2px; }
+[data-voice][data-voice="error"] .orb, [data-voice="error"] h1, .offline h1, .offline .bar b { color: var(--red); }
+#sees { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.bar {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 2;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  background: var(--base);
+  border-bottom: 1px solid var(--rim);
+}
+.bar .orb { transform: scale(.7); }
+.bar b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Out of touch: what is on the page is old. Dimmed, and its greys turned white so it can still be read. */
+.offline main { opacity: .55; --muted: var(--text); --amber: var(--text); --accent-hi: var(--text); }
+.offline main button:disabled { opacity: .8; }
+.offline .countdown, .offline .line.partial { display: none; }
 @keyframes turn { to { transform: rotate(1turn); } }
 
 main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; }
 .needs { border-color: var(--amber-line); }
 .needs h2 { color: var(--amber); }
+.needs.neutral { border-color: var(--rim); }
+.needs.neutral h2 { color: var(--text); }
+.side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.side > * { flex: none; }
 section h2 { margin-bottom: 8px; }
 
 .talk { display: flex; flex-direction: column; gap: 8px; height: min(60vh, 520px); min-height: 280px; }
 .talk h2 { margin: 0; }
 .lines { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 2px; }
+.lines > :first-child { margin-top: auto; }
 .line b { display: block; font-size: 11px; color: var(--muted); }
 .line.jarvis b { color: var(--accent-hi); }
 .line.partial p { color: var(--muted); border-left: 2px dashed var(--edge); padding-left: 8px; }
 
-.card { border: 1px solid var(--edge); border-radius: 8px; padding: 8px 10px; display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
+.card { border: 1px solid var(--edge); border-radius: 8px; padding: 6px 8px; display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
 .needs .card { border-color: var(--amber-line); background: var(--amber-soft); }
+.needs .card.report { border-color: var(--edge); background: none; }
+.head { flex-wrap: nowrap; }
+.countdown { flex: none; margin-left: auto; font-size: 12px; color: var(--amber); }
+.countdown.soon { font-weight: 700; }
+button.quiet { margin-left: auto; background: none; }
+.meta { font-size: 12px; }
 .card.failed { border-color: var(--red-line); }
 .card.failed .status { color: var(--red); }
 .card.needs-you .status, .card.approval .status { color: var(--amber); }
@@ -158,28 +198,28 @@ dd { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
 
 .toast:not(:empty) {
   position: fixed;
-  left: 50%;
-  bottom: 12px;
-  transform: translateX(-50%);
-  width: max-content;
-  max-width: calc(100vw - 24px);
+  top: 12px;
+  right: 12px;
+  z-index: 3;
+  pointer-events: none;
+  max-width: min(420px, calc(100vw - 24px));
   padding: 8px 14px;
   border: 1px solid var(--accent-line);
   border-radius: 8px;
   background: #16212a;
 }
+.bar:not([hidden]) ~ .toast { top: 52px; }
 .toast.bad:not(:empty) { border-color: var(--red-line); color: var(--red); }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-@media (min-width: 860px) {
-  main { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); grid-template-rows: auto auto 1fr; }
-  .talk { grid-column: 1; grid-row: 1 / span 3; position: sticky; top: 16px; height: calc(100vh - 180px); min-height: 440px; }
-  .needs, .run, .set { grid-column: 2; }
-  .needs { grid-row: 1; }
-  .run { grid-row: 2; }
-  .set { grid-row: 3; }
-  .needs[hidden] + .talk ~ .run { grid-row: 1; }
-  .needs[hidden] + .talk ~ .set { grid-row: 2 / span 2; }
+/* Room enough: the header stays put, and the panels beside the conversation scroll on their own. */
+@media (min-width: 860px) and (min-height: 440px) {
+  body { display: flex; flex-direction: column; height: 100dvh; }
+  body > .banner, .top { flex: none; }
+  main { flex: 1; min-height: 0; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); align-items: stretch; }
+  .talk { grid-column: 1; grid-row: 1; height: auto; min-height: 0; }
+  /* The padding leaves room for the focus ring, which a scrolling box would cut off. */
+  .side { grid-column: 2; grid-row: 1; min-height: 0; overflow-y: auto; margin: -3px; padding: 3px; scroll-padding: 8px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -20,6 +20,7 @@ let state = null;
 let online = false;
 let rev = -1;
 let boot = "";
+let heard = 0;            // when the service last answered
 let run = 0;              // a new key starts a new polling run; the old one stops
 let seen = null;          // what was already announced
 const dirty = new Set();  // settings fields he changed and hasn't saved
@@ -49,7 +50,8 @@ function tell(out, message, bad) {
 }
 
 // One request per press: the button stays off until the answer is in.
-async function send(body, pressed, out) {
+// A quiet press says only what went wrong: the page itself shows that it worked.
+async function send(body, pressed, out, quiet) {
   if (!online || pressed.dataset.busy === "1") return false;
   const focused = document.activeElement === pressed;
   pressed.dataset.busy = "1";
@@ -70,6 +72,10 @@ async function send(body, pressed, out) {
   able(pressed);
   render();
   if (focused && document.activeElement === document.body) pressed.focus({ preventScroll: true });
+  if (quiet && answer.ok) {
+    put(out, "");
+    return true;
+  }
   const gone = !out.isConnected || !out.parentElement.checkVisibility();
   tell(gone ? $("toast") : out, answer.message || (answer.ok ? "Done." : "That didn't work."), !answer.ok);
   return answer.ok;
@@ -127,14 +133,38 @@ function ago(at) {
   return s < 3600 ? `${Math.floor(s / 60)} min ago` : `${Math.floor(s / 3600)} h ago`;
 }
 
-function left(expires) {
-  const at = typeof expires === "number" ? (expires > 1e12 ? expires : expires * 1000) : Date.parse(expires);
-  if (!at) return "";
+// Time left on a held action, marked in its last minute.
+function countdown(card) {
+  const given = card.expires;
+  const at = typeof given === "number" ? (given > 1e12 ? given : given * 1000) : Date.parse(given);
   const s = Math.round((at - Date.now()) / 1000);
-  return s <= 0 ? "Time is up" : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} left`;
+  put(card.time, !at ? "" : s <= 0 ? "Time is up" : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} left`);
+  card.time.classList.toggle("soon", s < 60);
 }
 
 const jobName = (id) => (state.jobs.find((job) => job.id === id) || {}).title || id;
+// A job like this has its card under Needs you.
+const asking = (job) => !!(job.question || job.state === "needs-you") && !ENDED.has(job.state);
+
+// Stop, with a second press for a job, asked in the card itself.
+function stopper(id, out, isJob) {
+  const stop = button("Stop", (b) => {
+    if (!isJob) return send({ op: "stop", id }, b, out);
+    confirm.hidden = false;
+    keep.focus();
+  });
+  const confirm = h("div", "row confirm");
+  const close = () => { confirm.hidden = true; stop.focus(); };
+  const yes = button("Yes, stop it", async (b) => {
+    await send({ op: "stop", id }, b, out);
+    close();
+  });
+  const keep = button("Keep it running", close);
+  confirm.append(h("span", "", "Stop this job?"), yes, keep);
+  confirm.hidden = true;
+  confirm.addEventListener("keydown", (event) => { if (event.key === "Escape") close(); });
+  return { stop, confirm, yes, keep };
+}
 
 // ---- Needs you ----
 
@@ -143,19 +173,23 @@ const needs = new Map();
 function approvalCard(id) {
   const card = h("article", "card");
   const title = h("p", "title");
-  const time = h("p", "muted");
+  const time = h("p", "countdown");
   const out = h("p", "said");
   out.setAttribute("role", "status");
   const open = button("Open approval page", (b) => send({ op: "open", id }, b, out));
   const withdraw = button("Withdraw", (b) => send({ op: "withdraw", id }, b, $("toast")));
+  open.className = "main";
+  withdraw.className = "quiet";
   const row = h("div", "row");
   row.append(open, withdraw);
-  card.append(h("p", "status", "Held until you decide on the approval page"), title, time, row, out);
+  const head = h("div", "row head");
+  head.append(h("p", "status", "Held until you decide on the approval page"), time);
+  card.append(head, title, row, out);
   card.fill = (item) => {
     put(title, item.summary || "An action is waiting.");
     card.expires = item.expiresAt;
     card.time = time;
-    put(time, left(item.expiresAt));
+    countdown(card);
     able(open);
     able(withdraw);
   };
@@ -170,9 +204,11 @@ function questionCard(id) {
   out.setAttribute("role", "status");
   const reply = field("Your reply", "Reply", (text) => ({ op: "steer", id, text }), out);
   const open = button("Open in T3", (b) => send({ op: "open", id }, b, out));
+  const status = h("p", "status");
+  const { stop, confirm, yes, keep } = stopper(id, out, true);
   const row = h("div", "row");
-  row.append(open);
-  card.append(title, question, reply, row, out);
+  row.append(stop, open);
+  card.append(title, question, status, reply, row, confirm, out);
   card.fill = (job) => {
     if (job) {
       put(title, job.title);
@@ -181,14 +217,17 @@ function questionCard(id) {
     } else {
       put(question, "This question is no longer open. What you typed can still be sent.");
     }
-    able(reply.go);
-    able(open);
+    put(status, job && job.stopAsked ? "Stop asked" : "");
+    stop.hidden = !job;
+    if (!job || job.stopAsked) confirm.hidden = true;
+    for (const node of [reply.go, open, yes, keep]) able(node);
+    able(stop, !!job && !job.stopAsked);
   };
   return card;
 }
 
 function reportCard(id) {
-  const card = h("article", "card");
+  const card = h("article", "card report");
   const title = h("p", "status");
   const text = h("p");
   const read = button("Mark as read", (b) => send({ op: "read", id }, b, $("toast")));
@@ -206,8 +245,7 @@ function reportCard(id) {
 function renderNeeds() {
   const wanted = [
     ...state.approvals.map((a) => ["a" + a.id, approvalCard, a.id, a]),
-    ...state.jobs.filter((job) => job.question || job.state === "needs-you").filter((job) => !ENDED.has(job.state))
-      .map((job) => ["q" + job.id, questionCard, job.id, job]),
+    ...state.jobs.filter(asking).map((job) => ["q" + job.id, questionCard, job.id, job]),
     ...state.reports.filter((r) => !r.heard).map((r) => ["r" + r.id, reportCard, r.id, r]),
   ];
   const nodes = wanted.map(([name, make, id, item]) => {
@@ -224,7 +262,12 @@ function renderNeeds() {
   }
   place($("needs-list"), nodes);
   $("needs").hidden = !nodes.length;
-  document.title = nodes.length ? `(${nodes.length}) Jarvis` : "Jarvis";
+  // Finished reports are news, not decisions: they are not counted and don't turn the panel amber.
+  const news = nodes.every((node) => node.classList.contains("report"));
+  $("needs").classList.toggle("neutral", news);
+  put($("needs-h"), news ? "New reports" : "Needs you");
+  const count = state.approvals.length + state.jobs.filter(asking).length;
+  document.title = count ? `(${count}) Jarvis` : "Jarvis";
 }
 
 // ---- Running ----
@@ -234,8 +277,10 @@ const work = new Map();
 function workCard(id, isJob) {
   const card = h("article");
   const title = h("p", "title");
-  const status = h("p", "status");
-  const info = h("p", "muted");
+  const meta = h("p", "meta");
+  const status = h("span", "status");
+  const info = h("span", "muted");
+  meta.append(status, info);
   const last = h("p");
   const out = h("p", "said");
   out.setAttribute("role", "status");
@@ -243,25 +288,11 @@ function workCard(id, isJob) {
   const form = field("Tell it what to change", "Send", (text) => ({ op: "steer", id, text }), out,
     () => { form.hidden = true; steer.focus(); });
   form.hidden = true;
-  const stop = button("Stop", (b) => {
-    if (!isJob) return send({ op: "stop", id }, b, out);
-    confirm.hidden = false;
-    keep.focus();
-  });
-  const confirm = h("div", "row");
-  const yes = button("Yes, stop it", async (b) => {
-    await send({ op: "stop", id }, b, out);
-    close();
-  });
-  const close = () => { confirm.hidden = true; stop.focus(); };
-  const keep = button("Keep it running", close);
-  confirm.append(h("span", "", "Stop this job?"), yes, keep);
-  confirm.hidden = true;
-  confirm.addEventListener("keydown", (event) => { if (event.key === "Escape") close(); });
+  const { stop, confirm, yes, keep } = stopper(id, out, isJob);
   const open = button("Open in T3", (b) => send({ op: "open", id }, b, out));
   const row = h("div", "row");
   row.append(stop, steer, open);
-  card.append(title, status, info, last, row, confirm, form, out);
+  card.append(title, meta, last, row, confirm, form, out);
   card.fill = (item) => {
     const ended = ENDED.has(item.state);
     card.className = "card " + item.state;
@@ -271,7 +302,7 @@ function workCard(id, isJob) {
     if (item.stopAsked && !ended) words += ". Stop asked";
     put(status, words);
     const where = isJob ? item.project : item.kind === "manager" ? "With the manager" : "On this PC";
-    put(info, [id, where, !ended && item.step, ago(item.at)].filter(Boolean).join(" · "));
+    put(info, " · " + [id, where, !ended && item.step, ago(item.at)].filter(Boolean).join(" · "));
     put(last, (isJob && item.last) || "");
     open.hidden = !(isJob && item.link);
     stop.hidden = steer.hidden = ended;
@@ -288,17 +319,26 @@ function renderWork() {
   const items = [...state.jobs.map((job) => [job, true]), ...state.tasks.map((task) => [task, false])];
   const running = [];
   const finished = [];
+  let asked = false;
   for (const [item, isJob] of items) {
     if (!work.has(item.id)) work.set(item.id, workCard(item.id, isJob));
     const card = work.get(item.id);
     card.fill(item);
-    const held = card.parentElement === $("running") && inUse(card);
+    const here = card.parentElement === $("running");
+    // A job that asks is shown under Needs you. Its card here stays while he is in it.
+    if (isJob && asking(item) &&
+        !(here && (card.contains(document.activeElement) || inUse(card) || card.querySelector("form:not([hidden]), .confirm:not([hidden])")))) {
+      asked = true;
+      continue;
+    }
+    const held = here && inUse(card);
     (ENDED.has(item.state) && !held ? finished : running).push(card);
   }
   for (const id of work.keys()) if (!items.some(([item]) => item.id === id)) work.delete(id);
   place($("running"), running);
   place($("finished"), finished.reverse());
   $("idle").hidden = !!running.length;
+  put($("idle"), asked ? "Nothing else is running." : "Nothing is running.");
   $("done").hidden = !finished.length;
   put($("done-h"), `Finished (${finished.length})`);
 }
@@ -331,24 +371,42 @@ function renderLines() {
 
 // ---- Top bar and settings ----
 
+const VOICE_ONLY = ["mic", "speaker", "hush", "bar-mic"];
+const title = (words) => { put($("state"), words); put($("bar-state"), words); };
+
 function renderVoice() {
   const voice = state.voice;
+  const muted = !!(voice.on && voice.micMuted);
   document.body.dataset.voice = voice.state || "off";
+  document.body.toggleAttribute("data-muted", muted);
   let words = VOICE[voice.state] || voice.state;
-  if (voice.on && voice.micMuted) words = "Mic muted. Nothing is heard.";
-  put($("state"), words);
-  put($("note"), [voice.note, voice.on && voice.engine === "local" ? "Local voice. The models are still in the cloud." : "",
-    voice.on && voice.speakerMuted ? "Speaker muted." : ""].filter(Boolean).join(" "));
+  if (muted) {
+    words = ["speaking", "working", "error"].includes(voice.state) ? words + " · mic muted" : "Mic muted. Nothing is heard.";
+  }
+  title(words);
+  put($("note"), [voice.note, voice.on && voice.speakerMuted ? "Speaker muted." : ""].filter(Boolean).join(" "));
   const seeing = state.desktop;
-  put($("sees"), seeing.watching && seeing.app
-    ? `Sees ${seeing.app}: ${seeing.title || "no title"}${seeing.project ? ` (${seeing.project})` : ""}` : "");
+  let sees = "";
+  if (seeing.watching && seeing.app) {
+    const front = seeing.title || "no title";
+    const project = seeing.project && !front.includes(seeing.project) ? ` (${seeing.project})` : "";
+    sees = `Sees ${seeing.app}: ${front}${project}`;
+  }
+  put($("sees"), sees);
+  $("sees").title = sees;
   put($("voice"), voice.on ? "Turn voice off" : "Turn voice on");
-  put($("mic"), voice.micMuted ? "Unmute mic" : "Mute mic");
+  for (const id of ["mic", "bar-mic"]) {
+    put($(id), voice.micMuted ? "Unmute mic" : "Mute mic");
+    $(id).setAttribute("aria-pressed", !!voice.micMuted);
+  }
   put($("speaker"), voice.speakerMuted ? "Unmute speaker" : "Mute speaker");
-  $("mic").setAttribute("aria-pressed", !!voice.micMuted);
   $("speaker").setAttribute("aria-pressed", !!voice.speakerMuted);
   able($("voice"));
-  for (const id of ["mic", "speaker", "hush"]) able($(id), voice.on);
+  for (const id of VOICE_ONLY) {
+    if (!voice.on && document.activeElement === $(id)) $("voice").focus();
+    $(id).hidden = !voice.on;
+    able($(id), voice.on);
+  }
 }
 
 function options(select, values, chosen) {
@@ -357,6 +415,10 @@ function options(select, values, chosen) {
   }
   if (chosen !== undefined && values.includes(chosen)) select.value = chosen;
 }
+
+const capital = (word) => word === "gpt" ? "GPT" : word.charAt(0).toUpperCase() + word.slice(1);
+// "claude-opus-5-6" reads as "Claude Opus 5.6".
+const modelName = (id) => String(id || "").replace(/(\d)-(?=\d)/g, "$1.").split("-").map(capital).join(" ");
 
 function renderManager() {
   const manager = state.manager;
@@ -367,7 +429,8 @@ function renderManager() {
   options($("provider"), Object.keys(choices), provider);
   options($("model"), set.models, picked ? $("model").value : manager.model);
   options($("effort"), set.efforts, picked ? $("effort").value : manager.effort);
-  put($("manager-state"), manager.state ? `Now ${manager.provider}, ${manager.model}, ${manager.effort}: ${manager.state}. ${manager.note || ""}` : "");
+  put($("manager-state"), manager.state
+    ? `${capital(manager.state)}: ${modelName(manager.model)}, ${manager.effort} effort. ${manager.note || ""}` : "");
   able($("manager").querySelector("button"), !!manager.provider);
 }
 
@@ -377,7 +440,8 @@ function renderSettings() {
   put($("cloud"), settings.cloudAllowed ? "Turn cloud voice off" : "Allow cloud voice");
   put($("cloud-state"), [settings.cloudAllowed ? "Cloud voice is allowed." : "Cloud voice is off.",
     settings.keySet ? "" : "No OpenAI key yet: run `jarvis v4 voice key` in a terminal.",
-    settings.localReady === false ? "Local voice isn't installed." : ""].filter(Boolean).join(" "));
+    settings.localReady === false ? "Local voice isn't installed." : "",
+    state.voice.on && state.voice.engine === "local" ? "Local voice. The models are still in the cloud." : ""].filter(Boolean).join(" "));
   able($("cloud"), "cloudAllowed" in settings);
   for (const id of ["voiceId", "voiceDescription", "usdLimit"]) {
     if (!dirty.has(id) && document.activeElement !== $(id)) $(id).value = settings[id] ?? "";
@@ -401,8 +465,9 @@ function announce() {
   seen = new Set(now.keys());
 }
 
+// Never while disconnected: that would put old news back as if it were live.
 function render() {
-  if (!state) return;
+  if (!state || !online) return;
   renderVoice();
   renderNeeds();
   renderWork();
@@ -415,12 +480,20 @@ function render() {
 
 function connected(yes, problem) {
   online = yes;
+  const old = problem && state
+    ? ` Showing what was last received at ${new Date(heard).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}.`
+    : "";
   $("banner").hidden = !problem;
-  put($("banner"), problem || "");
+  put($("banner"), problem ? problem + old : "");
+  document.body.classList.toggle("offline", !!problem);
   if (!yes) {
     for (const node of document.querySelectorAll("button")) node.disabled = true;
-    put($("state"), problem ? "Not connected" : "Connecting…");
+    for (const id of VOICE_ONLY) $(id).hidden = false;
+    title(problem ? "Not connected" : "Connecting…");
+    put($("note"), "");
+    put($("sees"), "");
     document.body.dataset.voice = "off";
+    document.body.removeAttribute("data-muted");
   }
 }
 
@@ -439,13 +512,17 @@ async function poll(mine) {
       });
       if (mine !== run) return;
       if (reply.status === 401 || reply.status === 403) return connected(false, OPEN_AGAIN);
-      if (reply.status === 204) continue;
+      if (reply.status === 204) {
+        heard = Date.now();
+        continue;
+      }
       if (!reply.ok) throw new Error();
       const next = await reply.json();
       if (mine !== run) return;
       if (next.boot !== boot) startFresh();
       ({ boot, rev } = next);
       state = next;
+      heard = Date.now();
       connected(true);
       render();
     } catch {
@@ -470,10 +547,14 @@ function begin() {
   if (key) poll(run);
 }
 
-$("voice").addEventListener("click", () => send({ op: "voice", on: !state.voice.on }, $("voice"), $("top-said")));
-$("mic").addEventListener("click", () => send({ op: "mute", mic: !state.voice.micMuted }, $("mic"), $("top-said")));
-$("speaker").addEventListener("click", () => send({ op: "mute", speaker: !state.voice.speakerMuted }, $("speaker"), $("top-said")));
-$("hush").addEventListener("click", () => send({ op: "hush" }, $("hush"), $("top-said")));
+function press(id, body, out = "top-said") {
+  $(id).addEventListener("click", () => send(body(), $(id), $(out), true));
+}
+press("voice", () => ({ op: "voice", on: !state.voice.on }));
+press("mic", () => ({ op: "mute", mic: !state.voice.micMuted }));
+press("bar-mic", () => ({ op: "mute", mic: !state.voice.micMuted }), "toast");
+press("speaker", () => ({ op: "mute", speaker: !state.voice.speakerMuted }));
+press("hush", () => ({ op: "hush" }));
 $("cloud").addEventListener("click", () =>
   send({ op: "settings", cloudAllowed: !state.settings.cloudAllowed }, $("cloud"), $("cloud").nextElementSibling));
 
@@ -513,9 +594,24 @@ $("voice-form").addEventListener("submit", async (event) => {
   }
 });
 
+// The short bar takes over once the header has scrolled away.
+new IntersectionObserver(([entry]) => { $("bar").hidden = entry.isIntersecting; }).observe($("top"));
+
+// Settings sits with the other panels on a wide window and after the conversation on a narrow one, so the
+// keyboard order matches what he sees.
+const wide = matchMedia("(min-width: 860px) and (min-height: 440px)");
+function arrange() {
+  const panel = $("settings");
+  const active = document.activeElement;
+  (wide.matches ? $("side") : $("side").parentElement).append(panel);
+  if (panel.contains(active)) active.focus({ preventScroll: true });
+}
+wide.addEventListener("change", arrange);
+arrange();
+
 // Time left and "min ago" move without news from the service.
 setInterval(() => {
-  for (const node of needs.values()) if (node.time) put(node.time, left(node.expires));
+  for (const node of needs.values()) if (node.time) countdown(node);
 }, 1000);
 setInterval(render, 30000);
 addEventListener("hashchange", () => { if (location.hash.startsWith("#k=")) begin(); });
