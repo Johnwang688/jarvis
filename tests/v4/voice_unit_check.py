@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
 import time
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -15,7 +16,7 @@ from fake_live import KEY
 from jarvis.v3.voice.link import VoiceLink
 from jarvis.v4.brain import Result
 from jarvis.v4.prefs import write_key
-from jarvis.v4.voice.live import CUT, GAP_S, MIC_FRAMES, RATE, Outlet, Player, _refusal, fit
+from jarvis.v4.voice.live import ASK_AGAIN, CUT, GAP_S, LINE_S, MIC_FRAMES, PAUSE_S, RATE, Outlet, Player, _refusal, fit
 from jarvis.v4.voice.mode import VoiceMode
 from jarvis.v4.voice.usage import Usage
 from voice2_live_check import FRAME, Case, Link
@@ -146,7 +147,7 @@ class Playing(unittest.TestCase):
 
     def test_speech_is_paced_and_its_end_is_marked_on_audio(self):
         began = time.monotonic()
-        self.player.words(self.source, "Three seconds.")
+        self.player.words(self.source, "Three seconds.", 0, 3000)
         for _ in range(30):
             self.player.put(self.source, TALK)
         wait(lambda: self.sink.audio and self.sink.audio[-1][4])
@@ -194,15 +195,41 @@ class Playing(unittest.TestCase):
                 over.set()
                 feeder.join()
 
-    def test_cut_speech_stays_cut_until_there_is_something_new_and_a_pause(self):
-        self.player.put(self.source, TALK)
+    def test_cut_speech_stays_cut_until_an_answer_to_something_new_begins(self):
+        def says(start, end):
+            self.player.words(self.source, "Words.", start, end)
+            self.player.put(self.source, TALK)
+            return self.player.active
+
+        self.assertTrue(says(1000, 2000))
         self.assertTrue(self.player.cut())
         time.sleep(GAP_S + 0.05)
-        self.player.put(self.source, TALK)      # a pause, but nothing new was said
-        self.player.fresh()
-        self.player.put(self.source, TALK)      # something new, but this follows on from the old audio
+        self.assertFalse(says(2000, 2500))      # the rest of it, after a pause on the way
+        self.assertFalse(says(2700, 3000))      # its next sentence
+        self.player.new(self.source, 2900)      # he speaks, and it runs on for a moment
+        self.assertFalse(says(3000, 3300))
+        self.assertTrue(says(4000, 4500))       # the answer
+
+    def test_an_answer_that_began_before_his_words_were_written_down_is_heard(self):
+        self.player.words(self.source, "Old.", 0, 900)
+        self.player.put(self.source, TALK)
+        self.player.cut()
+        self.player.words(self.source, "It is", 3000, 3200)
+        self.player.new(self.source, 2000)
+        self.player.words(self.source, " Tuesday.", 3200, 3500)
+        self.player.put(self.source, TALK)
+        self.assertTrue(self.player.active)
+
+    def test_an_unmuted_speaker_starts_with_the_next_thing_said(self):
+        self.player.words(self.source, "One", 0, 500)
+        self.player.put(self.source, TALK)
+        self.player.mute(True)
+        self.player.words(self.source, " two", 700, 900)
+        self.player.mute(False)
+        self.player.words(self.source, " three.", 900, 1200)
+        self.player.put(self.source, TALK)
         self.assertFalse(self.player.active)
-        time.sleep(GAP_S + 0.05)
+        self.player.words(self.source, "Next.", 1500, 1900)
         self.player.put(self.source, TALK)
         self.assertTrue(self.player.active)
 
@@ -243,13 +270,53 @@ class Counting(unittest.TestCase):
         self.assertEqual(json.loads(self.path.read_text()), {"2026-01-01": 90.5, "2026-01-02": 1})
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
 
-    def test_a_damaged_file_counts_what_makes_sense(self):
+    def usage(self, day="2026-01-05"):
+        return Usage(self.path, today=lambda: day)
+
+    def test_a_first_run_counts_from_zero(self):
+        usage = self.usage()
+        self.assertEqual((usage.seconds, usage.problem()), (0, None))
+
+    def test_a_damaged_file_is_kept_aside_and_closes_the_day_across_restarts(self):
         self.path.parent.mkdir()
-        for text in ("", "[]", "{", '{"note": 5}', "[" * 100_000):
+        for n, text in enumerate(("", "[]", "{", '{"note": 5}', "[" * 100_000, '{"2026-01-05": -5, "2026-01-02": 7}',
+                                  '{"2026-01-05": NaN}'), 1):
             self.path.write_text(text)
-            self.assertEqual(Usage(self.path).seconds, 0)
-        self.path.write_text('{"2026-01-01": -5, "2026-01-02": 7, "2026-01-03": true, "2026-01-04": NaN}')
-        self.assertEqual(Usage(self.path)._days, {"2026-01-02": 7})
+            for _start in range(2):
+                self.assertIn("damaged", self.usage().problem())
+            kept = [path.read_text() for path in self.path.parent.glob("usage.damaged-*.json")]
+            self.assertEqual((len(kept), text in kept), (n, True))
+            self.assertIsNone(self.usage("2026-01-06").problem())       # a new day counts from zero
+        self.path.write_text('{"2026-01-01": -5, "2026-01-02": 7, "2026-01-05": 9}')
+        self.assertEqual((self.usage().seconds, self.usage().problem()), (9, None))     # today's own row is fine
+
+    def test_the_owner_can_open_a_damaged_day_by_deleting_the_file(self):
+        self.path.parent.mkdir()
+        self.path.write_text("{")
+        usage = self.usage()
+        self.assertIn(self.path.name, usage.problem())
+        self.path.unlink()
+        self.assertIsNone(usage.problem())
+
+    def test_a_file_that_cannot_be_read_is_a_problem_until_it_can(self):
+        self.path.mkdir(parents=True)
+        usage = self.usage()
+        self.assertIn("read", usage.problem())
+        usage.add(5)
+        self.path.rmdir()
+        self.path.write_text('{"2026-01-05": 60}')
+        self.assertIsNone(usage.problem())
+        self.assertEqual(usage.seconds, 65)
+
+    def test_a_charge_that_cannot_be_saved_is_a_problem_until_it_is(self):
+        usage = self.usage()
+        usage.add(5)
+        with patch("jarvis.v4.voice.usage.os.replace", side_effect=OSError(28, "full")):
+            usage.add(7)
+            self.assertIn("write", usage.problem())
+            self.assertIn("write", self.usage().problem())       # a new start finds out before it costs anything
+        self.assertIsNone(usage.problem())
+        self.assertEqual(self.usage().seconds, 12)
 
 
 class Cloud(Case):
@@ -383,6 +450,48 @@ class Switching(Cloud):
         session.set_mute(False, False)
         await self.until(lambda: muted() == (False, False), "the last switch")
 
+    def muted(self):
+        return tuple(self.service.hub.get("voice")[key] for key in ("micMuted", "speakerMuted"))
+
+    async def test_a_mute_outlives_a_switch_of_engine_and_ends_with_his_own_off(self):
+        made = []
+
+        def build(host, *, clock):
+            made.append(Quiet(host))
+            return made[-1]
+
+        self.voice = self.mode(local_factory=build)
+        peer = await self.go(usdLimit=0.10)
+        await self.voice.mute(mic=True)
+        await asyncio.to_thread(self.link.session.set_mute, False, True)     # and the speaker, in the pop-up
+        await self.until(lambda: self.muted() == (True, True), "both")
+        peer.usage(130)
+        await self.until(lambda: made and self.service.hub.get("voice")["engine"] == "local", "the local voice")
+        await asyncio.sleep(0.05)
+        self.assertEqual((made[0].mutes[0], made[0].mutes[-1], self.muted()), ((True, True),) * 3)
+        self.prefs.update(usdLimit=1.0)
+        self.assertIsNone(await self.voice.start("cloud"))      # a switch he asks for is no unmute either
+        await self.until(lambda: self.live.peer.of("session.input_audio.mute"), "the mute at the other end")
+        self.assertEqual(self.muted(), (True, True))
+        await self.voice.stop()
+        self.assertEqual(self.muted(), (False, False))
+        self.assertIsNone(await self.voice.start("local"))
+        self.assertEqual((made[-1].mutes[-1], self.muted()), ((False, False), (False, False)))
+
+    async def test_a_popup_that_goes_away_takes_no_mute_with_it(self):
+        peer = await self.go()
+        session = self.link.session
+        await asyncio.to_thread(session.set_mute, True, False)
+        await self.until(lambda: self.muted() == (True, False), "the mute")
+        await asyncio.to_thread(session.stop)
+        await self.until(lambda: not peer.open, "the rest")
+        self.assertEqual(self.muted(), (True, False))
+        await asyncio.to_thread(self.link.launch_helper)
+        await self.until(lambda: len(self.live.peers) == 2 and self.state() == "ready", "voice")
+        self.link.session.feed(FRAME, None)
+        await asyncio.sleep(0.1)
+        self.assertEqual((self.live.peer.audio, self.muted()), (b"", (True, False)))
+
     async def test_rows_go_to_the_popup_and_its_buttons_to_the_service(self):
         await self.go()
         hub = self.service.hub
@@ -426,8 +535,8 @@ class Asking(Cloud):
         peer.delegate("item_2")
         await self.until(lambda: self.service.desk.stopped, "the stop")
         await asyncio.sleep(1.2)
-        self.assertEqual((self.service.desk.stopped, len(self.service.desk.asked)), ([None], 1))
-        self.assertIn("is being stopped", " ".join(self.notes_to(peer, "thinking")))
+        self.assertEqual((self.service.desk.stopped, len(self.service.desk.asked)), (["T1"], 1))
+        self.assertIn("said stop", " ".join(self.notes_to(peer, "thinking")))
 
     async def test_bare_stop_needs_no_model_to_agree(self):
         peer = await self.go()
@@ -443,6 +552,151 @@ class Asking(Cloud):
         peer.heard("Stop.")
         await asyncio.sleep(0.8)
         self.assertEqual((self.service.desk.stopped, self.commands), ([], []))
+
+    def rows(self, *ids):
+        asked = [{"id": id, "kind": "desk", "text": "A request", "state": "working"} for id in ids]
+        self.service.hub.set("tasks", asked + [{"id": "M1", "kind": "manager", "text": "A job", "state": "working"},
+                                               {"id": "T90", "kind": "desk", "text": "Over", "state": "done"}])
+
+    async def test_stop_ends_only_his_newest_spoken_request(self):
+        peer = await self.go()
+        self.rows("T70", "T71")     # typed
+        await self.ask(peer, "Fill in the form.")
+        await self.ask(peer, "Zoom in.", "item_2")
+        newest = await self.ask(peer, "Read this.", "item_3")
+        newest.done.set_result(Result("done", "Read."))
+        await self.until(lambda: self.notes_to(peer), "the answer")
+        peer.heard("Stop.", start=9000)
+        await self.until(lambda: self.service.desk.stopped, "the stop")
+        self.clock.ahead += 1
+        peer.heard("Stop.", start=11000)        # said twice, meant once
+        await asyncio.sleep(0.8)
+        self.assertEqual((self.service.desk.stopped, len(self.service.desk.asked)), (["T2"], 3))
+
+    async def test_stop_ends_the_only_typed_request(self):
+        peer = await self.go()
+        self.rows("T70")
+        peer.heard("Stop.")
+        await self.until(lambda: self.service.desk.stopped, "the stop")
+        self.assertEqual((self.service.desk.stopped, self.service.desk.asked), (["T70"], []))
+
+    async def test_stop_that_could_mean_two_typed_requests_is_a_question_for_the_desk(self):
+        peer = await self.go()
+        self.rows("T70", "T71")
+        peer.heard("Stop.")
+        task = await self.until(lambda: self.service.desk.asked and self.service.desk.asked[0], "the request")
+        peer.delegate("item_1")
+        await asyncio.sleep(0.6)
+        self.assertEqual((task.text, self.service.desk.stopped, len(self.service.desk.asked)), ("Stop.", [], 1))
+        self.assertIn("which", task.context)
+        task.done.set_result(Result("done", "The form or the chart?"))
+        await self.until(lambda: self.notes_to(peer) == ["The form or the chart?"], "the question")
+
+    async def test_stop_before_a_request_reached_the_desk_drops_that_one(self):
+        peer = await self.go()
+        self.rows("T70")
+        slow = asyncio.Event()
+
+        async def line(wait_s=0.4):
+            await slow.wait()
+            return ""
+
+        self.service.awareness.line = line
+        peer.heard("Fill in the form.")
+        peer.delegate("item_1")
+        peer.says("On it.", start=1000)
+        await self.until(lambda: len(self.service.hub.get("transcript")) == 2, "both lines")
+        peer.heard("Stop.", start=2000)
+        await asyncio.sleep(0.6)
+        slow.set()
+        await asyncio.sleep(0.6)
+        self.assertEqual((self.service.desk.asked, self.service.desk.stopped, self.notes_to(peer)), ([], [], []))
+
+    async def test_a_bare_stop_cuts_speech_without_waiting_for_more_words(self):
+        peer = await self.go()
+        peer.says("Let me tell you a long story.", samples=5 * RATE, start=1000)
+        await self.until(lambda: self.link.audio, "speech")
+        flushes, at = len(self.link.of("flush")), time.monotonic()
+        peer.heard("Stop.", start=1400)
+        await self.until(lambda: len(self.link.of("flush")) > flushes, "the cut")
+        self.assertLess(time.monotonic() - at, 0.2)
+        count = len(self.link.audio)
+        peer.says("And then", start=2000)
+        await asyncio.sleep(0.5)
+        self.assertEqual((len(self.link.audio), self.service.desk.stopped), (count, []))
+
+    async def test_words_that_were_answered_are_no_request_later(self):
+        peer = await self.go()
+        peer.heard("Delete the old file.")
+        peer.says("I would keep it.", start=1000)
+        await self.until(lambda: len(self.service.hub.get("transcript")) == 2, "both lines")
+        self.clock.ahead += LINE_S
+        peer.delegate("item_1")
+        await self.until(lambda: self.notes_to(peer), "a question")
+        self.assertEqual((self.notes_to(peer), self.service.desk.asked), ([ASK_AGAIN], []))
+        peer.heard("Delete the new one.", start=5000)
+        peer.says("Not that one either.", start=6000)
+        await self.until(lambda: len(self.service.hub.get("transcript")) == 4, "the next lines")
+        self.clock.ahead += LINE_S
+        self.assertEqual((await self.ask(peer, "Zoom in.")).text, "Zoom in.")
+
+    async def test_an_acknowledgment_before_the_delegation_does_not_use_up_the_words(self):
+        peer = await self.go()
+        peer.heard("Zoom in.")
+        peer.says("On it.", start=1000)
+        await self.until(lambda: len(self.service.hub.get("transcript")) == 2, "both lines")
+        peer.delegate("item_1")
+        await self.until(lambda: self.service.desk.asked, "the request")
+        self.assertEqual(self.service.desk.asked[0].text, "Zoom in.")
+
+    async def test_a_murmur_in_the_middle_does_not_cut_his_sentence_in_half(self):
+        peer = await self.go()
+        peer.heard("Open the chart")
+        peer.says("Mm-hmm.", start=300)
+        await self.until(lambda: len(self.service.hub.get("transcript")) == 2, "both lines")
+        self.assertEqual((await self.ask(peer, " and zoom in.")).text, "Open the chart and zoom in.")
+
+    async def test_words_from_a_lost_connection_are_no_request_on_the_next(self):
+        peer = await self.go()
+        peer.heard("Delete the")
+        await self.until(lambda: self.service.hub.get("transcript"), "the words")
+        peer.drop()
+        await self.until(lambda: len(self.live.peers) == 2 and self.state() == "ready", "a new connection")
+        peer = self.live.peer
+        peer.delegate("item_2")
+        await self.until(lambda: self.notes_to(peer), "a question")
+        self.assertEqual((self.notes_to(peer), self.service.desk.asked), ([ASK_AGAIN], []))
+
+    async def test_a_connection_lost_during_a_hand_over_asks_again_instead_of_acting(self):
+        peer = await self.go()
+        peer.heard("Delete the")
+        peer.delegate("item_1")
+        await self.until(lambda: self.voice._engine._handing, "the hand-over")
+        peer.drop()
+        await self.until(lambda: len(self.live.peers) == 2 and self.notes_to(self.live.peer), "a question")
+        self.assertEqual((self.notes_to(self.live.peer), self.service.desk.asked), ([ASK_AGAIN], []))
+
+    async def test_a_lost_hand_over_leaves_the_words_said_since_alone(self):
+        peer, gate, window = await self.go(), asyncio.Event(), self.voice.window
+
+        async def slow():
+            await gate.wait()
+            return await window()
+
+        with patch.object(self.voice, "window", slow):
+            peer.heard("Delete the")
+            peer.delegate("item_1")
+            await self.until(lambda: self.voice._engine._handing, "the hand-over")
+            peer.drop()
+            await self.until(lambda: len(self.live.peers) == 2 and self.voice._engine._up(), "a new connection")
+            peer = self.live.peer
+            peer.heard("Open the chart.")
+            await self.until(lambda: self.voice._engine._fresh, "the new words")
+            gate.set()
+            await self.until(lambda: self.notes_to(peer) == [ASK_AGAIN], "a question")
+        peer.delegate("item_2")
+        await self.until(lambda: self.service.desk.asked, "the request")
+        self.assertEqual([task.text for task in self.service.desk.asked], ["Open the chart."])
 
     async def test_a_sentence_with_stop_in_it_is_a_request(self):
         peer = await self.go()
@@ -606,6 +860,23 @@ class Spending(Cloud):
         self.assertEqual(self.service.hub.get("voice")["secondsToday"], 42)
         self.assertEqual(sum(json.loads(self.settings.usage_file.read_text()).values()), 42)
 
+    async def test_cloud_voice_does_not_start_on_a_count_it_cannot_trust(self):
+        self.prefs.update(cloudAllowed=True)
+        write_key(self.settings, KEY)
+        self.settings.usage_file.write_text("{")
+        self.voice = self.mode()
+        self.assertIn("damaged", await self.voice.start("cloud"))
+        self.assertEqual((self.live.peers, self.links), ([], []))
+
+    async def test_a_charge_that_cannot_be_saved_ends_cloud_voice(self):
+        peer = await self.go()
+        with patch("jarvis.v4.voice.usage.os.replace", side_effect=OSError(28, "full")):
+            peer.usage(5)
+            await self.until(lambda: not peer.open, "the end")
+            self.assertIn("write", self.note())
+            self.assertIn("write", await self.voice.start("cloud"))
+        self.assertEqual(len(self.live.peers), 1)
+
     async def test_a_higher_limit_lets_it_run_again(self):
         peer = await self.go(usdLimit=0.10)
         peer.usage(130)
@@ -649,7 +920,10 @@ class Quiet:
     name = "local"
 
     def __init__(self, host):
-        self.host = host
+        self.host, self.mutes = host, []
+
+    def set_mute(self, *mutes):
+        self.mutes.append(mutes)
 
     def session(self, *, on_event, on_audio):
         return self
@@ -663,7 +937,7 @@ class Quiet:
     def _nothing(self, *_args, **_fields):
         pass
 
-    start = stop = detach = set_mute = event = wake = silence = hush = _nothing
+    start = stop = detach = event = wake = silence = hush = _nothing
 
 
 class Reporting(Cloud):
@@ -673,10 +947,10 @@ class Reporting(Cloud):
     def heard(self):
         return [row["heard"] for row in self.service.office.reports.rows]
 
-    async def speak(self, peer, words, samples=1600):
+    async def speak(self, peer, words, samples=1600, start=0):
         """Speech, up to its last piece. Returns its id."""
         done = len([row for row in self.link.audio if row[4]])
-        peer.says(words, samples=samples)
+        peer.says(words, samples=samples, start=start)
         await self.until(lambda: len([row for row in self.link.audio if row[4]]) > done, "the last piece")
         return self.link.audio[-1][0]
 
@@ -693,8 +967,59 @@ class Reporting(Cloud):
         self.assertEqual((len(self.notes_to(peer)), self.heard()), (1, [False]))
         peer.heard("Sorry, go on.", start=9000)
         await self.until(lambda: len(self.notes_to(peer)) == 2, "the report again")
-        self.link.session.played(await self.speak(peer, "The labels are fixed."))
+        self.link.session.played(await self.speak(peer, "The labels are fixed.", start=10000))
         await self.until(lambda: self.heard() == [True], "the receipt")
+
+    async def test_a_report_cut_in_its_second_part_stays_unread(self):
+        peer = await self.go()
+        self.report()
+        await self.until(lambda: self.notes_to(peer), "the report")
+        self.link.session.played(await self.speak(peer, "The labels are fixed."))
+        peer.says("But one test still fails.", samples=RATE, start=1500)
+        await self.until(lambda: len(self.link.of("say")) == 2, "the second part")
+        self.link.session.key(True)
+        await self.until(lambda: CUT in self.notes_to(peer, "instructions"), "the cut")
+        self.clock.ahead += PAUSE_S
+        await asyncio.sleep(0.3)
+        self.assertEqual(self.heard(), [False])
+        self.link.session.key(False)
+
+    async def test_a_cut_between_two_parts_drops_the_second(self):
+        for cut in ("key", "mute"):
+            with self.subTest(cut=cut):
+                peer = await self.go()
+                self.report()
+                await self.until(lambda: self.notes_to(peer), "the report")
+                self.link.session.played(await self.speak(peer, "The labels are fixed."))
+                self.link.session.key(True) if cut == "key" else self.link.session.set_mute(False, True)
+                count = len(self.link.audio)
+                peer.says("But one test still fails.", samples=RATE, start=1500)
+                await asyncio.sleep(0.3)
+                self.link.session.key(False)
+                self.clock.ahead += PAUSE_S
+                await asyncio.sleep(0.3)
+                self.assertEqual((self.heard()[-1], len(self.link.audio)), (False, count))
+                self.service.office.reports.rows.clear()
+                await self.voice.stop()
+
+    async def test_sound_from_a_cut_answer_never_comes_back(self):
+        peer = await self.go()
+        peer.says("A long story", samples=RATE, start=1000)
+        await self.until(lambda: self.link.audio, "speech")
+        self.link.session.key(True)
+        self.link.session.key(False)
+        count = len(self.link.audio)
+        self.clock.ahead += 5
+        peer.says(" that goes on", start=1500)
+        await asyncio.sleep(0.2)
+        self.clock.ahead += 5
+        peer.says("and on.", start=2300)
+        await asyncio.sleep(0.2)
+        self.assertEqual(len(self.link.audio), count)
+        peer.heard("What about Tuesday?", start=9000)
+        peer.says("Tuesday is free.", start=10000)
+        await self.until(lambda: len(self.link.audio) > count, "the answer")
+        self.assertEqual(self.link.of("say")[-1]["text"], "Tuesday is free.")
 
     async def test_one_report_at_a_time(self):
         peer = await self.go()

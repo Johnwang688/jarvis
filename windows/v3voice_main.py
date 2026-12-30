@@ -45,6 +45,10 @@ _DEVICE_WATCH_S = 3.0
 _DEVICE_RECOVERED_S = 0.5
 # Jobs in these states, or a held approval, keep the pop-up on screen while voice is connected.
 _LIVE_JOBS = ("waiting", "starting", "running", "needs-you")
+# How long v4's helper waits for the one before it: that one hears of its end when it next connects, or gives up.
+# Nobody owns the mutex, it only exists while a helper runs, so all there is to do is look again.
+_LEAVING_S = client.GIVE_UP_S + 5
+_LOOK_AGAIN_S = 0.1
 
 
 @contextmanager
@@ -632,11 +636,15 @@ def main(argv=None, *, mutex=single_instance, make_helper=Helper):
     if args.host != BIND_ADDRESS or args.port is None or not 0 < args.port <= 65535 or args.key_file is None:
         parser.error("Provide the loopback address, a port and a pairing file.")
     try:
-        with mutex(args.port) as acquired:
-            if not acquired:
+        until = time.monotonic() + (_LEAVING_S if args.port == client.V4_PORT else 0)
+        while True:
+            with mutex(args.port) as acquired:
+                if acquired:
+                    with log_file(args.key_file.parent) as logger:
+                        return make_helper(args.host, args.port, args.key_file, logger=logger).run()
+            if time.monotonic() >= until:
                 return 0
-            with log_file(args.key_file.parent) as logger:
-                return make_helper(args.host, args.port, args.key_file, logger=logger).run()
+            time.sleep(_LOOK_AGAIN_S)
     except KeyboardInterrupt:
         return 0
     except Exception:

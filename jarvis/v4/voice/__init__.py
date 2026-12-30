@@ -6,6 +6,7 @@ Nothing here runs, listens or connects until the owner turns voice on.
 import asyncio
 import logging
 
+SEVERAL = "More than one request is running, so this stopped none of them. Ask him which one he means."
 LOG = logging.getLogger(__name__)
 
 

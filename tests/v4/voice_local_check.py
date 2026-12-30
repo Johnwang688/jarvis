@@ -130,6 +130,49 @@ class Talking(LocalCase):
         await self.until(lambda: self.service.desk.stopped, "the stop")
         self.assertEqual(len(self.service.desk.asked), 1)
 
+    async def test_stop_ends_one_request_however_he_says_it(self):
+        self.service.hub.set("tasks", [{"id": "T70", "kind": "desk", "text": "Typed", "state": "working"}])
+        await self.ask("Fill in the form.")
+        await self.ask("Zoom in.")
+        for words, stopped in (("Cancel that.", ["T2"]), ("Stop.", ["T2", "T1"])):
+            await self.say(words)
+            await self.until(lambda: len(self.service.desk.stopped) == len(stopped), words)
+            await asyncio.sleep(0.2)
+            self.assertEqual(self.service.desk.stopped, stopped)
+            if len(stopped) == 1:
+                self.service.desk.asked[1].done.set_result(Result("stopped", reason="stopped"))
+            self.voice.clock = lambda now=self.voice.clock: now() + 5
+        self.assertEqual(len(self.service.desk.asked), 2)
+
+    async def test_stop_before_the_request_reached_the_desk_drops_it(self):
+        self.service.hub.set("tasks", [{"id": "T70", "kind": "desk", "text": "Typed", "state": "working"}])
+        slow, asked = asyncio.Event(), []
+
+        async def line(wait_s=0.4):
+            asked.append(1)
+            await slow.wait()
+            return ""
+
+        self.service.awareness.line = line
+        await self.say("Fill in the form.")
+        await self.until(lambda: asked, "the request to be on its way")
+        await self.say("Cancel that.")
+        await self.until(lambda: not self.voice._engine._brain._running, "the stop")
+        slow.set()
+        await asyncio.sleep(0.2)
+        self.assertEqual((self.service.desk.asked, self.service.desk.stopped), ([], []))
+        await self.until(lambda: self.hub("state") == "ready", "quiet")
+
+    async def test_stop_that_could_mean_two_typed_requests_is_asked_about(self):
+        self.service.hub.set("tasks", [{"id": id, "kind": "desk", "text": "Typed", "state": "working"}
+                                       for id in ("T70", "T71")])
+        await self.say("Cancel that.")
+        task = await self.until(lambda: self.service.desk.asked and self.service.desk.asked[0], "the request")
+        self.assertIn("which", task.context)
+        task.done.set_result(Result("done", "The form or the chart?"))
+        await self.spoken("The form or the chart?")
+        self.assertEqual((self.service.desk.stopped, len(self.service.desk.asked)), ([], 1))
+
     async def test_talking_again_stops_no_work_and_the_first_answer_is_still_told(self):
         first = await self.ask("Fill in the form.")
         second = await self.ask("What day is it?")
@@ -179,6 +222,31 @@ class Telling(LocalCase):
         self.assertFalse(reports.rows[0]["heard"])
         self.link.session.played(burst)
         await self.until(lambda: reports.rows[0]["heard"], "the receipt")
+
+    async def test_a_receipt_before_the_last_sound_is_not_the_end_of_a_report(self):
+        reports = self.service.office.reports
+        sound = np.ones(3 * VOICE_RATE, dtype=np.int16)
+        with patch.object(self.mouth, "synthesize", lambda _text: (sound, VOICE_RATE)):
+            reports.add("The labels are fixed.")
+            await self.until(lambda: self.link.audio, "the first sound")
+            self.link.session.played(self.link.audio[0][0])
+            await asyncio.sleep(0.1)
+            self.link.session.key(True)
+            self.link.session.key(False)
+            await asyncio.sleep(0.3)
+        self.assertFalse(any(row[4] for row in self.link.audio))
+        self.assertFalse(reports.rows[0]["heard"])
+
+    async def test_other_speech_does_not_make_a_quiet_report_heard(self):
+        reports = self.service.office.reports
+        with patch.object(self.voice._engine.voice, "_quiet", lambda: True):
+            reports.add("The labels are fixed.")
+            await self.until(lambda: self.link.of("earcon"), "the notice")
+        task = await self.ask("Zoom in.")
+        task.done.set_result(Result("done", "Zoomed in."))
+        self.link.session.played(await self.spoken("Zoomed in."))
+        await asyncio.sleep(0.1)
+        self.assertFalse(reports.rows[0]["heard"])
 
     async def test_a_cut_report_stays_unread_until_his_next_words(self):
         reports = self.service.office.reports

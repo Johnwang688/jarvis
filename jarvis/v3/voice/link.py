@@ -21,6 +21,7 @@ from . import wire
 
 LOG = logging.getLogger(__name__)
 _BACKLOG = 8
+_QUIT = {"title": "", "text": "", "helper_action": "quit"}
 # Bound queue metadata and bytes even at unusually high sample rates or with
 # many very short chunks. The PCM duration limit applies independently.
 _MAX_CHUNKS = 256
@@ -311,6 +312,7 @@ class VoiceLink:
 
     With panel=True the session may also emit a "panel" event and receive
     action(do, id). The newest panel is kept for a helper that connects later.
+    A helper that was already running before this link began is told to quit.
     """
 
     def __init__(self, session_factory, *, port=None, key_path=None, panel=False):
@@ -330,6 +332,8 @@ class VoiceLink:
         self._reason = "not_started"
         self._clicks = 0
         self._helper_process = None
+        self._began = 0.0
+        self._runs = set()  # The helpers this link has accepted. They may lose it and come back.
         self.address = None
 
     @property
@@ -379,7 +383,7 @@ class VoiceLink:
             if peer is None or peer.version is None:
                 return False
         # The helper recognizes this notice only after authenticating the peer.
-        return peer.event("notice", {"title": "", "text": "", "helper_action": "quit"})
+        return peer.event("notice", dict(_QUIT))
 
     def _unavailable(self, reason):
         with self._lock:
@@ -414,6 +418,7 @@ class VoiceLink:
             with self._lock:
                 self._server, self._acceptor = server, acceptor
                 self.address, self._reason = server.getsockname(), None
+                self._began, self._runs = time.monotonic(), set()
                 try:
                     acceptor.start()
                 except RuntimeError:
@@ -551,11 +556,18 @@ class VoiceLink:
             worker = threading.Thread(target=peer.write, args=(ks,), name="jarvis-voice-writer", daemon=True)
             worker.start()
             writer = worker
+            frames = wire.FrameReader(ks, wire.UP)
+            hello = None
+            if self._offers_panel:  # Look at it before it takes the place of the helper that is here.
+                hello = frames.read(reader)
+                if hello[0] == wire.HELLO and self._leftover(hello[1]):
+                    peer.event("notice", dict(_QUIT))
+                    while True:  # It closes the connection when it has read that, or the deadline ends this.
+                        frames.read(reader)
             if not self._activate(peer):
                 return
-            frames = wire.FrameReader(ks, wire.UP)
             while not peer.closed.is_set():
-                kind, value = frames.read(reader)
+                (kind, value), hello = hello or frames.read(reader), None
                 now = time.monotonic()
                 if now >= reader.deadline:
                     raise TimeoutError()
@@ -581,6 +593,17 @@ class VoiceLink:
             with self._lock:
                 self._peers.remove(peer)
                 self._pending -= peer.pending
+
+    def _leftover(self, hello):
+        """Whether this helper started before the link did. One without an age is on a port that isn't v4's own."""
+        run, age = hello.get("run"), hello.get("age")
+        if not isinstance(run, str) or type(age) not in (int, float):
+            return False
+        with self._lock:
+            if run not in self._runs and age > time.monotonic() - self._began:
+                return True
+            self._runs.add(run)
+            return False
 
     def _deliver(self, peer, kind, value, now):
         if (kind == wire.HELLO) != (peer.version is None):

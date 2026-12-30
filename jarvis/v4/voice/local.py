@@ -5,12 +5,13 @@ Claude session of its own. Speech stays on this PC. Everything heavy is imported
 """
 
 import asyncio
+from dataclasses import dataclass
 from itertools import count
 import logging
 import time
 
 from jarvis import config
-from jarvis.v4.voice import spawn
+from jarvis.v4.voice import SEVERAL, spawn
 
 WAKE_NOTE = "Say “Jarvis”, or hold the talk key to talk."
 MISSING = "The local speech engines aren't installed. Run `jarvis voice setup`, then turn voice on again."
@@ -75,7 +76,7 @@ class DeskBrain:
         self._host = host
         self._listeners = []
         self._ids = count(1)
-        self._running = {}      # turn -> the desk task, or None until it is submitted
+        self._running = {}      # turn -> the desk task, or None until it is submitted, which a stop can prevent
         self._newest = None     # v3 speaks for one turn at a time
         self.turns = None
         self.jobs = set()
@@ -99,28 +100,37 @@ class DeskBrain:
     def stop(self) -> None:
         self._host.post(self._stop)
 
-    def _send(self, text: str, input_id: str) -> None:
+    def _send(self, text: str, input_id: str, *more: str) -> None:
         if self.closed:
             return
         turn = self._newest = f"V{next(self._ids)}"
-        self._running[turn] = None
+        self._running[turn] = False if more else None       # a question about a stop is not what that stop means
         self._emit("user", turn, input_id=input_id)
-        self._spawn(self._ask(turn, text))
+        self._spawn(self._ask(turn, text, *more))
 
     def _stop(self) -> None:
-        if self._running and not self.closed:
-            self._spawn(self._host.service.desk.stop())
+        """He said no more than "stop". v3 can call this twice for one: the host knows."""
+        if self.closed:
+            return
+        turn, task = next(reversed(self._running.items()), (None, True))
+        how = self._host.stop_one(coming=task is None)
+        if task is None:
+            del self._running[turn]
+            self._emit("stopped", turn)
+        elif how == "which":
+            self._send("Stop.", "", SEVERAL)
 
-    async def _ask(self, turn: str, text: str) -> None:
+    async def _ask(self, turn: str, text: str, *more: str) -> None:
         # v3 puts what was just announced in front, on a line of its own.
         said = text.split("\n\n", 1)[-1] if text.startswith("[") else text
         try:
             window = await self._host.window()
-            if self.closed:
+            if self.closed or turn not in self._running:    # voice went off, or he said stop meanwhile
                 return
-            context = self._host.context(window, *([text[:-len(said)].strip()] if said != text else []))
+            if said != text:
+                more = (text[:-len(said)].strip(), *more)
+            task = self._running[turn] = self._host.ask(said, window, *more)
             self._host.said("you", said)
-            task = self._running[turn] = self._host.service.desk.submit(said, via="voice", context=context)
             await asyncio.wait({task.done})
         except Exception as error:
             LOG.warning("v4 voice: the desk refused a request, %s", type(error).__name__)
@@ -181,8 +191,18 @@ class Ear:
         self._on_event(kind, **fields)
         self._local.host.post(self._local.noted, kind, fields)
 
-    def on_audio(self, *args):
-        self._on_audio(*args)
+    def on_audio(self, sentence, pcm, rate, first, last):
+        self._on_audio(sentence, pcm, rate, first, last)
+        if last:
+            self._local.host.post(self._local.was_sent, sentence)
+
+
+@dataclass(eq=False)
+class _Telling:
+    done: asyncio.Future        # heard, cut or lost
+    noticed: bool = False       # v3 took it: its next sentence is this report
+    sentence: str | None = None
+    sent: bool = False          # all of its sound
 
 
 class Local:
@@ -197,7 +217,7 @@ class Local:
         self._mutes = (False, False)
         self._state, self._since = "resting", clock()
         self._heard_at = float("-inf")
-        self._report = None         # [future, sentence id or None, whether its notice was seen]
+        self._report = None         # the report that is being told
 
     def session(self, *, on_event, on_audio):
         return Ear(self, on_event, on_audio)
@@ -261,15 +281,15 @@ class Local:
 
     async def tell(self, row: dict) -> str:
         """`heard` once the pop-up has played it."""
-        self._report = report = [asyncio.get_running_loop().create_future(), None, False]
+        self._report = report = _Telling(asyncio.get_running_loop().create_future())
         title = "your request" if row.get("kind") == "answer" else self.host.job_title(row.get("job"))
         self._notice(title, row.get("kind"), row["text"])
         self.host.said("jarvis", row["text"])
-        await asyncio.wait({report[0]}, timeout=SAY_S)
-        if not report[0].done() and report[1] is not None:
-            await asyncio.wait({report[0]}, timeout=PLAY_S)
+        await asyncio.wait({report.done}, timeout=SAY_S)
+        if not report.done.done() and report.sentence is not None:
+            await asyncio.wait({report.done}, timeout=PLAY_S)
         self._report = None
-        return report[0].result() if report[0].done() else "cut"
+        return report.done.result() if report.done.done() else "cut"
 
     def announce(self, title: str, kind: str, text: str) -> None:
         """Told at the next pause: v3 only shows what comes while someone speaks."""
@@ -308,14 +328,21 @@ class Local:
         elif kind == "flush":
             self._told("cut")
         elif report is not None and kind == "notice":
-            report[2] = True
-        elif report is not None and kind == "say" and report[2] and report[1] is None:
-            report[1] = fields["id"]
+            report.noticed = True
+        elif report is not None and report.noticed and report.sentence is None:
+            if kind == "say":
+                report.sentence = fields["id"]
+            elif kind == "earcon":
+                self._told("cut")       # v3 only showed it, so the next sentence is something else
+
+    def was_sent(self, sentence: str) -> None:
+        if self._report is not None and self._report.sentence == sentence:
+            self._report.sent = True
 
     def was_played(self, sentence: str) -> None:
-        if self._report is not None and self._report[1] == sentence:
+        if self._report is not None and self._report.sentence == sentence and self._report.sent:
             self._told("heard")
 
     def _told(self, how: str) -> None:
-        if self._report is not None and not self._report[0].done():
-            self._report[0].set_result(how)
+        if self._report is not None and not self._report.done.done():
+            self._report.done.set_result(how)

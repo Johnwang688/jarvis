@@ -11,16 +11,17 @@ from threading import Lock
 import time
 
 from jarvis.v4.prefs import read_key
-from jarvis.v4.voice import spawn
+from jarvis.v4.voice import SEVERAL, spawn
 from jarvis.v4.voice.usage import Usage
 
 TURNED_OFF = "Voice was turned off again before it had started."
 LIMIT = "Today's limit of ${:.2f} for cloud voice is reached. It works again tomorrow, or with a higher limit."
 NO_HELPER = "The voice window on the PC isn't connected. Run `jarvis voice setup` if it never opens."
-TOOK_OVER = "Today's limit for cloud voice is reached, so the local voice took over."
+TOOK_OVER = "The local voice took over."
 HELPER_S = 30.0         # how long the pop-up may take to show up before the owner hears about it
 JOIN_S, QUIT_S = 5.0, 0.5
 TICK_S = 0.1
+STOP_S = 3              # "stop" again within this long is the same stop
 OPEN_JOBS = ("needs-you", "running", "starting", "waiting", "unknown")
 LINK_NOTES = {
     "key_missing": "The voice window isn't paired with this PC. Run `jarvis voice setup`.",
@@ -49,6 +50,8 @@ class VoiceMode:
         self._panel = None
         self._mute_lock = Lock()            # the pop-up and the HUD can mute at the same moment
         self._mine, self._popups = (False, False), (False, False)
+        self._asked = []                    # his spoken requests that aren't over, whichever engine heard them
+        self._stopped_at = float("-inf")
         self.spent(0)
 
     # --- the service's side --------------------------------------------------------------------------------------
@@ -70,6 +73,9 @@ class VoiceMode:
                 if self._engine.name == kind:
                     self.service.awareness.start()
                     self._engine.wake()
+                    if not self._link.status()["connected"]:        # one that found no link for a while has left
+                        self._waiting_since = self.clock()
+                        return await self._launch()
                     return None
                 await self._down()
             return await self._up(kind, stops)
@@ -81,6 +87,9 @@ class VoiceMode:
         async with self._changing:
             if self._engine is not None:
                 await self._down()
+            with self._mute_lock:       # only here: a switch of engine, or a fault, is no unmute
+                self._mine = self._popups = (False, False)
+            self._show_mutes()
 
     async def close(self) -> None:
         self._closed = True
@@ -141,7 +150,14 @@ class VoiceMode:
             self._link = link = make(engine.session)
             if not await asyncio.to_thread(link.start):
                 return LINK_NOTES.get(link.status().get("reason"), "The voice window's connection could not be opened.")
-            await asyncio.to_thread(link.launch_helper)
+        except Exception as error:
+            LOG.warning("v4 voice: no link, %s", type(error).__name__)
+            return "The voice window's connection could not be opened."
+        return await self._launch()
+
+    async def _launch(self) -> str | None:
+        try:
+            await asyncio.to_thread(self._link.launch_helper)
             self._launched = True
         except Exception as error:
             LOG.warning("v4 voice: no pop-up, %s", type(error).__name__)
@@ -167,13 +183,12 @@ class VoiceMode:
             except Exception as error:
                 LOG.warning("v4 voice: the %s did not close cleanly, %s", step, type(error).__name__)
         with self._mute_lock:
-            self._engine, self._mine, self._popups = None, (False, False), (False, False)
+            self._engine, self._popups = None, (False, False)
         self._link, self._launched, self._joined = None, False, False
         self._off(note)
 
     def _off(self, note: str = "") -> str:
-        self.service.hub.update("voice", on=False, engine=None, state="off", note=note, helper=False,
-                                micMuted=False, speakerMuted=False)
+        self.service.hub.update("voice", on=False, engine=None, state="off", note=note, helper=False)
         self.spent(0)
         return note
 
@@ -220,6 +235,8 @@ class VoiceMode:
             return "Cloud voice is off. Allow it in Settings first."
         if not self.key():
             return "Cloud voice needs an OpenAI key. Run `jarvis v4 voice key` first."
+        if problem := self.usage.problem():
+            return problem
         if self.usage.usd(uncounted) >= prefs["usdLimit"]:
             return LIMIT.format(prefs["usdLimit"])
         return None
@@ -233,15 +250,15 @@ class VoiceMode:
         """Cloud voice gave up. The pop-up stays, so that the talk key can try again."""
         self.show(state="error", note=note)
         if limit and (self._local_factory or self.service.hub.get("settings").get("localReady")):
-            self._spawn(self._take_over(engine, self._stops))
+            self._spawn(self._take_over(engine, self._stops, f"{note} {TOOK_OVER}"))
 
-    async def _take_over(self, engine, stops: int) -> None:
+    async def _take_over(self, engine, stops: int, note: str) -> None:
         async with self._changing:
             if self._closed or stops != self._stops or self._engine is not engine:
                 return
-            await self._down(TOOK_OVER)
+            await self._down(note)
             if await self._up("local", stops) is None:
-                self.service.hub.line("jarvis", TOOK_OVER, via="system")
+                self.service.hub.line("jarvis", note, via="system")
 
     async def window(self) -> str:
         return await self.service.awareness.line()
@@ -252,6 +269,38 @@ class VoiceMode:
                 for row in self.service.hub.get("transcript")[-6:]]
         talk = ["Said just before, some of it already dealt with:\n" + "\n".join(rows)] if rows else []
         return "\n\n".join(part for part in (window, *more, *talk) if part)
+
+    def ask(self, words: str, window: str = "", *more: str):
+        """Hand his words to the desk. Raises when it takes none."""
+        task = self.service.desk.submit(words, via="voice", context=self.context(window, *more))
+        self._asked = [other for other in self._asked if not other.done.done()] + [task]
+        if SEVERAL not in more:         # a stop after this one is a new stop
+            self._stopped_at = float("-inf")
+        return task
+
+    def stop_one(self, *, coming: bool = False) -> str | None:
+        """He said no more than "stop": end his newest spoken request, or else the only one there is.
+
+        "stopped" once that is on its way, "which" when it could mean several, None when nothing runs. `coming` says
+        that his newest request hasn't reached the desk: then the caller drops it, and nothing else ends.
+        """
+        if self.just_stopped and not coming:
+            return "stopped"
+        busy = [row["id"] for row in self.service.hub.get("tasks")
+                if row["kind"] == "desk" and row["state"] in ("waiting", "working", "approval")]
+        spoken = [task.id for task in self._asked if not task.done.done()]
+        if not (coming or spoken or busy):
+            return None
+        self._stopped_at = self.clock()
+        if not (coming or spoken) and len(busy) > 1:
+            return "which"
+        if not coming:
+            self._spawn(self.service.desk.stop((spoken or busy)[-1]))
+        return "stopped"
+
+    @property
+    def just_stopped(self) -> bool:
+        return self.clock() - self._stopped_at < STOP_S
 
     def said(self, who: str, text: str) -> None:
         self.service.hub.line(who, text)
@@ -326,7 +375,7 @@ def _plain(error, otherwise: str) -> str:
 
 
 def _quit(link, coming: bool) -> None:
-    """Off the loop. A pop-up that isn't told to quit would try to connect for ever, so give it time to arrive."""
+    """Off the loop. A pop-up that isn't told to quit stays for a while, so give it time to arrive."""
     if link is None:
         return
     end = time.monotonic() + JOIN_S

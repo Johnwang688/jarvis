@@ -5,7 +5,8 @@ what they carry, each under its own lock, so that neither the microphone nor spe
 lives on the loop and decides everything else. Locks: the player's is held while the link is called; none is held
 while the loop is called, and the outlet's and the player's are never held together.
 
-The protocol is in OpenAI's "Primary WebSocket" reference. It has no event for the end of a sentence or an answer.
+The protocol is in OpenAI's "Primary WebSocket" reference. It has no event for the end of a sentence or an answer, and
+speech carries no id. Only the transcripts say where on the connection's timeline something was said.
 """
 
 import asyncio
@@ -24,7 +25,7 @@ from uuid import uuid4
 import numpy as np
 
 from jarvis.v3.voice.turns import is_stop_word
-from jarvis.v4.voice import spawn
+from jarvis.v4.voice import SEVERAL, spawn
 from jarvis.v4.voice.usage import counted
 
 MODEL = "gpt-live-1.2"
@@ -46,13 +47,14 @@ WAITING_S = 120             # speech not played yet
 TICK_S = 0.1
 QUIET_S, LATE_S = 0.35, 1.5     # a request is complete once no word came for this long; the longest wait
 LINE_S = 1.0                    # a pause that ends a line of the transcript
-PAUSE_S = 0.8                   # nobody speaks: a report may
+PAUSE_S = 0.8                   # nobody speaks: what was being said is over, and a report may be told
 SILENT_REPORT_S = 12
 NEWS_S = 2.0
 LINE_CHARS, WORDS_CHARS = 1800, 2000
 CONTENT_TOKENS = 500
 
 ASK_AGAIN = "You didn't catch what the owner wants done. Ask them to say it again."
+STOPPED = "The owner said stop. That is being dealt with, so say nothing about it."
 CUT = ("The owner cut you off and did not hear the rest of that answer. Stop it now and don't pick it up again "
        "unless they ask. Keep listening.")
 NOTES = {
@@ -174,8 +176,9 @@ class Outlet:
 class Player:
     """Speech on its way to the pop-up, in bursts, and cut from whichever thread asks.
 
-    After a cut, what still arrives belongs to the speech that was cut. It is dropped until there is something new to
-    say (the owner's words, the key let go, or a result that was handed over) and the audio has paused.
+    After a cut, what still arrives belongs to the answer that was cut, however late it comes. Audio has no id, so the
+    words tell answers apart: a new one is a stretch of speech that begins, on the connection's own timeline, after the
+    owner's first words since the cut or after a result that was handed over since.
     """
 
     def __init__(self, tell, clock=time.monotonic):
@@ -185,8 +188,10 @@ class Player:
         self._chunks, self._waiting = deque(), 0
         self._burst, self._words = None, ""
         self._receipts = {}         # burst -> when to stop waiting for its receipt
-        self._ends_at = self._came_at = self._first_at = float("-inf")
-        self._shut = self._new = self._muted = self._closed = False
+        self._ends_at = self._came_at = self._first_at = self._sound_at = float("-inf")
+        self._shut = self._muted = self._closed = False
+        self._new_at = None                         # on the timeline: something new since the cut
+        self._stretch, self._spoken_to = -1, -1     # and Jarvis's speech: where this stretch began, how far it got
         self._flushes = 0
         self.dropped = 0
         self._thread = Thread(target=self._run, name="v4-voice-play", daemon=True)
@@ -196,6 +201,12 @@ class Player:
     def active(self) -> bool:
         with self._changed:
             return self._active()
+
+    @property
+    def over(self) -> bool:
+        """Whether what was being said has ended, as far as anyone can tell. Between two sentences it has not."""
+        with self._changed:
+            return self._over()
 
     def attach(self, ear) -> None:
         with self._changed:
@@ -210,18 +221,14 @@ class Player:
     def begin(self, source) -> None:
         """Audio counts from this connection only, and none of it belongs to speech that was cut before."""
         with self._changed:
-            self._source, self._shut = source, False
+            self._source, self._shut, self._new_at = source, False, None
+            self._stretch, self._spoken_to = -1, -1
 
     def put(self, source, pcm) -> None:
         with self._changed:
-            now = self._clock()
-            paused, self._came_at = now - self._came_at >= GAP_S, now
-            if source is not self._source or self._ear is None or self._muted or not len(pcm):
+            if source is not self._source or self._ear is None or self._muted or self._shut or not len(pcm):
                 return
-            if self._shut:
-                if not (self._new and paused):
-                    return
-                self._shut = False
+            now = self._came_at = self._sound_at = self._clock()
             if self._waiting + len(pcm) > WAITING_S * RATE:
                 self.dropped += 1
                 return
@@ -231,35 +238,49 @@ class Player:
             self._waiting += len(pcm)
             self._changed.notify_all()
 
-    def words(self, source, text: str) -> None:
+    def words(self, source, text: str, start: int, end: int) -> None:
+        """What Jarvis says, and when on the connection's timeline."""
         with self._changed:
-            if source is self._source and not self._shut:
+            if source is not self._source:
+                return
+            if text.strip():
+                if start > self._spoken_to:
+                    self._stretch = start
+                self._spoken_to = max(self._spoken_to, end)
+                self._reopen()
+            if not self._shut:
                 self._words += text
 
-    def fresh(self) -> None:
-        """There is something new to say or answer."""
+    def new(self, source, at: int) -> None:
+        """The owner said something, or was given a result, at this moment of the timeline."""
         with self._changed:
-            self._new = True
+            if source is self._source and self._shut and self._new_at is None:
+                self._new_at = at
+                self._reopen()      # the words of the answer can come before the words it answers
 
     def cut(self) -> bool:
         """Stop speech now. True when there was some."""
         with self._changed:
-            audible = self._active() or self._clock() - self._came_at < GAP_S
+            speaking = not self._over()
             self._clear()
-            if audible:
-                self._shut, self._new = True, False
-            return audible
+            if speaking:
+                self._close_off(None)
+            return speaking
 
     def mute(self, muted: bool) -> None:
         with self._changed:
             if muted and not self._muted:
                 self._clear()
-                self._shut, self._new = True, True      # after an unmute: from the next thing said, not mid-sentence
+                if not self._shut:
+                    self._close_off(0)
+            elif self._muted and not muted:
+                self._stretch = -1      # from the next thing said, not mid-sentence
             self._muted = muted
 
     def played(self, burst) -> None:
         with self._changed:
             if self._receipts.pop(burst, None) is not None:
+                self._sound_at = self._clock()
                 self._tell("played", burst)
 
     def close(self) -> None:
@@ -271,12 +292,26 @@ class Player:
 
     def _active(self) -> bool:
         now = self._clock()
-        self._receipts = {burst: end for burst, end in self._receipts.items() if end > now}
+        for burst in [burst for burst, end in self._receipts.items() if end <= now]:
+            del self._receipts[burst]
+            self._tell("cut", burst)        # nobody confirmed that it was played
         return bool(self._chunks or self._burst or self._receipts)
 
+    def _over(self) -> bool:
+        return not self._active() and self._clock() - self._sound_at >= PAUSE_S
+
+    def _close_off(self, new_at) -> None:
+        """Nothing of the present answer is heard any more, not even what follows on from it."""
+        self._shut, self._new_at, self._stretch = True, new_at, -1
+
+    def _reopen(self) -> None:
+        if self._shut and not self._muted and self._new_at is not None and self._stretch >= self._new_at:
+            self._shut = False
+
     def _clear(self) -> None:
-        for burst in (*self._receipts, *([self._burst] if self._burst else [])):
-            self._tell("cut", burst)
+        if not self._over():
+            self._tell("cut", self._burst)
+        self._sound_at = float("-inf")
         self._chunks.clear()
         self._receipts.clear()
         self._waiting, self._burst, self._words = 0, None, ""
@@ -498,14 +533,14 @@ class _Line:
     text: str
     at: float
     id: str | None = None
-    checked: bool = False       # for a bare stop
+    checked: bool = False       # for a bare stop, or nothing may come of it any more
 
 
 @dataclass(eq=False)
 class _Telling:
     at: float
     done: asyncio.Future        # heard, cut or lost
-    burst: str | None = None
+    begun: bool = False         # some of it was heard
 
 
 class Live:
@@ -528,10 +563,11 @@ class Live:
         self._ended = None          # why there is no connection and none is tried
         self._line = None
         self.recent = host.recent   # the last lines, kept while voice is off
-        self._fresh = []            # the owner's words since the last hand-over
-        self._words_at = self._stopped_at = self._spoke_at = self._key_at = float("-inf")
+        self._fresh = []            # the owner's words in this exchange that were not handed over
+        self._answered = None       # when Jarvis last spoke since those
+        self._words_at = self._spoke_at = self._key_at = float("-inf")
         self._active_at = clock()
-        self._handing = False
+        self._handing = None        # the connection whose words are being handed over
         self._following = {}        # desk tasks whose answers are still to come
         self._owed = deque(maxlen=5)
         self._telling = None
@@ -563,8 +599,6 @@ class Live:
     def key(self, down: bool) -> None:
         self.outlet.hold(down)
         cut = self.player.cut() if down else False
-        if not down:
-            self.player.fresh()
         self.host.post(self._key, down, cut)
 
     def set_mute(self, mic: bool, speaker: bool) -> None:
@@ -583,9 +617,10 @@ class Live:
             self.player.put(sock, np.frombuffer(base64.b64decode(event["delta"]), dtype="<i2"))
             return
         if kind == "session.output_transcript.delta":
-            self.player.words(sock, event["delta"])
-        elif kind == "session.input_transcript.delta" and event["delta"].strip():
-            self.player.fresh()
+            self.player.words(sock, event["delta"], event["start_ms"], event["end_ms"])
+        elif kind == "session.commentary.appended" or (kind == "session.input_transcript.delta"
+                                                       and event["delta"].strip()):
+            self.player.new(sock, event.get("start_ms", 0))
         self.host.post(self._arrived, sock, kind, event)
 
     # --- turning on and off --------------------------------------------------------------------------------------
@@ -675,8 +710,7 @@ class Live:
         if sock is not self._sock:
             return
         self._sock = None
-        self._finish_line()
-        self._told("lost")
+        self._part()
         if self._over or self._ended:
             return
         if reason != "lost" or self._tries == len(RETRY_S):
@@ -703,6 +737,13 @@ class Live:
         sock, self._sock = self._sock, None
         if sock is not None:
             sock.close()
+        self._part()
+
+    def _part(self) -> None:
+        """The connection is gone, and its exchange with it. Half of what he said is no request, and no stop either."""
+        self._fresh.clear()
+        if self._line is not None:
+            self._line.checked = True
         self._finish_line()
         self._told("lost")
 
@@ -746,12 +787,14 @@ class Live:
         self._active_at = now
         if who == "you":
             if now - self._words_at >= LINE_S:
+                if self._answered is not None and not self._handing:    # and not only a murmur while he spoke
+                    self._fresh.clear()
                 self._service.awareness.look()
                 self._fresh.append(" ")
-            self._words_at = now
+            self._words_at, self._answered = now, None
             self._fresh.append(delta)
         else:
-            self._spoke_at = now
+            self._spoke_at = self._answered = now
         if line is None:
             self._line = line = _Line(who, delta.lstrip(), now)
             self.recent.append(line)
@@ -761,6 +804,8 @@ class Live:
         line.id = self._service.hub.line(who, line.text.rstrip(), id=line.id, final=False)
         if who == "you":
             self.event("partial", text=line.text)
+            if self._bare_stop(line):
+                self._was_cut(self.player.cut())
 
     def _finish_line(self) -> None:
         line, self._line = self._line, None
@@ -768,18 +813,28 @@ class Live:
             self._check_stop(line)
             self._service.hub.line(line.who, line.text.rstrip(), id=line.id)
 
+    def _bare_stop(self, line) -> bool:
+        # A quick "stop" can share its line with the request it means, but not the words since that hand-over.
+        return _stop_word(line.text) or _stop_word("".join(self._fresh))
+
     def _check_stop(self, line) -> None:
-        """A bare "stop" while the desk works stops that work, without waiting for a model to agree."""
+        """A bare "stop" while the desk works stops one request, without waiting for a model to agree."""
         if line.who == "you" and not line.checked and not self._over:
             line.checked = True
-            # A quick "stop" can share its line with the request it means, but not the words since that hand-over.
-            if (_stop_word(line.text) or _stop_word("".join(self._fresh))) and self._desk_works():
-                self._stop_desk()
+            if self._bare_stop(line):
+                # More words than the stop belong to a request that is on its way: that is the one he means.
+                coming = self._handing is not None and not _stop_word("".join(self._fresh))
+                how = self.host.stop_one(coming=coming)
+                if how is not None:
+                    self._fresh.clear()
+                if how == "which":
+                    self._ask(line.text, self._sock, None, "", SEVERAL)
 
-    def _stop_desk(self) -> None:
-        self._stopped_at = self.clock()
-        self._fresh.clear()
-        self._spawn(self._service.desk.stop())
+    def _lapse(self, now: float) -> None:
+        """Words that Jarvis answered himself are dealt with. A delegation can still follow right after an "on it"."""
+        if self._answered is not None and not self._handing and now - self._answered >= LINE_S:
+            self._fresh.clear()
+            self._answered = None
 
     def _playback(self, kind: str, burst: str) -> None:
         telling = self._telling
@@ -787,11 +842,9 @@ class Live:
         if telling is None:
             return
         if kind == "began":
-            telling.burst = telling.burst or burst
+            telling.begun = True
         elif kind == "cut":
             self._told("cut")
-        elif telling.burst is not None and not self.player.active:
-            self._told("heard")
 
     def _key(self, down: bool, cut: bool) -> None:
         if self._over:
@@ -818,11 +871,12 @@ class Live:
     # --- requests ------------------------------------------------------------------------------------------------
 
     def _delegated(self, sock, ident: str) -> None:
-        if self._handing:       # the words can't be split between two, so the first takes them all
+        if self._handing is sock:       # the words can't be split between two, so the first takes them all
             self._append("thinking", "This is part of the request that is being handed over right now.", ident)
             return
         self._append("thinking", "", ident)
-        self._handing = True
+        self._lapse(self.clock())
+        self._handing = sock
         self._spawn(self._hand_over(sock, ident))
 
     async def _hand_over(self, sock, ident: str) -> None:
@@ -830,28 +884,35 @@ class Live:
         try:
             began = self.clock()
             window = await self.host.window()
-            while (now := self.clock()) - began < LATE_S and now - max(began, self._words_at) < QUIET_S:
+            while (sock is self._sock and (now := self.clock()) - began < LATE_S
+                   and now - max(began, self._words_at) < QUIET_S):
                 await asyncio.sleep(0.03)
         finally:
-            self._handing = False
+            if self._handing is sock:
+                self._handing = None
+        if sock is not self._sock:      # it took the end of the sentence with it
+            self._tell(ASK_AGAIN, sock, ident)
+            return
         # No await from here to the submit: these words are handed over once.
         words = " ".join("".join(self._fresh).split())[-WORDS_CHARS:]
         self._fresh.clear()
-        stopping = _stop_word(words) and self._desk_works()
-        if stopping:
-            self._stop_desk()
+        self._answered = None
+        how = None
+        if _stop_word(words):
+            how = self.host.stop_one()
             if self._line is not None:
                 self._line.checked = True
-        if stopping or (not words and self.clock() - self._stopped_at < 3):
-            self._tell("The owner said stop. The computer work that was running is being stopped.", sock, ident,
-                       kind="thinking")
-            return
-        if not words:
+        if how == "stopped" or (not words and self.host.just_stopped):
+            self._tell(STOPPED, sock, ident, kind="thinking")
+        elif not words:
             self._tell(ASK_AGAIN, sock, ident)
-            return
+        else:
+            self._ask(words, sock, ident, window, *([SEVERAL] if how else []))
+
+    def _ask(self, words: str, sock, ident: str | None, window: str, *more: str) -> None:
         self.event("heard", text=words)
         try:
-            task = self._service.desk.submit(words, via="voice", context=self.host.context(window))
+            task = self.host.ask(words, window, *more)
         except Exception as error:
             LOG.warning("v4 voice: the desk refused a request, %s", type(error).__name__)
             self._tell("That request didn't get through. The owner can try it again.", sock, ident)
@@ -859,13 +920,13 @@ class Live:
         self._following[task.id] = task
         self._spawn(self._follow(task, sock, ident))
 
-    async def _follow(self, task, sock, ident: str) -> None:
+    async def _follow(self, task, sock, ident: str | None) -> None:
         await asyncio.wait({task.done})
         self._following.pop(task.id, None)
         self._active_at = self.clock()
         self._tell(answer(task.done), sock, ident)
 
-    def _tell(self, text: str, sock, ident: str, *, kind="commentary") -> None:
+    def _tell(self, text: str, sock, ident: str | None, *, kind="commentary") -> None:
         """An answer belongs to its delegation, but a new connection has never heard of that one."""
         if self._up():
             self._append(kind, text, ident if sock is self._sock else None)
@@ -874,13 +935,7 @@ class Live:
             self._open()
 
     def _append(self, kind: str, text: str, ident: str | None = None) -> None:
-        if kind == "commentary":
-            self.player.fresh()
         self.outlet.send(self._sock, f"session.{kind}.append", delegation_id=ident, content=fit(text))
-
-    def _desk_works(self) -> bool:
-        return bool(self._following) or any(row["kind"] == "desk" and row["state"] in ("waiting", "working", "approval")
-                                            for row in self._service.hub.get("tasks"))
 
     # --- reports -------------------------------------------------------------------------------------------------
 
@@ -925,9 +980,10 @@ class Live:
             self._check_stop(line)
             if now - line.at >= LINE_S:
                 self._finish_line()
+        self._lapse(now)
         telling = self._telling
-        if telling is not None and not self.player.active and (telling.burst or now - telling.at >= SILENT_REPORT_S):
-            self._told("cut")       # it was never said, or nobody confirmed that it was played
+        if telling is not None and self.player.over and (telling.begun or now - telling.at >= SILENT_REPORT_S):
+            self._told("heard" if telling.begun else "cut")     # all of it was played, or it was never said
         if self._up():
             self._watch_spending(now)
         if self._up():

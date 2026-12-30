@@ -1,6 +1,6 @@
 """The voice pop-up's v4 panel: negotiation, bounds, drawing, clicks and the double tap, with no real device."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import replace
 import hashlib
 import json
@@ -13,12 +13,13 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests" / "v3"))
 
 from jarvis.v3.voice import link, wire  # noqa: E402
+from voice_helper_check import FakeDevices  # noqa: E402
 from voice_popup_check import FakeWin32  # noqa: E402
 from windows import v3voice_client as client, v3voice_key as key, v3voice_main as main  # noqa: E402
 from windows import v3voice_popup as popup, v3voice_render as drawing  # noqa: E402
@@ -228,6 +229,164 @@ class Loopback(unittest.TestCase):
         with self.assertRaises(client.wire.ProtocolError):
             helper._read(reader, frames)
         helper._event.assert_not_called()
+
+
+class Leaving(unittest.TestCase):
+    """A helper that v4 started ends with its use: without a link, or when a newer voice session finds it."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.key = Path(folder.name) / "voice.key"
+        self.key.write_bytes(b"2b" * 32)
+        self.key.chmod(0o600)
+        self.sessions = []
+
+    def link(self, panel=True, port=0):
+        voice = link.VoiceLink(lambda **callbacks: self.sessions.append(Session(**callbacks)) or self.sessions[-1],
+                               port=port, key_path=self.key, panel=panel)
+        self.assertTrue(voice.start())
+        self.addCleanup(voice.close)
+        return voice
+
+    def helper(self, port, v4=True, age=0):
+        """A running client that quits when it is told to, as the helper does, and what it saw."""
+        seen = SimpleNamespace(events=[], connects=[], lost=[], ended=None)
+
+        def event(value):
+            seen.events.append(value["kind"])
+            if value["kind"] == "quit":
+                seen.client.close()
+
+        def run():
+            seen.client.run()
+            seen.ended = time.monotonic()
+
+        with (patch.object(client, "V4_PORT", port if v4 else -1),
+              patch.object(client, "_BEGAN", time.monotonic() - age)):
+            seen.client = client.Client("127.0.0.1", port, self.key, canceller=False,
+                                        on_connect=lambda: seen.connects.append(time.monotonic()),
+                                        on_disconnect=lambda _dropped: seen.lost.append(time.monotonic()),
+                                        on_event=event, on_audio=Mock(), on_state=Mock())
+        thread = threading.Thread(target=run)
+        thread.start()
+        self.addCleanup(thread.join, 8)
+        self.addCleanup(seen.client.close)
+        return seen
+
+    def closed_port(self):
+        with closing(socket.socket()) as probe:
+            probe.bind(("127.0.0.1", 0))
+            return probe.getsockname()[1]
+
+    def test_without_a_link_it_gives_up(self):
+        began = time.monotonic()
+        with patch.object(client, "GIVE_UP_S", .7):
+            v4, v3 = self.helper(self.closed_port()), self.helper(self.closed_port(), v4=False)
+            until(lambda: v4.ended)
+            self.assertTrue(.6 < v4.ended - began < 1.5)
+            time.sleep(.5)
+            self.assertIsNone(v3.ended)
+        self.assertEqual(v4.connects, [])
+
+    def test_after_a_loss_it_gives_up_too_even_on_another_port(self):
+        voice = self.link()
+        with patch.object(client, "GIVE_UP_S", .7):
+            helper = self.helper(voice.port, v4=False)
+            until(lambda: "panel_supported" in helper.events)
+            voice.close()
+            until(lambda: helper.ended)
+            self.assertEqual(len(helper.lost), 1)
+            self.assertTrue(.6 < helper.ended - helper.lost[0] < 1.5)
+
+    def test_a_helper_from_an_earlier_session_is_told_to_quit(self):
+        for known in (True, False):     # it had a link before, or it started late and never had one
+            with self.subTest(known=known):
+                if known:
+                    old = self.link()
+                    port, leftover = old.port, self.helper(old.port)
+                    until(lambda: "panel_supported" in leftover.events)
+                    old.close()
+                else:
+                    port = self.closed_port()
+                    leftover = self.helper(port)
+                    time.sleep(.05)
+                self.sessions.clear()
+                voice = self.link(port=port)
+                until(lambda: leftover.ended)
+                self.assertEqual((leftover.events[-1], self.sessions), ("quit", []))
+                self.assertFalse(voice.status()["connected"])
+                ours = self.helper(port)
+                until(lambda: "panel_supported" in ours.events)
+                self.assertEqual(len(self.sessions), 1)
+
+    def test_a_leftover_does_not_take_the_place_of_this_sessions_helper(self):
+        voice = self.link()
+        ours = self.helper(voice.port)
+        until(lambda: "panel_supported" in ours.events)
+        leftover = self.helper(voice.port, age=60)
+        until(lambda: leftover.ended)
+        self.assertEqual((ours.lost, len(self.sessions)), ([], 1))
+        self.assertTrue(voice.status()["connected"])
+
+    def test_this_sessions_helper_may_come_back_whatever_its_clock_did(self):
+        voice = self.link()
+        ours = self.helper(voice.port)
+        until(lambda: "panel_supported" in ours.events)
+        ours.client._born -= 9000       # the PC slept, and this side's clock did not
+        client._interrupt(ours.client._sock)
+        until(lambda: len(ours.connects) == 2 and ours.events.count("panel_supported") == 2)
+        self.assertNotIn("quit", ours.events)
+
+    def test_v3_says_and_accepts_what_it_always_did(self):
+        voice = self.link(panel=False)
+        helper = self.helper(voice.port, v4=False, age=60)
+        until(lambda: self.sessions and "mute_supported" in helper.events)
+        self.assertEqual(json.loads(helper.client._hello()).keys(), {"features", "canceller", "version"})
+
+    def test_a_new_helper_waits_for_an_old_one_to_leave(self):
+        for port, tries, ran in ((client.V4_PORT, 3, 1), (8409, 1, 0)):
+            with self.subTest(port=port):
+                taken, made = [], Mock()
+                made.return_value.run.return_value = 0
+
+                @contextmanager
+                def mutex(_port):
+                    taken.append(1)
+                    yield len(taken) == 3
+
+                self.assertEqual(main.main(["127.0.0.1", str(port), str(self.key)], mutex=mutex, make_helper=made), 0)
+                self.assertEqual((len(taken), made.call_count), (tries, ran))
+
+    def test_it_does_not_wait_for_ever(self):
+        with patch.object(client, "GIVE_UP_S", 0), patch.object(main, "_LEAVING_S", .3):
+            began = time.monotonic()
+            self.assertEqual(main.main(["127.0.0.1", str(client.V4_PORT), str(self.key)],
+                                       mutex=lambda _port: nullcontext(False), make_helper=Mock()), 0)
+            self.assertTrue(.2 < time.monotonic() - began < 1.5)
+
+    def test_the_port_is_the_one_v4_uses(self):
+        source = (ROOT / "jarvis" / "config.py").read_text()
+        self.assertIn(f'"JARVIS_V4_VOICE_PORT", "{client.V4_PORT}"', source)
+
+    def test_the_microphone_closes_with_the_link(self):
+        voice, devices = self.link(), FakeDevices()
+        with (patch.object(client, "V4_PORT", voice.port), patch.object(client, "GIVE_UP_S", .7),
+              patch.object(client, "_BEGAN", time.monotonic())):
+            helper = main.Helper("127.0.0.1", voice.port, self.key, logger=Mock(), devices=devices,
+                                 make_canceller=lambda: None, make_key=Mock(), make_popup=lambda **_: Shown())
+            helper._popup.close = Mock()
+            thread = threading.Thread(target=helper.run)
+            thread.start()
+            self.addCleanup(thread.join, 8)
+            self.addCleanup(helper._client.close)
+            until(lambda: devices.opened[0])
+            voice.close()
+            until(lambda: devices.closed[0] == devices.opened[0], .6)
+            self.assertTrue(thread.is_alive())
+            thread.join(3)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(devices.opened, devices.closed)
 
 
 class Draw(unittest.TestCase):
