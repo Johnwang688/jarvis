@@ -512,6 +512,7 @@ class Live:
     """The conversation. Methods run on the loop, except those marked as called from any thread."""
 
     name = "cloud"
+    hint = "Hold Right Ctrl to talk"    # there is no wake word: an open microphone says so itself
 
     def __init__(self, host, *, connect=None, clock=time.monotonic):
         self.host, self.clock = host, clock

@@ -102,14 +102,14 @@ class Wire(unittest.TestCase):
         self.assertNotIn("\u202e", fields["jobs"][0]["title"])
         for character in ("\U0001f600", '"', "\\"):
             worst = wire.panel_fields([{"id": "x" * 64, "title": character * 200, "state": "needs-you"}] * 3,
-                                      [{"id": "y" * 64, "summary": character * 500}])
+                                      [{"id": "y" * 64, "summary": character * 500}], character * 99)
             self.assertLessEqual(len(wire.encode_event("panel", **worst)), wire.MAX_CONTROL)
         good = {"kind": "panel", **wire.panel_fields(ROWS, ASKS)}
         row, ask = good["jobs"][0], good["approvals"][0]
         for bad in ({**good, "jobs": [row] * 4}, {**good, "approvals": [ask] * 2}, {**good, "extra": "x"},
                     {**good, "jobs": [{**row, "title": "x" * 61}]}, {**good, "jobs": [{**row, "state": "odd"}]},
                     {**good, "jobs": [{**row, "id": "a/b"}]}, {**good, "approvals": [{**ask, "approve": "x"}]},
-                    {**good, "approvals": [{**ask, "summary": "x" * 161}]}, {"kind": "panel", "jobs": []}):
+                    {**good, "approvals": [{**ask, "summary": "x" * 161}]}, {**good, "hint": "x" * 49}, {**good, "hint": None}, {"kind": "panel", "jobs": []}):
             with self.subTest(bad=bad), self.assertRaises(wire.ProtocolError):
                 wire.decode_payload(wire.EVENT, json.dumps(bad).encode())
 
@@ -396,6 +396,19 @@ class Helper(unittest.TestCase):
         self.helper._capture, self.helper._playback = Mock(corrections=(0, 0), dropped_frames=0), Mock()
         self.helper._disconnect()
         self.assertEqual((self.shown[-1].kind, self.shown[-1].jobs, self.shown[-1].asks), ("hidden", (), ()))
+
+    def test_a_hint_replaces_only_the_wake_word_line(self):
+        self.helper._event({"kind": "state", "state": "resting"})
+        self.assertEqual(self.shown[-1].line, drawing.RESTING_TEXT)
+        self.helper._event({"kind": "panel", **wire.panel_fields(hint="Hold Right Ctrl to talk")})
+        self.assertEqual((self.shown[-1].kind, self.shown[-1].line), ("resting", "Hold Right Ctrl to talk"))
+        self.helper._event({"kind": "state", "state": "resting"})
+        self.assertEqual(self.shown[-1].line, "Hold Right Ctrl to talk")
+        self.helper._event({"kind": "partial", "text": "Open the"})
+        self.assertNotIn("Hold", self.shown[-1].line)
+        self.helper._event({"kind": "state", "state": "resting"})
+        self.helper._event({"kind": "panel", **wire.panel_fields()})
+        self.assertEqual(self.shown[-1].line, drawing.RESTING_TEXT)
 
     def test_rows_leave_an_approval_card_alone(self):
         self.helper._event({"kind": "asking", "id": "c", "digest": "d", "sentence": "Example", "expires_in": 30})

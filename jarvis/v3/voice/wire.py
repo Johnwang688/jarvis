@@ -15,7 +15,7 @@ EVENT, AUDIO_OUT, PONG = range(0x81, 0x84)
 MUTE_SUPPORT = {"kind": "notice", "title": "", "text": "", "helper_action": "mute_supported"}
 # The panel is v4's list of jobs and held approvals. Neither side sends it, or an ACTION, before this notice.
 PANEL_SUPPORT = {"kind": "notice", "title": "", "text": "", "helper_action": "panel_supported"}
-PANEL_JOBS, PANEL_APPROVALS, PANEL_TITLE, PANEL_SUMMARY = 3, 1, 60, 160
+PANEL_JOBS, PANEL_APPROVALS, PANEL_TITLE, PANEL_SUMMARY, PANEL_HINT = 3, 1, 60, 160, 48
 JOB_STATES = ("waiting", "starting", "running", "needs-you", "finished", "failed", "stopped", "unknown")
 ACTIONS = ("open", "withdraw", "stop")
 _ACTION_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -232,8 +232,11 @@ def _short(value, limit):
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
-def panel_fields(jobs=(), approvals=()):
-    """The sender's rows cut to what a frame may carry. A row that couldn't be acted on is left out."""
+def panel_fields(jobs=(), approvals=(), hint=""):
+    """The sender's rows cut to what a frame may carry. A row that couldn't be acted on is left out.
+
+    `hint` stands in the resting pop-up when v3's own line about the wake word isn't true.
+    """
     def rows(items, count):
         return [row for row in items if isinstance(row, dict) and _action_id(row.get("id"))][:count]
 
@@ -243,11 +246,13 @@ def panel_fields(jobs=(), approvals=()):
                  for row in rows(jobs, PANEL_JOBS)],
         "approvals": [{"id": row["id"], "summary": _short(row.get("summary"), PANEL_SUMMARY)}
                       for row in rows(approvals, PANEL_APPROVALS)],
+        "hint": _short(hint, PANEL_HINT),
     }
 
 
 def _panel(value):
-    _require(value.keys() == {"kind", "jobs", "approvals"})
+    _require(value.keys() == {"kind", "jobs", "approvals", "hint"})
+    _require(isinstance(value["hint"], str) and len(value["hint"]) <= PANEL_HINT)
     for name, count, text, limit, extra in (("jobs", PANEL_JOBS, "title", PANEL_TITLE, {"state"}),
                                             ("approvals", PANEL_APPROVALS, "summary", PANEL_SUMMARY, set())):
         _require(isinstance(value[name], list) and len(value[name]) <= count)

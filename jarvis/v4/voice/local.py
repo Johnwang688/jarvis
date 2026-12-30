@@ -189,6 +189,7 @@ class Local:
     """What `VoiceMode` drives when the engine is local. Methods run on the loop unless they say otherwise."""
 
     name = "local"
+    hint = ""           # v3's own line is right here
 
     def __init__(self, host, brain, turns, session, *, clock=time.monotonic):
         self.host, self._brain, self._turns, self.voice, self.clock = host, brain, turns, session, clock

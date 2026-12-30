@@ -145,6 +145,7 @@ class Helper:
         self._connected = self._key_down = self._playback_down = False
         self._mic_muted = self._speaker_muted = False
         self._jobs = self._asks = ()  # The panel's rows, as the daemon last sent them.
+        self._hint = ""  # And its words for the resting pop-up, if v3's are wrong for it.
         # Speech indices increase for the life of one link. Drop late tails after unmuting.
         self._latest_sentence = self._skip_audio_through = -1
         self._pump = self._pump_stop = None
@@ -204,6 +205,8 @@ class Helper:
         if shown.kind == "hidden" and self._connected and (
                 self._asks or any(job[2] in _LIVE_JOBS for job in self._jobs)):
             shown = replace(shown, kind="resting", line=self._render.RESTING_TEXT)
+        if self._hint and shown.kind == "resting" and shown.line == self._render.RESTING_TEXT:
+            shown = replace(shown, line=self._hint)
         if click_expires is None:
             self._popup.set(shown, expires_in=expires)
         else:
@@ -241,7 +244,7 @@ class Helper:
             self._latest_sentence = self._skip_audio_through = -1
             self._sentences.clear()
             self._interrupted.clear()
-            self._jobs = self._asks = ()
+            self._jobs, self._asks, self._hint = (), (), ""
             self._publish(self._render.PopupState())
         self._pump_stop.set()
         self._capture.stop()
@@ -437,6 +440,7 @@ class Helper:
             elif kind == "panel":
                 self._jobs = tuple((row["id"], row["title"], row["state"]) for row in event["jobs"])
                 self._asks = tuple((row["id"], row["summary"]) for row in event["approvals"])
+                self._hint = event["hint"]
                 # A v3 approval card shows no rows, and republishing it would restart its countdown.
                 if self._display.kind not in self._render.APPROVALS:
                     self._publish(self._display)

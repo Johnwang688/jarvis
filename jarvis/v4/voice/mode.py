@@ -292,7 +292,8 @@ class VoiceMode:
                           key=lambda row: row["state"] != "needs-you")
             panel = {"jobs": [{"id": row["id"], "title": row["title"][:60], "state": row["state"]} for row in jobs[:3]],
                      "approvals": [{"id": row["id"], "summary": row["summary"][:160]}
-                                   for row in hub.get("approvals")[:1]]}
+                                   for row in hub.get("approvals")[:1]],
+                     "hint": engine.hint}
             if self._joined and panel != self._panel:
                 self._panel = panel
                 engine.event("panel", **panel)
