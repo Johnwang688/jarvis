@@ -217,9 +217,9 @@ class VoiceMode:
         """Why cloud voice may not run now, given seconds that are not in today's count yet."""
         prefs = self.service.prefs.get()
         if not prefs["cloudAllowed"]:
-            return "Cloud voice is switched off. Allow it in the voice settings first."
+            return "Cloud voice is off. Allow it in Settings first."
         if not self.key():
-            return "Cloud voice needs an OpenAI key. Save one first."
+            return "Cloud voice needs an OpenAI key. Run `jarvis v4 voice key` first."
         if self.usage.usd(uncounted) >= prefs["usdLimit"]:
             return LIMIT.format(prefs["usdLimit"])
         return None
@@ -260,7 +260,7 @@ class VoiceMode:
         self._engine.announce(asked, kind, text)
 
     def job_title(self, ident) -> str:
-        return next((row["title"] for row in self.service.hub.get("jobs") if row["id"] == ident), "a background task")
+        return next((row["title"] for row in self.service.hub.get("jobs") if row["id"] == ident), "a job")
 
     # --- while it runs -------------------------------------------------------------------------------------------
 

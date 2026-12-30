@@ -122,7 +122,8 @@ def is_loopback(host: str) -> bool:
 # deliberately absent: v1's designer browses its own work there, and nothing
 # on it can approve or change anything. `hud/src/lib/devopen.ts`'s
 # `CONTROL_PORTS` mirrors this set (tests/v2/remote_listener_check.py).
-DEFAULT_CONTROL_PORTS = frozenset({8402, 8404, 8405, 8406, 8408, 8409, 8410, 8411, 8412})
+DEFAULT_DAEMON_PORTS = frozenset({8402, 8404, 8405, 8406, 8408, 8409, 8410})
+DEFAULT_CONTROL_PORTS = DEFAULT_DAEMON_PORTS | {8411, 8412}
 
 
 def control_ports() -> frozenset[int]:
@@ -136,9 +137,18 @@ def control_ports() -> frozenset[int]:
     shell), and this process cannot see that. Read at call time, so a test
     that repoints a port is covered.
     """
-    return DEFAULT_CONTROL_PORTS | {
+    return DEFAULT_CONTROL_PORTS | daemon_ports() | {V4_HUD_PORT, V4_VOICE_PORT}
+
+
+def daemon_ports() -> frozenset[int]:
+    """The control ports a v1 to v3 daemon holds, for the rules on kills fed by a port.
+
+    v4's two are left out. Its service is no daemon those rules protect, and every port they
+    match against counts towards the cost at which a pattern is asked about instead of denied.
+    """
+    return DEFAULT_DAEMON_PORTS | {
         FACE_PORT, DESKTOP_PORT, DAEMON_PORT, SPOTIFY_AUTH_PORT, REMOTE_PORT,
-        VOICE_LINK_PORT, V3_API_PORT, V4_HUD_PORT, V4_VOICE_PORT,
+        VOICE_LINK_PORT, V3_API_PORT,
     }
 
 

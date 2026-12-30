@@ -24,8 +24,9 @@ STEPS = {name: step for step, names in {
     "Looking at the screen": "screenshot get_screen_info inspect_point", "Looking at the windows": "list_windows",
     "Switching windows": "focus_window", "Clicking": "click", "Moving the mouse": "move_mouse", "Dragging": "drag",
     "Scrolling": "scroll", "Typing": "type_text dictate", "Pressing keys": "press_keys",
-    "Using the PC": "run_actions", "Waiting for the screen": "wait", "Handing it over": "hand_to_manager",
-    "Checking what is running": "whats_running", "Stopping a task": "stop_task", "Passing that on": "steer_task",
+    "Using the PC": "run_actions", "Waiting for the screen": "wait", "Handing it to the manager": "hand_to_manager",
+    "Checking what is running": "whats_running", "Stopping a task": "stop_task",
+    "Passing on a correction": "steer_task",
     "Looking at the projects": "list_projects", "Looking at the threads": "list_threads",
     "Reading a thread": "get_thread_status", "Reading a question": "get_pending_requests",
     "Answering a question": "answer_pending_request", "Writing to a thread": "message_thread",
@@ -60,7 +61,7 @@ class Board:
             self._approvals.pop(fields["id"], None)
         self.hub.set("approvals", list(self._approvals.values()))
         change = {"action": {"state": "working", "step": STEPS.get(fields.get("name"), "Working")},
-                  "approval": {"state": "approval", "step": "Waiting for your OK"},
+                  "approval": {"state": "approval", "step": "Waiting for your approval"},
                   "approval_settled": {"state": "working", "step": ""},
                   "blocked": {"step": "The PC is still busy"}}.get(event)
         if running and change:

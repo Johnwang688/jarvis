@@ -100,7 +100,7 @@ async function send(body, pressed, out, { quiet, leaves, done } = {}) {
     });
     answer = await reply.json();
   } catch {
-    answer = { ok: false, message: "That didn't reach Jarvis. Check the list before trying again." };
+    answer = { ok: false, message: "No answer from Jarvis. Check the list before trying again." };
   }
   delete pressed.dataset.busy;
   able(pressed);
@@ -448,7 +448,7 @@ function renderLines() {
     const his = line.who === "jarvis";
     node.className = `line${his ? " jarvis" : ""}${line.final ? "" : " partial"}`;
     const who = his ? "Jarvis" : line.via === "typed" ? "You, typed" : "You";
-    put(node.firstChild, line.final ? who : who + (his ? ", speaking" : ", still hearing"));
+    put(node.firstChild, line.final ? who : who + (his ? ", speaking" : ", still talking"));
     put(node.lastChild, line.text);
     return node;
   });

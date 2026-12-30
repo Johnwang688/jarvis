@@ -73,15 +73,15 @@
         <dl>
           <dt>Your microphone, while voice is on and not muted</dt><dd>Cloud: OpenAI. Local: stays on this PC.</dd>
           <dt>The words</dt><dd>Cloud: OpenAI and Anthropic. Local: Anthropic. A Codex manager also sends them to OpenAI.</dd>
-          <dt>Front app and title, with a request</dt><dd>The same models as the words.</dd>
-          <dt>A picture, when Jarvis takes one</dt><dd>Anthropic.</dd>
+          <dt>The front window's app and title, with a request</dt><dd>The same models as the words.</dd>
+          <dt>A screenshot, when Jarvis takes one</dt><dd>Anthropic.</dd>
         </dl>
         <button id="cloud">Allow cloud voice</button>
         <p class="said" role="status"></p>
       </div>
       <form id="voice-form" class="group">
         <h3>Voice and spending</h3>
-        <label>Voice name <input id="voiceId" maxlength="128" autocomplete="off" placeholder="Default voice"></label>
+        <label>Voice ID <input id="voiceId" maxlength="128" autocomplete="off" placeholder="Default voice"></label>
         <label>How it should sound <input id="voiceDescription" maxlength="600" autocomplete="off"></label>
         <label>Daily limit in dollars <input id="usdLimit" type="number" min="0" max="50" step="0.5"></label>
         <p class="muted" id="spend"></p>
@@ -90,7 +90,7 @@
       </form>
       <div class="group">
         <h3>Window awareness</h3>
-        <p>On only while voice is on. Jarvis reads the front window's app and title, nothing else. Turning voice off
+        <p>Works only while voice is on. Jarvis reads the front window's app and title, nothing else. Turning voice off
         stops it and clears what it knew.</p>
       </div>
     </details>

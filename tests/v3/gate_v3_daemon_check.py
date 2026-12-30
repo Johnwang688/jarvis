@@ -85,7 +85,7 @@ def legacy_protected_state():
         with patch.dict(sys.modules, {spec.name: module}):
             spec.loader.exec_module(module)
     # That module under its own configuration: 8410 was not a control port yet.
-    module._daemon_ports = lambda: (config.control_ports() | {8403, config.WORKSHOP_PORT}) - {8410, config.V3_API_PORT}
+    module._daemon_ports = lambda: (config.daemon_ports() | {8403, config.WORKSHOP_PORT}) - {8410, config.V3_API_PORT}
     return module
 
 

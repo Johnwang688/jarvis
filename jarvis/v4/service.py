@@ -382,7 +382,7 @@ class Service:
             return {"ok": False, "message": said[:1].upper() + said[1:]}
         except Exception as error:
             LOG.warning("command broke: %s", type(error).__name__)
-            return {"ok": False, "message": "That broke inside Jarvis. It may have been done, so check first."}
+            return {"ok": False, "message": "Jarvis hit an error. It may still have been done, so check first."}
 
     async def _do_state(self) -> dict:
         self._settings_row()
@@ -396,7 +396,7 @@ class Service:
         if id is not None:
             return await self._stop_one(id)
         stopped = await self.desk.stop()
-        return f"Stopped {', '.join(stopped)}." if stopped else "Nothing was running at the desk."
+        return f"Stopped {', '.join(stopped)}." if stopped else "No requests were running."
 
     async def _stop_one(self, id: str) -> str:
         if id[:1] == "T":
@@ -471,12 +471,12 @@ class Service:
         if not self.office.reports.known(id):
             raise Refused("There is no such report.")
         self.office.reports.heard(id)
-        return "Marked as heard."
+        return "Marked as read."
 
     async def _do_withdraw(self, id: str) -> str:
         if not self.desk.withdraw(id):
             raise Refused("There is no such approval waiting.")
-        return "Taken back. It is only done if you had approved it already."
+        return "Withdrawn. It only happens if you had already approved it."
 
     async def _do_open(self, id: str) -> str:
         """Only the HUD, or a link the state already shows: a held approval's or a job's."""

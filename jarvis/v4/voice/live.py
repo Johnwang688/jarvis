@@ -56,7 +56,7 @@ ASK_AGAIN = "You didn't catch what the owner wants done. Ask them to say it agai
 CUT = ("The owner cut you off and did not hear the rest of that answer. Stop it now and don't pick it up again "
        "unless they ask. Keep listening.")
 NOTES = {
-    "key": "OpenAI refused the key. Save a working key, then turn voice on again.",
+    "key": "OpenAI refused the key. Run `jarvis v4 voice key` with a good one, then turn voice on again.",
     "money": "The OpenAI account has no credit left. Add some, then turn voice on again.",
     "model": "This OpenAI account can't use the GPT-Live voice model.",
     "setup": "OpenAI didn't accept the voice settings. Check the custom voice, then turn voice on again.",
