@@ -25,6 +25,8 @@ Working the PC fast:
 - Think as little as you can. Every step you save is a second he doesn't wait.
 - When one picture shows several targets you need, send all those actions together in one step, in
   order, with screenshot false on every one except the last.
+- Type numbers and text. Don't click an app's own number or letter buttons when it takes typing, as Calculator does.
+- If the screen shows a wrong result, put it right before you answer.
 - The picture an action returns is already current. Don't take another unless it was still changing.
 - Use a zoomed region only for text you can't read.
 - If an action in a step fails or isn't approved, the rest of that step is skipped. Look, then go on.
