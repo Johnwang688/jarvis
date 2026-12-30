@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Jarvis</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="hud.css">
+<script src="hud.js" defer></script>
+</head>
+<body>
+<div class="wash" aria-hidden="true"></div>
+<p id="banner" class="banner" role="alert" hidden></p>
+<header class="pane top">
+  <div class="who">
+    <span id="orb" class="orb" aria-hidden="true"><i></i><i></i><i></i></span>
+    <div class="grow">
+      <h1 id="state">Connecting…</h1>
+      <p id="note" class="muted"></p>
+      <p id="sees" class="muted"></p>
+    </div>
+  </div>
+  <div class="row">
+    <button type="button" id="voice" class="main">Turn voice on</button>
+    <button type="button" id="mic">Mute mic</button>
+    <button type="button" id="speaker">Mute speaker</button>
+    <button type="button" id="hush">Stop talking</button>
+  </div>
+  <p class="muted hint">Hold Right Ctrl to talk. Double-tap for this window.</p>
+  <p class="said" id="top-said" role="status"></p>
+</header>
+<main>
+  <section id="needs" class="pane needs" aria-labelledby="needs-h" hidden>
+    <h2 id="needs-h">Needs you</h2>
+    <div id="needs-list" class="stack"></div>
+  </section>
+  <section class="pane talk" aria-labelledby="talk-h">
+    <h2 id="talk-h">Conversation</h2>
+    <div id="lines" class="lines" tabindex="0" role="group" aria-label="What was said"></div>
+    <form id="composer" class="row">
+      <input id="words" type="text" maxlength="4000" autocomplete="off" aria-label="Type to Jarvis" placeholder="Type to Jarvis">
+      <button class="main">Send</button>
+    </form>
+    <p class="said" id="words-said" role="status"></p>
+  </section>
+  <section class="pane run" aria-labelledby="run-h">
+    <h2 id="run-h">Running</h2>
+    <p id="idle" class="muted">Nothing is running.</p>
+    <div id="running" class="stack"></div>
+    <details id="done" hidden>
+      <summary id="done-h">Finished</summary>
+      <div id="finished" class="stack"></div>
+    </details>
+  </section>
+  <details class="pane set">
+    <summary>Settings</summary>
+    <form id="manager" class="group">
+      <h3>Manager</h3>
+      <p class="muted" id="manager-state"></p>
+      <label>Runs on <select id="provider"></select></label>
+      <label>Model <select id="model"></select></label>
+      <label>Effort <select id="effort"></select></label>
+      <button>Switch manager</button>
+      <p class="said" role="status"></p>
+    </form>
+    <div class="group">
+      <h3>Cloud voice</h3>
+      <p>What goes where:</p>
+      <dl>
+        <dt>Your microphone, while voice is on and not muted</dt><dd>Cloud: OpenAI. Local: stays on this PC.</dd>
+        <dt>The words</dt><dd>Cloud: OpenAI and Anthropic. Local: Anthropic. A Codex manager also sends them to OpenAI.</dd>
+        <dt>Front app and title, with a request</dt><dd>The same models as the words.</dd>
+        <dt>A picture, when Jarvis takes one</dt><dd>Anthropic.</dd>
+      </dl>
+      <p class="muted" id="cloud-state"></p>
+      <button type="button" id="cloud">Allow cloud voice</button>
+      <p class="said" role="status"></p>
+    </div>
+    <form id="voice-form" class="group">
+      <h3>Voice and spending</h3>
+      <label>Voice name <input id="voiceId" type="text" maxlength="128" autocomplete="off" placeholder="Default voice"></label>
+      <label>How it should sound <input id="voiceDescription" type="text" maxlength="600" autocomplete="off"></label>
+      <label>Daily limit in dollars <input id="usdLimit" type="number" min="0" max="50" step="0.5"></label>
+      <p class="muted" id="spend"></p>
+      <button>Save</button>
+      <p class="said" role="status"></p>
+    </form>
+    <div class="group">
+      <h3>Window awareness</h3>
+      <p>On only while voice is on. Jarvis reads the front window's app and title, nothing else. Turning voice off
+        stops it and clears what it knew.</p>
+    </div>
+  </details>
+</main>
+<p id="toast" class="toast" role="status"></p>
+<p id="announce" class="sr" aria-live="polite"></p>
+</body>
+</html>
