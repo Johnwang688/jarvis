@@ -1,6 +1,8 @@
 """`jarvis v4 ...` as a real process, against a scripted service socket."""
 
+from contextlib import redirect_stderr, redirect_stdout
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
@@ -12,8 +14,11 @@ from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import time
 import unittest
+from unittest import mock
 
 from fake_connector import FakeConnector
+
+from jarvis.v4 import cli
 
 ROOT = Path(__file__).resolve().parents[2]
 TASK = "vt_" + "a" * 22
@@ -205,6 +210,137 @@ class Cli(unittest.TestCase):
             run.wait(1)
         holding.close()
         self.assertEqual(run.wait(5), 0)
+
+
+def answer(message="Done.", ok=True, **fields):
+    return [{"event": "answer", "ok": ok, "message": message, **fields}, {"event": "end"}]
+
+
+class Commands(unittest.TestCase):
+    """The Voice 2.0 commands: one op each, and the answer's message."""
+
+    setUp, serve, jarvis = Cli.setUp, Cli.serve, Cli.jarvis
+
+    def test_commands_send_their_op(self):
+        cases = [(("voice", "on"), {"op": "voice", "on": True}),
+                 (("voice", "on", "--local"), {"op": "voice", "on": True, "engine": "local"}),
+                 (("voice", "on", "--cloud"), {"op": "voice", "on": True, "engine": "cloud"}),
+                 (("voice", "off"), {"op": "voice", "on": False}),
+                 (("voice", "allow-cloud", "--off"), {"op": "settings", "cloudAllowed": False}),
+                 (("voice", "limit", "3.5"), {"op": "settings", "usdLimit": 3.5}),
+                 (("cancel", "J1"), {"op": "stop", "id": "J1"}),
+                 (("steer", "T4", "keep", "the", "font"), {"op": "steer", "id": "T4", "text": "keep the font"})]
+        self.serve(*[answer("Fine.") for _ in cases])
+        for words, _ in cases:
+            run = self.jarvis(*words)
+            self.assertEqual((run.returncode, run.stdout), (0, "Fine.\n"), (words, run.stderr))
+        self.assertEqual(self.requests, [request for _, request in cases])
+
+    def test_a_refusal_is_plain_and_exits_1(self):
+        self.serve(answer("Cloud voice isn't allowed yet.", ok=False))
+        run = self.jarvis("voice", "on", "--cloud")
+        self.assertEqual((run.returncode, run.stderr), (1, "Cloud voice isn't allowed yet.\n"))
+
+    def test_commands_when_not_running(self):
+        for words in (("voice", "on"), ("jobs",), ("manager",), ("hud",), ("cancel", "T1")):
+            run = self.jarvis(*words)
+            self.assertEqual(run.returncode, 1, words)
+            self.assertIn("isn't running", run.stderr)
+            self.assertNotIn("Traceback", run.stderr)
+
+    def test_manager_shows_and_changes(self):
+        state = {"manager": {"provider": "claude", "model": "claude-opus-5-6", "effort": "high", "state": "ready",
+                             "note": ""}}
+        self.serve(answer(state=state), answer(state=state), answer("Switched."), answer(state=state), answer("Set."))
+        shown = self.jarvis("manager")
+        self.assertIn("claude-opus-5-6, high effort", shown.stdout)
+        self.assertIn("gpt-6.3-astra", shown.stdout)
+        self.assertEqual(self.jarvis("manager", "codex", "--model", "gpt-6.2-sol").stdout, "Switched.\n")
+        self.assertEqual(self.jarvis("manager", "--effort", "low").stdout, "Set.\n")
+        self.assertEqual(self.requests[2], {"op": "manager", "provider": "codex", "model": "gpt-6.2-sol"})
+        self.assertEqual(self.requests[4], {"op": "manager", "provider": "claude", "effort": "low"})
+
+    def test_jobs_and_tasks_are_one_clean_line_each(self):
+        state = {"jobs": [{"id": "J1", "state": "needs-you", "project": "fixture-app", "title": "Labels\x1b[31m\nred",
+                           "question": "Which font?", "last": "", "link": "https://t3.example.invalid/t1"}],
+                 "tasks": [{"id": "T2", "kind": "desk", "state": "working", "text": "open it", "step": "Looking"}],
+                 "approvals": [{"id": "a1", "task": "T2", "summary": "Click Delete",
+                                "link": "http://localhost:9/approvals/a1"}]}
+        self.serve(answer(state=state), answer(state=state))
+        jobs = self.jarvis("jobs")
+        self.assertIn("J1  needs-you  fixture-app  Labels red", jobs.stdout)
+        self.assertIn("Which font?", jobs.stdout)
+        self.assertNotIn("\x1b", jobs.stdout)
+        tasks = self.jarvis("tasks")
+        self.assertIn("T2  working  desk  open it  Looking", tasks.stdout)
+        self.assertIn("http://localhost:9/approvals/a1", tasks.stdout)
+
+    def test_asking_for_a_key_or_a_yes_needs_a_terminal(self):
+        for words in (("voice", "key"), ("voice", "allow-cloud")):
+            run = self.jarvis(*words, input="yes\n")
+            self.assertEqual(run.returncode, 1, words)
+            self.assertIn("terminal", run.stderr)
+        self.assertEqual(self.requests, [])
+        self.assertFalse((self.base / ".config").exists())
+
+    def run_here(self, *words, typed=None):
+        """In this process, as at a terminal: `typed` answers the hidden prompt or the question."""
+        out, err = io.StringIO(), io.StringIO()
+        env = {**self.env, "JARVIS_V4_OPENAI_KEY_FILE": str(self.base / "keys" / "openai.key")}
+        with mock.patch.dict(os.environ, env), redirect_stdout(out), redirect_stderr(err), \
+                mock.patch("sys.stdin.isatty", lambda: True, create=True), \
+                mock.patch("getpass.getpass", lambda _prompt: typed), \
+                mock.patch("builtins.input", lambda _prompt: typed):
+            code = cli.main(list(words))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_the_key_is_saved_private_and_never_shown(self):
+        code, out, err = self.run_here("voice", "key", typed="fake-token-123456")
+        self.assertEqual(code, 0, err)
+        path = self.base / "keys" / "openai.key"
+        self.assertEqual(path.read_text(), "fake-token-123456\n")
+        self.assertEqual((path.stat().st_mode & 0o777, path.parent.stat().st_mode & 0o777), (0o600, 0o700))
+        self.assertNotIn("fake-token", out + err)
+        code, out, err = self.run_here("voice", "key", typed="short")
+        self.assertEqual(code, 1)
+        self.assertNotIn("short", out + err)
+
+    def test_cloud_voice_needs_a_typed_yes_after_the_notice(self):
+        code, out, _ = self.run_here("voice", "allow-cloud", typed="y")
+        self.assertEqual((code, self.requests), (1, []))
+        for words in ("OpenAI", "Anthropic", "$0.05"):
+            self.assertIn(words, out)
+        self.serve(answer("Cloud voice is allowed."))
+        self.assertEqual(self.run_here("voice", "allow-cloud", typed=" yes ")[0], 0)
+        self.assertEqual(self.requests, [{"op": "settings", "cloudAllowed": True}])
+
+    def test_a_custom_voice_is_made_and_its_id_saved(self):
+        self.run_here("voice", "key", typed="fake-token-123456")
+        self.serve(answer(state={}), answer("Saved."))
+        with mock.patch("jarvis.v4.voices.create_voice", return_value="voice_123") as make:
+            code, _, err = self.run_here("voice", "custom", "A calm adult voice", "--name", "Test")
+        self.assertEqual(code, 0, err)
+        make.assert_called_once_with("fake-token-123456", "A calm adult voice", name="Test")
+        self.assertEqual(self.requests[1], {"op": "settings", "voiceId": "voice_123",
+                                            "voiceDescription": "A calm adult voice"})
+
+    def test_no_voice_is_made_when_it_could_not_be_saved(self):
+        with mock.patch("jarvis.v4.voices.create_voice") as make:
+            self.assertEqual(self.run_here("voice", "custom", "A calm adult voice")[0], 1)    # no key
+            self.run_here("voice", "key", typed="fake-token-123456")
+            self.assertEqual(self.run_here("voice", "custom", "A calm adult voice")[0], 1)    # not running
+        make.assert_not_called()
+
+    def test_hud_opens_the_address_and_shows_it_only_if_it_cannot(self):
+        url = "http://localhost:9/#k=fake-token"
+        self.serve(answer(url=url), answer(url=url))
+        with mock.patch("jarvis.v4.opening.open_hud", return_value=True) as opened:
+            code, out, _ = self.run_here("hud")
+        opened.assert_called_once_with(url)
+        self.assertEqual((code, "fake-token" in out), (0, False))
+        with mock.patch("jarvis.v4.opening.open_hud", return_value=False):
+            self.assertIn(url, self.run_here("hud")[1])
+        self.assertEqual(self.requests, [{"op": "hud"}, {"op": "hud"}])
 
 
 if __name__ == "__main__":

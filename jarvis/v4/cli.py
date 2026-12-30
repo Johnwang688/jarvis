@@ -24,6 +24,8 @@ from jarvis.v4 import records, settings as cfg
 
 ROOT = Path(__file__).resolve().parents[2]
 NOT_RUNNING = "Jarvis v4 isn't running. Start it with `jarvis v4 start`."
+COMMAND_WAIT_S = 20.0
+SLOW_WAIT_S = 60.0      # turning voice on, or switching the manager, starts another program or a connection
 START_WAIT_S = 30.0
 STOP_WAIT_S = 10.0
 _ESCAPES = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]|\x1b.?")
@@ -377,23 +379,31 @@ def _locked(settings: cfg.Settings) -> bool:
     return False
 
 
-def link_command(_args) -> int:
+def _secret(prompt: str, command: str, what: str) -> str | None:
+    """Read one hidden line from a terminal, or say why not and return None."""
     if not sys.stdin.isatty():
-        say_err("Run `jarvis v4 link` in a terminal: it asks for the connector password and won't read it from a pipe.")
+        say_err(f"Run `jarvis v4 {command}` in a terminal: it asks for {what} and won't read it from a pipe.")
+        return None
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)      # no echo fallback
+            value = getpass.getpass(prompt)
+    except (getpass.GetPassWarning, EOFError):
+        say_err(f"Can't read {what} here without showing it.")
+        return None
+    if not value:
+        say_err("Nothing given.")
+        return None
+    return value
+
+
+def link_command(_args) -> int:
+    password = _secret("Connector password: ", "link", "the connector password")
+    if password is None:
         return 1
     from jarvis.v4 import link
 
     settings = cfg.from_env()
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", getpass.GetPassWarning)      # no echo fallback
-            password = getpass.getpass("Connector password: ")
-    except (getpass.GetPassWarning, EOFError):
-        say_err("Can't read a password here without showing it.")
-        return 1
-    if not password:
-        say_err("No password given.")
-        return 1
     try:
         link.sign_in(settings.connector_url, password, settings.link_file)
     except link.LinkError as exc:
@@ -414,11 +424,198 @@ def serve(args) -> int:
     return service.run(settings)
 
 
+# --- commands to the running service --------------------------------------------------------------------------
+
+def _command(op: str, *, wait: float = COMMAND_WAIT_S, **fields) -> dict | None:
+    """One command and its answer. None, with the reason already shown, when there is no good one."""
+    try:
+        with _ask(cfg.from_env(), {"op": op, **fields}, wait) as sock:
+            event = next(iter(list(_events(sock))), {})     # read to `end`, so the service isn't cut off
+    except NotRunning:
+        say_err(NOT_RUNNING)
+        return None
+    except TimeoutError:
+        say_err("Jarvis v4 didn't answer in time. Check `jarvis v4 status`.")
+        return None
+    if event.get("ok") is not True:
+        say_err(event.get("message") or "Jarvis v4 couldn't do that.")
+        return None
+    return event
+
+
+def _do(op: str, *, wait: float = COMMAND_WAIT_S, **fields) -> int:
+    event = _command(op, wait=wait, **fields)
+    if event is None:
+        return 1
+    print(clean(event.get("message") or "Done."))
+    return 0
+
+
+def voice_on(args) -> int:
+    return _do("voice", wait=SLOW_WAIT_S, on=True, **({"engine": args.engine} if args.engine else {}))
+
+
+def voice_off(_args) -> int:
+    return _do("voice", wait=SLOW_WAIT_S, on=False)
+
+
+CLOUD_NOTICE = """Cloud voice uses GPT-Live. While voice is on:
+  microphone audio, unless muted             goes to OpenAI
+  the words you and Jarvis say               go to OpenAI and Anthropic (OpenAI again with a Codex manager)
+  the front app and window title, when you ask something    go to the same as the words
+  a picture of the screen, when Jarvis takes one            goes to Anthropic
+Price: $0.05 for each minute of audio, billed to your OpenAI key. Claude and Codex run on their own plans.
+Cloud voice stops at the daily limit ($2 unless you change it with `jarvis v4 voice limit USD`)."""
+
+
+def voice_allow_cloud(args) -> int:
+    if args.off:
+        return _do("settings", cloudAllowed=False)
+    if not sys.stdin.isatty():
+        say_err("Run `jarvis v4 voice allow-cloud` in a terminal: it needs you to type yes.")
+        return 1
+    print(CLOUD_NOTICE)
+    try:
+        answer = input("Type yes to allow cloud voice: ")
+    except EOFError:
+        answer = ""
+    if answer.strip().lower() != "yes":
+        say_err("Not changed.")
+        return 1
+    return _do("settings", cloudAllowed=True)
+
+
+def voice_key(_args) -> int:
+    key = _secret("OpenAI API key: ", "voice key", "your OpenAI key")
+    if key is None:
+        return 1
+    from jarvis.v4 import prefs
+
+    try:
+        prefs.write_key(cfg.from_env(), key)
+    except ValueError as exc:
+        say_err(str(exc))
+        return 1
+    except OSError:
+        say_err("Couldn't save the key file.")
+        return 1
+    print("Key saved. It is only used for voice.")
+    return 0
+
+
+def voice_custom(args) -> int:
+    from jarvis.v4 import prefs, voices
+
+    key = prefs.read_key(cfg.from_env())
+    if key is None:
+        say_err("There is no OpenAI key yet. Run `jarvis v4 voice key` first.")
+        return 1
+    if _command("state") is None:       # asked first: a voice made now could not be saved
+        return 1
+    description = " ".join(args.description).strip()
+    try:
+        voice = voices.create_voice(key, description, name=args.name)
+    except voices.VoiceError as exc:
+        say_err(str(exc))
+        return 1
+    if _command("settings", voiceId=voice, voiceDescription=description) is None:
+        say_err(f"The voice was made but not saved. Its id is {voice}.")
+        return 1
+    print("The new voice is saved. It is used the next time cloud voice connects.")
+    return 0
+
+
+def voice_limit(args) -> int:
+    return _do("settings", usdLimit=args.usd)
+
+
+def hud(_args) -> int:
+    event = _command("hud")
+    if event is None:
+        return 1
+    from jarvis.v4 import opening
+
+    url = str(event.get("url"))
+    if opening.open_hud(url):
+        print("Opened the HUD.")
+    else:
+        print("Couldn't open a browser. The HUD is at " + clean(url))
+    return 0
+
+
+def _rows(section: str) -> list | None:
+    event = _command("state")
+    return None if event is None else event.get("state", {}).get(section) or []
+
+
+def _flat(*parts) -> str:
+    """One row on one line: the words came from threads and the screen."""
+    return "  ".join(" ".join(clean(part).split()) for part in parts if part)
+
+
+def manager(args) -> int:
+    event = _command("state")
+    if event is None:
+        return 1
+    now = event.get("state", {}).get("manager") or {}
+    if not (args.provider or args.model or args.effort):
+        print(_flat(f"Manager: {now.get('provider')}, {now.get('model')}, {now.get('effort')} effort",
+                    f"({now.get('state')})", now.get("note")))
+        from jarvis.v4.prefs import MANAGERS
+
+        for name, choices in MANAGERS.items():
+            print(f"  {name}: {', '.join(choices['models'])}; effort {', '.join(choices['efforts'])}")
+        return 0
+    fields = {"provider": args.provider or now.get("provider")}
+    fields.update({key: value for key, value in (("model", args.model), ("effort", args.effort)) if value})
+    return _do("manager", wait=SLOW_WAIT_S, **fields)
+
+
+def jobs(_args) -> int:
+    rows = _rows("jobs")
+    if rows is None:
+        return 1
+    if not rows:
+        print("No jobs.")
+    for row in rows:
+        stopping = "(stop asked)" if row.get("stopAsked") else ""
+        print(_flat(row.get("id"), row.get("state"), stopping, row.get("project"), row.get("title")))
+        for label in ("question", "last", "link"):
+            if row.get(label):
+                print("    " + _flat(row[label]))
+    return 0
+
+
+def tasks(_args) -> int:
+    event = _command("state")
+    if event is None:
+        return 1
+    state = event.get("state", {})
+    rows = state.get("tasks") or []
+    if not rows:
+        print("No tasks.")
+    for row in rows:
+        print(_flat(row.get("id"), row.get("state"), row.get("kind"), row.get("text"), row.get("step")))
+    for row in state.get("approvals") or []:
+        print(_flat("Needs your OK:", row.get("task"), row.get("summary"), row.get("link")))
+    return 0
+
+
+def cancel(args) -> int:
+    return _do("stop", id=args.id)
+
+
+def steer(args) -> int:
+    return _do("steer", id=args.id, text=" ".join(args.words))
+
+
 # --- the parser -----------------------------------------------------------------------------------------------
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="jarvis v4", description="Jarvis v4: a warm Claude session that uses the PC.")
-    sub = parser.add_subparsers(dest="command", required=True, metavar="{start,stop,status,say,timings,link}")
+    sub = parser.add_subparsers(
+        dest="command", required=True,
+        metavar="{start,stop,status,say,timings,link,voice,hud,manager,jobs,tasks,cancel,steer}")
     starter = sub.add_parser("start", help="start the service and wait until it is ready")
     stopper = sub.add_parser("stop", help="stop the service")
     sub.add_parser("status", help="what it is doing, waiting reports, plan usage")
@@ -435,7 +632,46 @@ def _parser() -> argparse.ArgumentParser:
     for command, function in ((starter, start), (stopper, stop), (sub.choices["status"], status), (talker, say),
                               (timer, timings), (sub.choices["link"], link_command), (hidden, serve)):
         command.set_defaults(run=function)
+    _more_commands(sub)
     return parser
+
+
+def _more_commands(sub) -> None:
+    voice = sub.add_parser("voice", help="turn voice on or off, and set up cloud voice")
+    parts = voice.add_subparsers(dest="voice_command", required=True)
+    on = parts.add_parser("on", help="start listening")
+    engine = on.add_mutually_exclusive_group()
+    engine.add_argument("--cloud", dest="engine", action="store_const", const="cloud")
+    engine.add_argument("--local", dest="engine", action="store_const", const="local")
+    on.set_defaults(run=voice_on)
+    parts.add_parser("off", help="stop listening").set_defaults(run=voice_off)
+    allow = parts.add_parser("allow-cloud", help="see what cloud voice sends and costs, and allow it")
+    allow.add_argument("--off", action="store_true", help="take the permission back")
+    allow.set_defaults(run=voice_allow_cloud)
+    parts.add_parser("key", help="save your OpenAI key (asks without showing it)").set_defaults(run=voice_key)
+    custom = parts.add_parser("custom", help="make a voice from a description of its sound; sends it to OpenAI")
+    custom.add_argument("description", nargs="+", help="how it sounds, never who it sounds like")
+    custom.add_argument("--name", default="Jarvis")
+    custom.set_defaults(run=voice_custom)
+    limit = parts.add_parser("limit", help="the most cloud voice may cost in a day")
+    limit.add_argument("usd", type=float, metavar="USD")
+    limit.set_defaults(run=voice_limit)
+
+    sub.add_parser("hud", help="open the HUD in your browser").set_defaults(run=hud)
+    chooser = sub.add_parser("manager", help="show or change who manages T3 threads")
+    chooser.add_argument("provider", nargs="?", choices=("claude", "codex"))
+    chooser.add_argument("--model")
+    chooser.add_argument("--effort", choices=cfg.EFFORTS)
+    chooser.set_defaults(run=manager)
+    sub.add_parser("jobs", help="work handed to T3 threads").set_defaults(run=jobs)
+    sub.add_parser("tasks", help="requests in hand, and approvals waiting").set_defaults(run=tasks)
+    canceller = sub.add_parser("cancel", help="stop one task or job")
+    canceller.add_argument("id", metavar="ID")
+    canceller.set_defaults(run=cancel)
+    steerer = sub.add_parser("steer", help="add words to a running task or job")
+    steerer.add_argument("id", metavar="ID")
+    steerer.add_argument("words", nargs="+", metavar="WORDS")
+    steerer.set_defaults(run=steer)
 
 
 def main(argv=None) -> int:

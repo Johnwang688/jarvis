@@ -1,3 +1,3 @@
 """Jarvis — a personal agent with a hand-rolled tool-calling loop."""
 
-__version__ = "3.49.0"
+__version__ = "3.50.0"
