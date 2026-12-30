@@ -60,6 +60,19 @@ class PopupState:
     click_live: bool | None = None
     mic_muted: bool = False
     speaker_muted: bool = False
+    jobs: tuple[tuple[str, str, str], ...] = ()  # id, title, state
+    asks: tuple[tuple[str, str], ...] = ()  # id, summary: at most one held approval
+
+
+# The words and dot colour for a job's state, and whether it can still be stopped.
+_JOB = {
+    "running": ("Working", CYAN, True), "starting": ("Working", CYAN, True),
+    "needs-you": ("Needs you", AMBER, True), "waiting": ("Waiting", MUTED, True),
+    "finished": ("Done", MUTED, False), "failed": ("Failed", RED, False),
+    "stopped": ("Stopped", MUTED, False), "unknown": ("Not sure", MUTED, True),
+}
+_ROW = 26
+_ASK = 76
 
 
 def _clean(value):
@@ -282,6 +295,11 @@ class _Layout:
     body_width: float = 0
     hint_width: float = 0
     trailing_right: float = 0
+    # Panel rows under the state line, and what a click on each part of them asks for.
+    rows_top: float = 0
+    jobs: tuple[tuple[float, str, tuple[int, int, int], bool, tuple[str, ...]], ...] = ()
+    asks: tuple[tuple[float, tuple[str, ...]], ...] = ()
+    panel_hits: tuple[tuple[tuple[str, str], tuple[int, int, int, int]], ...] = ()
 
 
 def _layout(state, scale, width, paths):
@@ -304,14 +322,43 @@ def _layout(state, scale, width, paths):
                                    (right - 34, center - 14, right, center + 14)))
                      for action, right in zip(MUTE_ACTIONS, (w - inset - 40, w - inset)))
 
+    # Approval cards stand alone. Too narrow a panel shows no rows rather than unreadable ones.
+    rows = bool(state.jobs or state.asks) and state.kind not in APPROVALS and min(width, 470) >= 300
+
+    def with_rows(layout):
+        if not rows:
+            return layout
+        w, top = layout.panel
+        y = top + 4
+        jobs, asks, hits = [], [], []
+
+        def hit(do, ident, *box):
+            hits.append(((do, ident), tuple(round(coord * scale) for coord in box)))
+
+        for ident, summary in state.asks:
+            asks.append((y, measured(summary, 12.5, w - 48, 2)))
+            hit("open", ident, w - 180, y + 40, w - 108, y + 70)
+            hit("withdraw", ident, w - 100, y + 40, w - 14, y + 70)
+            y += _ASK
+        for ident, title, job in state.jobs:
+            word, color, stoppable = _JOB.get(job, _JOB["unknown"])
+            jobs.append((y, word, color, stoppable, measured(title, 12.5, w - 162)))
+            hit("open", ident, 10, y, w - 42, y + _ROW)
+            if stoppable:
+                hit("stop", ident, w - 38, y, w - 12, y + _ROW)
+            y += _ROW
+        h = y + 8
+        return replace(layout, pixels=output(w, h), panel=(w, h), rows_top=top, jobs=tuple(jobs),
+                       asks=tuple(asks), panel_hits=tuple(hits))
+
     if state.kind == "resting":
-        w, h = min(width, 328), 38
+        w, h = min(width, 470 if rows else 328), 38
         controls = mute_buttons(w, h / 2, 8)
         available = w - (130 if controls else 54)
         line = MIC_OFF_TEXT if state.mic_muted else _clean(state.line) or RESTING_TEXT
         lines = measured(line, 12.5, available)
-        return _Layout(output(w, h), (w, h), (10, 8, 22), (41, 11), lines=lines,
-                       mute_buttons=controls, body_width=available)
+        return with_rows(_Layout(output(w, h), (w, h), (10, 8, 22), (41, 11), lines=lines,
+                                 mute_buttons=controls, body_width=available))
 
     w = min(width, 470)
     approval = state.kind in APPROVALS
@@ -329,8 +376,9 @@ def _layout(state, scale, width, paths):
     body = (71, center - body_h / 2)
     if not approval:
         h = 24 + row_h
-        return _Layout(output(w, h), (w, h), orb, body, label, lines, sub,
-                       mute_buttons=mute_buttons(w, center, 15), body_width=available, trailing_right=edge)
+        return with_rows(_Layout(output(w, h), (w, h), orb, body, label, lines, sub,
+                                 mute_buttons=mute_buttons(w, center, 15), body_width=available,
+                                 trailing_right=edge))
 
     row_top = 12 + row_h + 10
     buttons = ()
@@ -357,7 +405,7 @@ def hit_test(state, x, y, *, scale=1.0, width=470, font_paths=()):
     if state.kind in APPROVALS and not buttons_enabled(state):
         return None
     layout = _layout(state, scale, width, tuple(font_paths))
-    for action, (left, top, right, bottom) in layout.buttons + layout.mute_buttons:
+    for action, (left, top, right, bottom) in layout.buttons + layout.mute_buttons + layout.panel_hits:
         if left <= x < right and top <= y < bottom:
             return action
     return None
@@ -452,7 +500,7 @@ def render(state, *, scale=1.0, width=470, font_paths=(), controls=True):
     approval = kind in APPROVALS
     accent = AMBER if approval else RED if kind == "problem" else CYAN_HI
     rim = (*accent, 140 if approval or kind == "problem" else 48)
-    glass, mask = _glass(pixels, h / 2 if kind == "resting" else 18, rim, factor)
+    glass, mask = _glass(pixels, h / 2 if kind == "resting" and not layout.panel_hits else 18, rim, factor)
     image = glass.copy()
     _orb(image, layout.orb, kind, t, factor)
     overlay = Image.new("RGBA", pixels)
@@ -474,8 +522,8 @@ def render(state, *, scale=1.0, width=470, font_paths=(), controls=True):
         layer = Image.new("RGBA", (width * 2, height * 2))
         ink = ImageDraw.Draw(layer)
         font = _font(paths, max(1, round(points * factor)), bold)
-        x = width if anchor == "mm" else 0
-        y = height if anchor in ("lm", "mm") else 0
+        x = 2 * width if anchor == "rm" else width if anchor == "mm" else 0
+        y = height if anchor in ("lm", "mm", "rm") else 0
         for index, line in enumerate(lines):
             ink.text((x, y + round(step * index * factor)), line,
                      font=font, fill=color, anchor=anchor)
@@ -565,6 +613,35 @@ def render(state, *, scale=1.0, width=470, font_paths=(), controls=True):
                 slash = (point(-8, 8), point(8, -8))
                 detail.line(slash, fill=(30, 44, 54), width=stroke * 3)
                 detail.line(slash, fill=ink, width=stroke)
+
+    if layout.panel_hits:
+        line = ImageDraw.Draw(overlay)
+        stroke = max(1, round(factor))
+        line.line((*box(14, layout.rows_top), *box(w - 14, layout.rows_top)), fill=(255, 255, 255, 30),
+                  width=stroke)
+
+        def dot(y, color):
+            line.ellipse(box(18, y - 4, 26, y + 4), fill=color)
+
+        def button(label, left, top, right, bottom):
+            line.rounded_rectangle(box(left, top, right, bottom), round(9 * factor),
+                                   fill=(255, 255, 255, 15), outline=(255, 255, 255, 41), width=stroke)
+            text((label,), (left, top, right, bottom), 13, TEXT, 13, bold=True, anchor="mm")
+
+        for top, lines in layout.asks:
+            dot(top + 14, AMBER)
+            text(lines, (34, top + 6, w - 14, top + 38), 12.5, TEXT, 16)
+            button("Open", w - 180, top + 40, w - 108, top + 70)
+            button("Withdraw", w - 100, top + 40, w - 14, top + 70)
+        for top, word, color, stoppable, lines in layout.jobs:
+            middle = top + _ROW / 2
+            dot(middle, color)
+            text(lines, (34, top, w - 128, top + _ROW), 12.5, TEXT_SECONDARY, 15, anchor="lm")
+            text((word,), (w - 124, top, w - 44, top + _ROW), 12, color, 15, anchor="rm")
+            if stoppable:
+                for start, end in (((-4, -4), (4, 4)), ((-4, 4), (4, -4))):
+                    line.line((*box(w - 25 + start[0], middle + start[1]), *box(w - 25 + end[0], middle + end[1])),
+                              fill=MUTED, width=max(1, round(1.5 * factor)))
 
     image.alpha_composite(overlay)
     # Clip all decoration to the same rounded silhouette, including the countdown.

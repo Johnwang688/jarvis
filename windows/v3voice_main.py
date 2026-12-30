@@ -43,6 +43,8 @@ _DEVICE_REOPEN_WINDOW_S = 60.0
 _DEVICE_WATCH_S = 3.0
 # A retried stream counts as recovered once it has stayed open this long.
 _DEVICE_RECOVERED_S = 0.5
+# Jobs in these states, or a held approval, keep the pop-up on screen while voice is connected.
+_LIVE_JOBS = ("waiting", "starting", "running", "needs-you")
 
 
 @contextmanager
@@ -142,6 +144,7 @@ class Helper:
         self._interrupted = set()
         self._connected = self._key_down = self._playback_down = False
         self._mic_muted = self._speaker_muted = False
+        self._jobs = self._asks = ()  # The panel's rows, as the daemon last sent them.
         # Speech indices increase for the life of one link. Drop late tails after unmuting.
         self._latest_sentence = self._skip_audio_through = -1
         self._pump = self._pump_stop = None
@@ -163,7 +166,9 @@ class Helper:
             }
         self._popup = make_popup(on_click=self._click, on_mute=lambda action: self._mute_clicks.put(action),
                                  on_drop=self._log_click_drop, **position_options)
-        self._key = make_key(self._on_key, on_error=self._device_error)
+        self._popup.on_action = self._action
+        self._key = make_key(self._on_key, on_error=self._device_error,
+                             on_double=lambda: self._action("open", "hud"))
 
     def run(self):
         self._logger.info("Voice helper started.")
@@ -195,10 +200,14 @@ class Helper:
         # Keep already queued clicks when the playback receipt refreshes the same card.
         if approval is not self._target:
             self._set_card(None)
+        shown = replace(state, jobs=self._jobs, asks=self._asks)
+        if shown.kind == "hidden" and self._connected and (
+                self._asks or any(job[2] in _LIVE_JOBS for job in self._jobs)):
+            shown = replace(shown, kind="resting", line=self._render.RESTING_TEXT)
         if click_expires is None:
-            self._popup.set(state, expires_in=expires)
+            self._popup.set(shown, expires_in=expires)
         else:
-            self._popup.set(state, expires_in=expires, click_expires_in=click_expires,
+            self._popup.set(shown, expires_in=expires, click_expires_in=click_expires,
                             refresh=approval is not None and approval is self._target)
         self._display = state
         self._set_card(approval)
@@ -232,6 +241,7 @@ class Helper:
             self._latest_sentence = self._skip_audio_through = -1
             self._sentences.clear()
             self._interrupted.clear()
+            self._jobs = self._asks = ()
             self._publish(self._render.PopupState())
         self._pump_stop.set()
         self._capture.stop()
@@ -424,6 +434,12 @@ class Helper:
             elif kind == "mute_supported":
                 if self._mic_muted or self._speaker_muted:
                     self._send_mute()
+            elif kind == "panel":
+                self._jobs = tuple((row["id"], row["title"], row["state"]) for row in event["jobs"])
+                self._asks = tuple((row["id"], row["summary"]) for row in event["approvals"])
+                # A v3 approval card shows no rows, and republishing it would restart its countdown.
+                if self._display.kind not in self._render.APPROVALS:
+                    self._publish(self._display)
             elif kind == "notice":
                 notice = self._render.state_from_event(self._display, event)
                 if notice is not self._display:
@@ -530,6 +546,10 @@ class Helper:
             if (self._connected and decision in ("approve", "deny")
                     and self._target is not None and self._target.accepts(ident, digest)):
                 self._clicks.append({"id": ident, "digest": digest, "decision": decision})
+
+    def _action(self, do, ident):
+        # The client refuses this unless the panel was negotiated on the current link.
+        self._client.send(client.wire.ACTION, {"do": do, "id": ident})
 
     def _log_click_drop(self, reason):
         self._logger.info("Voice pop-up click dropped (%s).", reason)

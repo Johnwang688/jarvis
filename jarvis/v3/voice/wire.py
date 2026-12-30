@@ -6,12 +6,19 @@ import json
 import re
 import secrets
 import struct
+from unicodedata import category
 
 
 UP, DOWN = b"U", b"D"
-HELLO, AUDIO, KEY, PLAYED, FLUSHED, CLICK, PING, LEVEL, MUTE = range(1, 10)
+HELLO, AUDIO, KEY, PLAYED, FLUSHED, CLICK, PING, LEVEL, MUTE, ACTION = range(1, 11)
 EVENT, AUDIO_OUT, PONG = range(0x81, 0x84)
 MUTE_SUPPORT = {"kind": "notice", "title": "", "text": "", "helper_action": "mute_supported"}
+# The panel is v4's list of jobs and held approvals. Neither side sends it, or an ACTION, before this notice.
+PANEL_SUPPORT = {"kind": "notice", "title": "", "text": "", "helper_action": "panel_supported"}
+PANEL_JOBS, PANEL_APPROVALS, PANEL_TITLE, PANEL_SUMMARY = 3, 1, 60, 160
+JOB_STATES = ("waiting", "starting", "running", "needs-you", "finished", "failed", "stopped", "unknown")
+ACTIONS = ("open", "withdraw", "stop")
+_ACTION_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 FIRST, LAST = 1, 2
 MAX_LINE = MAX_CONTROL = 4096
 MAX_AUDIO = 16384
@@ -32,12 +39,12 @@ _FLUSH_NUMBER = struct.Struct(">I")
 MAC_BYTES = 8
 UINT32_MAX = 2**32 - 1
 _HEX64 = re.compile(r"[0-9a-fA-F]{64}")
-_TYPES = {UP: frozenset(range(HELLO, MUTE + 1)), DOWN: {EVENT, AUDIO_OUT, PONG}}
+_TYPES = {UP: frozenset(range(HELLO, ACTION + 1)), DOWN: {EVENT, AUDIO_OUT, PONG}}
 _STATES = {"resting", "listening", "working", "speaking", "asking", "unavailable"}
 _EVENT_TEXT = {
     "state": ("state",), "partial": ("text",), "heard": ("text",), "say": ("text",),
     "asking": ("digest", "tool", "sentence"), "earcon": ("name",), "flush": (),
-    "error": ("reason",), "notice": ("title", "text"),
+    "error": ("reason",), "notice": ("title", "text"), "panel": (),
 }
 
 
@@ -212,6 +219,44 @@ def _approval_duration(value):
     return type(value) in (int, float) and 0 <= value <= 600
 
 
+def _action_id(value):
+    return isinstance(value, str) and _ACTION_ID.fullmatch(value) is not None
+
+
+def _short(value, limit):
+    """One line of display text within the limit. Format and surrogate characters can't be shown or sent."""
+    if not isinstance(value, str):
+        return ""
+    value = value[:4 * limit]
+    text = " ".join("".join(c for c in value if c.isspace() or category(c) not in ("Cc", "Cf", "Cs")).split())
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def panel_fields(jobs=(), approvals=()):
+    """The sender's rows cut to what a frame may carry. A row that couldn't be acted on is left out."""
+    def rows(items, count):
+        return [row for row in items if isinstance(row, dict) and _action_id(row.get("id"))][:count]
+
+    return {
+        "jobs": [{"id": row["id"], "title": _short(row.get("title"), PANEL_TITLE),
+                  "state": row.get("state") if row.get("state") in JOB_STATES else "unknown"}
+                 for row in rows(jobs, PANEL_JOBS)],
+        "approvals": [{"id": row["id"], "summary": _short(row.get("summary"), PANEL_SUMMARY)}
+                      for row in rows(approvals, PANEL_APPROVALS)],
+    }
+
+
+def _panel(value):
+    _require(value.keys() == {"kind", "jobs", "approvals"})
+    for name, count, text, limit, extra in (("jobs", PANEL_JOBS, "title", PANEL_TITLE, {"state"}),
+                                            ("approvals", PANEL_APPROVALS, "summary", PANEL_SUMMARY, set())):
+        _require(isinstance(value[name], list) and len(value[name]) <= count)
+        for row in value[name]:
+            _require(isinstance(row, dict) and row.keys() == {"id", text} | extra and _action_id(row["id"])
+                     and isinstance(row[text], str) and len(row[text]) <= limit)
+            _require("state" not in extra or row["state"] in JOB_STATES)
+
+
 def _event(value):
     kind = value.get("kind")
     _require(isinstance(kind, str) and kind in _EVENT_TEXT)
@@ -234,6 +279,8 @@ def _event(value):
                 _require(type(value[field]) is bool)
     if kind == "flush":
         _require(_flush_number(value.get("n")))
+    if kind == "panel":
+        _panel(value)
     return value
 
 
@@ -247,6 +294,8 @@ def _json_payload(kind, value):
     elif kind == CLICK:
         _require(_id(value.get("id")) and isinstance(value.get("digest"), str)
                  and value.get("decision") in ("approve", "deny"))
+    elif kind == ACTION:
+        _require(value.keys() == {"do", "id"} and value["do"] in ACTIONS and _action_id(value["id"]))
     else:
         return _event(value)
     return value
@@ -287,7 +336,7 @@ def _check_audio_out(flags, rate, pcm):
 
 
 def encode_payload(kind, value):
-    if kind in (HELLO, PLAYED, CLICK, EVENT):
+    if kind in (HELLO, PLAYED, CLICK, ACTION, EVENT):
         payload = _json_bytes(_json_payload(kind, value))
     elif kind == AUDIO:
         raw, cancelled = value
@@ -317,7 +366,7 @@ def encode_payload(kind, value):
 
 def decode_payload(kind, payload):
     _require(len(payload) <= _payload_limit(UP if kind < EVENT else DOWN, kind))
-    if kind in (HELLO, PLAYED, CLICK, EVENT):
+    if kind in (HELLO, PLAYED, CLICK, ACTION, EVENT):
         return _json_payload(kind, _json_object(payload))
     if kind == AUDIO:
         _require(len(payload) in (MIC_BYTES, 2 * MIC_BYTES))

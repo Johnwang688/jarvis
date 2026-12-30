@@ -8,6 +8,9 @@ import time
 
 RIGHT_CTRL = 0xA3
 HOLD_SECONDS = 120
+# A double tap is two clean presses, each shorter than TAP_SECONDS, starting within DOUBLE_SECONDS.
+TAP_SECONDS = 0.25
+DOUBLE_SECONDS = 0.4
 _DOWN = (0x0100, 0x0104)
 _UP = (0x0101, 0x0105)
 _INJECTED = 0x02 | 0x10
@@ -20,10 +23,11 @@ def physical_event(key, flags, message):
 
 
 class Hold:
-    def __init__(self, on_key):
-        self._on_key = on_key
+    def __init__(self, on_key, on_double=None):
+        self._on_key, self._on_double = on_key, on_double
         self._pressed = set()
         self._until = None
+        self._down_at = self._tap_at = None  # Starts of the press in progress and of the last tap.
 
     def end(self):
         if self._until is not None:
@@ -40,13 +44,27 @@ class Hold:
             self._pressed.discard(key)
             if key == RIGHT_CTRL:
                 self.end()
+                self._released(now)
         elif key not in self._pressed:
             self._pressed.add(key)
             if key != RIGHT_CTRL:
                 self.end()
+                self._down_at = self._tap_at = None  # A shortcut is not a tap.
             elif len(self._pressed) == 1:
                 self._until = now + HOLD_SECONDS
+                self._down_at = now
                 self._on_key(True)
+
+    def _released(self, now):
+        started, self._down_at = self._down_at, None
+        if started is None or now - started >= TAP_SECONDS:
+            self._tap_at = None
+        elif self._tap_at is None or started - self._tap_at > DOUBLE_SECONDS:
+            self._tap_at = started
+        else:
+            self._tap_at = None
+            if self._on_double is not None:
+                self._on_double()
 
 
 class WindowsHook:
@@ -100,8 +118,8 @@ class WindowsHook:
 
 
 class TalkKey:
-    def __init__(self, on_key, *, hook=None, on_error=None, clock=time.monotonic):
-        self._hold = Hold(on_key)
+    def __init__(self, on_key, *, hook=None, on_error=None, on_double=None, clock=time.monotonic):
+        self._hold = Hold(on_key, on_double)
         self._hook = WindowsHook() if hook is None else hook
         self._on_error, self._clock = on_error, clock
         self._events = SimpleQueue()

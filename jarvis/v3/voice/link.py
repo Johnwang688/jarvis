@@ -105,6 +105,9 @@ class _Peer:
         self.version = None
         self.canceller = None
         self.mute_supported = False
+        self.panel_supported = False
+        self.send_panel = None  # Set by a link that offers the panel.
+        self._panel = None
         self.level = None
         self.level_times = deque()
         self._changed = threading.Condition()
@@ -150,7 +153,7 @@ class _Peer:
 
     def event(self, kind, fields):
         with self._changed:
-            if self.closed.is_set():
+            if self.closed.is_set() or (kind == "panel" and not self.panel_supported):
                 return False
             if kind == "say":
                 ident = fields["id"]
@@ -177,12 +180,21 @@ class _Peer:
     def on_event(self, kind, **fields):
         if kind == "ignored":
             return  # The session reports ignored speech in its status counters.
+        if kind == "panel" and self.send_panel is not None:
+            self.send_panel(self, fields)
+            return
         try:
             self.event(kind, fields)
         except Exception:
             LOG.warning("Voice link could not encode a session event.")
             if kind != "asking":
                 self.abort()
+
+    def offer_panel(self, panel):
+        """Send the panel to a helper that can show it, unless it already has these rows."""
+        with self._changed:
+            if self.panel_supported and panel != self._panel and self.event("panel", dict(panel)):
+                self._panel = panel
 
     def played(self, ident, received_at):
         with self._changed:
@@ -296,10 +308,16 @@ class VoiceLink:
     The factory receives callbacks bound to each peer and may return a reusable
     session with a detach method. A session supplied directly can use the public
     callbacks and must stop emitting before its replacement helper starts.
+
+    With panel=True the session may also emit a "panel" event and receive
+    action(do, id). The newest panel is kept for a helper that connects later.
     """
 
-    def __init__(self, session_factory, *, port=None, key_path=None):
+    def __init__(self, session_factory, *, port=None, key_path=None, panel=False):
         self._factory = session_factory
+        self._offers_panel = panel
+        self._panel = None
+        self._panel_lock = threading.Lock()  # Taken before _lock and a peer's own lock, never after.
         self._port = config.VOICE_LINK_PORT if port is None else port
         self._key_path = Path(config.voice_link_key() if key_path is None else key_path)
         self._lifecycle = threading.Lock()
@@ -415,6 +433,8 @@ class VoiceLink:
             if server is None:
                 return
             server.close()
+            with self._panel_lock:
+                self._panel = None
             for peer in peer_list:
                 peer.abort()
                 peer.interrupt()
@@ -437,6 +457,8 @@ class VoiceLink:
                     sock.close()
                     continue
                 peer = _Peer(sock)
+                if self._offers_panel:
+                    peer.send_panel = self._send_panel
                 worker = threading.Thread(target=self._serve, args=(peer, key), name="jarvis-voice-peer",
                                           daemon=True)
                 self._workers = {thread for thread in self._workers if thread.is_alive()}
@@ -570,6 +592,12 @@ class VoiceLink:
             if "mute" in value["features"]:
                 peer.mute_supported = True
                 peer.event("notice", {key: value for key, value in wire.MUTE_SUPPORT.items() if key != "kind"})
+            if self._offers_panel and "panel" in value["features"]:
+                with self._panel_lock:
+                    peer.event("notice", {key: value for key, value in wire.PANEL_SUPPORT.items() if key != "kind"})
+                    peer.panel_supported = True
+                    if self._panel is not None:
+                        peer.offer_panel(self._panel)
         elif kind == wire.AUDIO:
             import numpy as np
 
@@ -584,6 +612,12 @@ class VoiceLink:
             set_mute = getattr(self._session, "set_mute", None)
             if set_mute is not None:
                 set_mute(*value)
+        elif kind == wire.ACTION:
+            if not peer.panel_supported:
+                raise wire.ProtocolError("Voice link ACTION was not negotiated.")
+            action = getattr(self._session, "action", None)
+            if action is not None:
+                action(value["do"], value["id"])
         elif kind == wire.PLAYED:
             if peer.played(value["id"], now):
                 self._session.played(value["id"])
@@ -606,7 +640,26 @@ class VoiceLink:
             with self._lock:
                 peer.level = value
 
+    def _send_panel(self, source, fields):
+        try:
+            panel = wire.panel_fields(**fields)
+        except TypeError:
+            LOG.warning("Voice link could not read a panel.")
+            return
+        with self._panel_lock:
+            with self._lock:
+                listening, peer = self._server is not None, self._active
+            if not listening or (source is not None and source is not peer):
+                return  # Neither a closed link nor a replaced session may set the rows the next helper gets.
+            self._panel = panel
+            if peer is not None:
+                peer.offer_panel(panel)
+
     def on_event(self, kind, **fields):
+        if kind == "panel":
+            if self._offers_panel:
+                self._send_panel(None, fields)
+            return
         with self._lock:
             peer = self._active if self._server is not None else None
         if peer is not None:

@@ -149,7 +149,7 @@ class Client:
         with Path(key_path).open("rb") as stream:
             self._key = wire.derive_k3(wire.parse_key(stream.read(66)))
         self._hello = wire.encode_payload(wire.HELLO, {
-            "features": ["audio", "playback", "talk_key", "popup", "level", "mute"],
+            "features": ["audio", "playback", "talk_key", "popup", "level", "mute", "panel"],
             "canceller": bool(canceller), "version": VERSION,
         })
         self._connect, self._disconnect = on_connect, on_disconnect
@@ -158,7 +158,7 @@ class Client:
         self._stop = threading.Event()
         self._sock = self._outbox = None
         self._card = None
-        self._mute_supported = False
+        self._mute_supported = self._panel_supported = False
         self._live = 0.0
         self._pings = {}
 
@@ -172,7 +172,8 @@ class Client:
     def send(self, kind, value):
         with self._changed:
             if (self._outbox is None or self._stop.is_set()
-                    or (kind == wire.MUTE and not self._mute_supported)):
+                    or (kind == wire.MUTE and not self._mute_supported)
+                    or (kind == wire.ACTION and not self._panel_supported)):
                 return False
             payload = wire.encode_payload(kind, value)
             if kind == wire.CLICK and (
@@ -315,6 +316,14 @@ class Client:
                             continue
                         self._mute_supported = True
                     value = {"kind": "mute_supported"}
+                elif value == wire.PANEL_SUPPORT:
+                    with self._changed:
+                        if self._panel_supported:
+                            continue
+                        self._panel_supported = True
+                    value = {"kind": "panel_supported"}
+                elif value["kind"] == "panel" and not self._panel_supported:
+                    raise wire.ProtocolError("Voice link panel was not negotiated.")
                 elif value == {"kind": "notice", "title": "", "text": "", "helper_action": "quit"}:
                     value = {"kind": "quit"}
                 self._event(value)
@@ -332,7 +341,7 @@ class Client:
             if self._stop.is_set():
                 return 0
             self._outbox = outbox
-            self._mute_supported = False
+            self._mute_supported = self._panel_supported = False
             self._live = reader.deadline = time.monotonic() + wire.LIVENESS_S
             self._pings.clear()
         thread = threading.Thread(target=self._write, args=(sock, writer, outbox), daemon=True)
