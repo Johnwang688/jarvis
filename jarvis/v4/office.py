@@ -50,6 +50,8 @@ PLAIN = {"finished": "{} finished.", "failed": "{} failed.", "stopped": "{} stop
          "lost": "I lost track of {}."}
 LOST_START = ("The answer to the start was lost, so its thread may exist. I am looking for it. Don't start it again: "
               "the job shows as running once it is found.")
+LOST_BLIND = ("The answer to the start was lost, so its thread may exist, and I can't tell it from an older one. Don't "
+              "start it again: he has to look in T3.")
 
 
 def _settled(job) -> bool:
@@ -127,6 +129,15 @@ class Reports:
                 row["heard"] = True
                 self.book.keep()
                 self.publish()
+
+    def answered(self, job: str) -> None:
+        """What this job asked is settled, or it asks something else: a report of it is not to be spoken any more."""
+        rows = [row for row in self.book.reports
+                if row["job"] == job and row["kind"] == "needs-you" and not row["heard"]]
+        for row in rows:
+            row["heard"] = True
+        if rows:
+            self.book.keep()
 
     async def next(self) -> dict:
         """The next unread one that this voice session wasn't given before."""
@@ -213,6 +224,7 @@ class Office:
         self._full = {}                     # news id -> the whole last message, which is not written down
         self._said = deque(maxlen=SAID)
         self._asides = []                   # what he told a job himself since the manager's last turn
+        self._replied = set()               # the jobs the manager wrote to in its last turn
         self._kick = asyncio.Event()
         self._count = 0
         self._loops = []
@@ -432,6 +444,7 @@ class Office:
             self._show("busy")
         else:       # it was chosen while the old one was being started again
             self._end_soon(turn)
+        self._replied.clear()
         asides, self._asides = self._asides, []
         parts = [f"How things stand. This is information, not a request:\n{self.brief()}", *asides, text]
         try:
@@ -493,16 +506,16 @@ class Office:
 
     async def _tell(self, row: dict) -> None:
         """Bring one piece of news to him: in the manager's words, or plainly without a manager or anything to weigh."""
-        job, kind = self.book.jobs[row["job"]], row["kind"]
-        later = any(other["job"] == job.id and other["kind"] == kind for other in self.book.news if other is not row)
-        if kind == "needs-you" and (later or job.state != "needs-you"):     # it was answered, or asks something else
-            self.book.news.remove(row)
-            self._full.pop(row["id"], None)
-            self.book.keep()
-            return
-        waiting = [other for other in self.jobs.open() if other.after == job.id and other.state == "waiting"]
-        said = ""
-        if kind != "stopped" and await self._ready(urgent=False):
+        job, kind, said = self.book.jobs[row["job"]], row["kind"], ""
+
+        def settled():      # a question that was answered, or replaced by another. Asked again after every await
+            return kind == "needs-you" and (job.state != kind or any(
+                other["job"] == job.id and other["kind"] == kind for other in self.book.news if other is not row))
+
+        def waiting():
+            return [other for other in self.jobs.open() if other.after == job.id and other.state == "waiting"]
+
+        if kind != "stopped" and not settled() and await self._ready(urgent=False) and not settled():
             turn = Turn(TaskClock(model=self._choice[1]), lambda *_args, **_fields: None, self.s, report=True,
                         ask=f"(news about {job.id} {job.title}: {kind})")
             turn.hand = self._by_job.get(job.id)
@@ -510,20 +523,25 @@ class Office:
             result = await self._run(turn, NEWS.format(
                 fence=f"--- {secrets.token_hex(4)} ---", id=job.id, title=job.title,
                 project=f" ({job.project})" if job.project else "", what=WHAT[kind],
-                waiting=", ".join(f"{other.id} {other.title}" for other in waiting) or "none",
+                waiting=", ".join(f"{other.id} {other.title}" for other in waiting()) or "none",
                 text=f"{asks}Its last message:\n{self._full.get(row['id'], row['text']) or '(nothing)'}"))
             cut, self._cut = self._cut is turn, None
             if self.closed or cut:      # it stays in the book, for the next manager or the next start
                 return
             said = result.text.strip() if result.outcome == "done" else ""
+        over = settled()
+        self.book.news.remove(row)
+        self._full.pop(row["id"], None)
+        if over:
+            if not said or job.id not in self._replied:
+                self.book.keep()
+                return
+            kind = "answer"         # the manager settled it itself, and says so
         if not said:
             said = PLAIN[kind].format(job.title)
             if kind == "needs-you" and job.question:
                 said += f" It asks: {job.question}"
-            said += "".join(f" {other.title} was waiting for it and hasn't started." for other in waiting
-                            if other.state == "waiting")
-        self.book.news.remove(row)
-        self._full.pop(row["id"], None)
+            said += "".join(f" {other.title} was waiting for it and hasn't started." for other in waiting())
         hand = self._by_job.get(job.id)
         self._report(job, "failed" if kind == "lost" else kind, said, hand)
         self._exchange(f"(News about {job.id} {job.title}: {kind})", said)
@@ -531,6 +549,8 @@ class Office:
             self._advance(hand)
 
     def _report(self, job, kind: str, text: str, hand: Hand | None) -> None:
+        if kind == "needs-you":
+            self.reports.answered(job.id)
         row = self.book.report(job.id if job is not None else None, kind, text)
         self.book.keep()
         self.reports.publish()
@@ -553,6 +573,8 @@ class Office:
 
     def _changed(self, job) -> None:
         """After every change of a job, before anything else runs."""
+        if job.state != "needs-you":
+            self.reports.answered(job.id)
         self._publish()
         self.watcher.poke()
         hand = self._by_job.get(job.id)
@@ -640,13 +662,14 @@ class Office:
             title=" ".join(words(arguments, "title", 120).split()), brief=words(arguments, "brief", 18000),
             project=project, after=words(arguments, "after", 20, required=False) or None, manager=manager,
             options={key: value for key, value in options.items() if value},
-            made=lambda job: self._attach(job, turn.hand))
+            made=lambda job: self._attach(job, turn.hand), wanted=lambda: not turn.interrupt.is_set())
         return self._row(job)
 
     async def _start_waiting(self, turn, arguments) -> str:
         job = self.jobs.get(words(arguments, "job", 20))
         self._attach(job, turn.hand)
-        return self._row(await self.jobs.start_waiting(job.id, words(arguments, "brief", 18000, required=False)))
+        return self._row(await self.jobs.start_waiting(job.id, words(arguments, "brief", 18000, required=False),
+                                                       wanted=lambda: not turn.interrupt.is_set()))
 
     async def _jobs(self, _turn, _arguments) -> str:
         return json.dumps([self._fields(job) for job in self.book.jobs.values()], ensure_ascii=False)
@@ -654,7 +677,9 @@ class Office:
     async def _message_job(self, turn, arguments) -> str:
         job = self.jobs.get(words(arguments, "job", 20))
         self._attach(job, turn.hand)
-        return await self.jobs.message(job.id, words(arguments, "message", 18000))
+        said = await self.jobs.message(job.id, words(arguments, "message", 18000))
+        self._replied.add(job.id)
+        return said
 
     async def _stop_job(self, _turn, arguments) -> str:
         return await self.jobs.stop(words(arguments, "job", 20))
@@ -668,7 +693,9 @@ class Office:
 
     async def _answer(self, turn, arguments) -> dict:
         thread = words(arguments, "threadId", 300)
-        return await self.jobs.answer(thread, arguments)
+        raw = await self.jobs.answer(thread, arguments)
+        self._replied.update(job.id for job in (self.jobs.of_thread(thread),) if job is not None)
+        return raw
 
     @staticmethod
     def _fields(job) -> dict:
@@ -678,5 +705,5 @@ class Office:
         return {key: value for key, value in row.items() if value}
 
     def _row(self, job) -> str:
-        note = {"note": LOST_START} if job.state == "unknown" else {}
+        note = {"note": LOST_BLIND if job.before is None else LOST_START} if job.state == "unknown" else {}
         return json.dumps({**self._fields(job), **note}, ensure_ascii=False)

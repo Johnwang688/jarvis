@@ -535,11 +535,11 @@ def hud(_args) -> int:
         return 1
     from jarvis.v4 import opening
 
-    url = str(event.get("url"))
-    if opening.open_hud(url):
-        print("Opened the HUD.")
-    else:
-        print("Couldn't open a browser. The HUD is at " + clean(url))
+    if not opening.open_hud(str(event.get("url"))):     # its address holds the key, so it is not shown
+        say_err("Couldn't open a browser from here. Turn on voice and double-tap Right Ctrl, or run `jarvis v4 hud` "
+                "again in a terminal that can open one.")
+        return 1
+    print("Opened the HUD.")
     return 0
 
 

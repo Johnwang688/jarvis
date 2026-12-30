@@ -331,7 +331,7 @@ class Commands(unittest.TestCase):
             self.assertEqual(self.run_here("voice", "custom", "A calm adult voice")[0], 1)    # not running
         make.assert_not_called()
 
-    def test_hud_opens_the_address_and_shows_it_only_if_it_cannot(self):
+    def test_hud_opens_the_address_and_never_shows_its_key(self):
         url = "http://localhost:9/#k=fake-token"
         self.serve(answer(url=url), answer(url=url))
         with mock.patch("jarvis.v4.opening.open_hud", return_value=True) as opened:
@@ -339,7 +339,9 @@ class Commands(unittest.TestCase):
         opened.assert_called_once_with(url)
         self.assertEqual((code, "fake-token" in out), (0, False))
         with mock.patch("jarvis.v4.opening.open_hud", return_value=False):
-            self.assertIn(url, self.run_here("hud")[1])
+            code, out, errors = self.run_here("hud")
+        self.assertEqual((code, "fake-token" in out + errors, "localhost" in out + errors), (1, False, False))
+        self.assertIn("double-tap Right Ctrl", errors)
         self.assertEqual(self.requests, [{"op": "hud"}, {"op": "hud"}])
 
 

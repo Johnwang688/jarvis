@@ -6,14 +6,19 @@ leaves the old one or the new one. It holds no conversation, and a brief leaves 
 Everything here runs on one loop. Each function decides and writes down before it awaits anything; what must not
 change during a call to the connector is checked again after it. What changes a job, and what can meet it:
 
-- `start` and `start_waiting`: the job is `starting` before the call, so a second start is refused. A stop meanwhile is
-  only noted, and is sent on as soon as the thread is known.
+- `start` and `start_waiting`: first a look at the threads T3 has. Then, with nothing awaited in between, every check
+  and the job as `starting` on disk, so a second start is refused. A stop during the start call is only noted, and is
+  sent on as soon as the thread is known.
 - `message`, `stop` and `answer`: news about the same job that lands during the call is kept back until it is known
-  whether the message went out, because that decides whether the news is old.
-- `change`: news from the watch. Counted once, never for a run that ended before the last message.
+  whether the message went out, because that decides whether the news is old. What he asked for last, to stop or to go
+  on, holds in whatever order the calls return (`_wish`).
+- `change`: news from the watch. Counted once, never for a run that ended before the last message, nor when newer news
+  was counted already.
 """
 
+import asyncio
 from collections import Counter
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import json
@@ -24,7 +29,7 @@ import re
 import time
 
 from jarvis.v4.connector import ConnectorError
-from jarvis.v4.hands import Refused, fields, first_text, web
+from jarvis.v4.hands import ENDING, Refused, fields, first_text, web
 
 LOG = logging.getLogger("jarvis.v4")
 WATCHED = ("running", "needs-you")
@@ -42,8 +47,17 @@ DAMAGED = ("I couldn't read all of my job list, so some jobs may be missing from
            "The old file is kept as {}.")
 UNSAVED = "I can't save my job list right now. If Jarvis stops, it may forget the latest changes."
 NOT_WRITTEN = "The job couldn't be written down, so nothing was started."
-# T3's command may have started the thread before one of these. Anything else the connector refuses did not start.
-_UNSURE = re.compile(r"timed out|too large|failed \(exit", re.IGNORECASE)
+NOT_STOPPED = ("I can't be sure that {} was told to stop, because Jarvis was cut off while asking it. Stop it again if "
+               "it still should.")
+CANT_TELL = ("I don't know whether {} started. I couldn't see all of T3's threads before the start, so I can't tell "
+             "which one is mine. Look in T3 before you start it again.")
+LISTED = 100              # the most threads list_threads gives
+LOOK_FIRST_S = 20.0       # how long a start waits for the look before it
+# The connector refused the start before it asked T3, so there is no thread. No other error proves that.
+_NOT_STARTED = re.compile(
+    r"(MCP error -32602: )?(Input validation error: |Tool \S+ not found)|No (T3|such) project\b"
+    r"|T3 state database not found|t3 CLI (not found|failed to start)|Already \d+ \w+ running|Unknown model "
+    r"|Can't check effort |\S+ \(\w+\) takes effort |[^\n]{1,200} is not in the Jarvis registry,")
 
 
 @dataclass(eq=False)
@@ -57,7 +71,8 @@ class Job:
     link: str | None = None
     last: str = ""                  # its latest result, or why it didn't start
     question: str = ""              # what it asks him
-    stopAsked: bool = False
+    stopAsked: bool = False         # he wants it stopped, and it was or will be told
+    stopSent: bool = False          # the thread has been told
     brief: str = ""                 # until its thread has it
     manager: bool = False           # it runs in a manager thread
     options: dict = field(default_factory=dict)     # of its start
@@ -65,14 +80,16 @@ class Job:
     since: str = ""                 # the watch asks for changes after this
     moved: str = ""                 # when it was last started or sent a message
     told: list = field(default_factory=list)        # the changes counted since then
+    newest: str = ""                # the time of the newest one
+    before: list | None = None      # the threads with its title from before its start. None: they aren't all known
     ended: float | None = None
     lost: str = ""                  # an unknown one: looking, or gave-up
 
 
-_TYPES = {**dict.fromkeys("id title project state last question brief since moved lost".split(), str),
+_TYPES = {**dict.fromkeys("id title project state last question brief since moved newest lost".split(), str),
           **dict.fromkeys(("after", "link", "thread"), (str, type(None))),
-          **dict.fromkeys(("stopAsked", "manager"), bool), "at": (int, float), "ended": (int, float, type(None)),
-          "options": dict, "told": list}
+          **dict.fromkeys(("stopAsked", "stopSent", "manager"), bool), "before": (list, type(None)),
+          "at": (int, float), "ended": (int, float, type(None)), "options": dict, "told": list}
 _REPORT = {"id": str, "job": (str, type(None)), "kind": str, "text": str, "heard": bool, "at": (int, float)}
 _NEWS = {"id": str, "job": str, "kind": str, "text": str}
 
@@ -90,6 +107,14 @@ def _job(row) -> Job | None:
     except TypeError:
         return None
     return job if job.state in STATES and re.fullmatch(r"J\d+", job.id) else None
+
+
+@dataclass(eq=False)
+class _Wish:
+    """What he asked of a job: to stop, or to go on. `sent` once its thread has it."""
+
+    stop: bool
+    sent: bool = False
 
 
 class Book:
@@ -193,9 +218,13 @@ class Jobs:
         self.can_stop = False       # the connector has a stop_thread tool
         self._busy = Counter()      # job id -> messages on their way
         self._late = {}             # job id -> changes that came during one
+        self._wishes = {}           # job id -> the last one that was sent, and those on their way after it
         for job in book.jobs.values():
             if job.state == "starting":     # Jarvis stopped between the call and its answer
                 job.state, job.lost = "unknown", "looking"
+            elif job.state in WATCHED and job.stopAsked and not job.stopSent:       # and here before the stop had one
+                job.stopAsked = False
+                book.report(job.id, "notice", NOT_STOPPED.format(job.title))
 
     # --- what the watch asks ------------------------------------------------------------------------------
 
@@ -228,23 +257,23 @@ class Jobs:
     # --- starting -----------------------------------------------------------------------------------------
 
     async def start(self, *, title: str, brief: str, project: str = "", after: str | None = None, manager: bool = False,
-                    options: dict | None = None, made=lambda job: None) -> Job:
-        """Write the job down and start its thread, or keep it waiting for `after`. `made(job)` runs before the call."""
+                    options: dict | None = None, made=lambda job: None, wanted=lambda: True) -> Job:
+        """Write the job down and start its thread, or keep it waiting for `after`. `made(job)` runs before the call.
+        Nothing starts when the request is no longer `wanted()` by then."""
+        title = title[:TITLE_CHARS]
+        before = None if self._must_wait(after) else await self._namesakes(title, "" if manager else project)
+        if not wanted():
+            raise Refused(ENDING)
+        waits = self._must_wait(after)
         twin = next((job for job in self.open() if job.title == title and job.project == project
                      and job.state in ("starting", "unknown")), None)
         if twin is not None:
             raise Refused(f"{twin.id} has the same title and may have started already. Wait until that is known, "
                           "or stop it first.")
-        waits = False
-        if after is not None:
-            first = self.get(after)
-            if first.state in ("failed", "stopped"):
-                raise Refused(f"{after} {first.state}, so nothing can wait for it. Leave out `after` to start now.")
-            waits = first.state != "finished"
         now = stamp()
-        job = Job(self.book.next_id("J"), title[:TITLE_CHARS], project, "waiting" if waits else "starting",
+        job = Job(self.book.next_id("J"), title, project, "waiting" if waits else "starting",
                   self.book.clock(), after=after, brief=brief, manager=manager, options=dict(options or {}),
-                  since=now, moved=now)
+                  since=now, moved=now, before=before)
         self.book.jobs[job.id] = job
         try:
             self.book.save()
@@ -257,21 +286,59 @@ class Jobs:
             await self._launch(job, back="failed")
         return job
 
-    async def start_waiting(self, id: str, brief: str = "") -> Job:
+    def _must_wait(self, after: str | None) -> bool:
+        if after is None:
+            return False
+        first = self.get(after)
+        if first.state in ("failed", "stopped"):
+            raise Refused(f"{after} {first.state}, so nothing can wait for it. Leave out `after` to start now.")
+        return first.state != "finished"
+
+    async def _namesakes(self, title: str, project: str) -> list | None:
+        """The threads that have this title before a start: none of them is the one it makes. None when T3 couldn't be
+        read or may have more threads than it lists."""
+        rows = await self.listed(project, timeout=min(LOOK_FIRST_S, self.s.call_timeout))
+        if rows is None or len(rows) >= LISTED:
+            return None
+        return [row["threadId"] for row in rows if row.get("title") == title]
+
+    async def listed(self, project: str, *, timeout: float) -> list | None:
+        """The newest threads of a project, or of all of them for "". None when they couldn't be read."""
+        try:
+            where = {"project": project} if project else {}
+            raw = await self.connector.call("list_threads", {"limit": LISTED, **where}, timeout=timeout)
+            rows = json.loads(first_text(raw))
+        except (ConnectorError, ValueError):
+            return None
+        if raw.get("isError") or not isinstance(rows, list):
+            return None
+        return [row for row in rows if isinstance(row, dict) and isinstance(row.get("threadId"), str)]
+
+    def _startable(self, id: str) -> Job:
         job = self.get(id)
         if job.state != "waiting":
             raise Refused(f"{id} isn't waiting: it is {job.state}.")
         first = self.book.jobs.get(job.after)
         if first is not None and first.state not in ENDED:
             raise Refused(f"{id} waits for {first.id}, which is {first.state}.")
-        before = job.brief, job.since, job.moved
-        job.state, job.brief, job.last = "starting", brief or job.brief, ""
+        return job
+
+    async def start_waiting(self, id: str, brief: str = "", *, wanted=lambda: True) -> Job:
+        job = self._startable(id)
+        old = job.brief
+        namesakes = await self._namesakes(job.title, "" if job.manager else job.project)
+        if not wanted():
+            raise Refused(ENDING)
+        self._startable(id)         # it may have been started or stopped meanwhile, or been told more
+        was = job.brief, job.since, job.moved, job.before
+        job.state, job.brief, job.last = "starting", (brief or old) + job.brief.removeprefix(old), ""
         job.since = job.moved = stamp()
+        job.before = namesakes
         try:
             self.book.save()
         except OSError:
             job.state = "waiting"
-            job.brief, job.since, job.moved = before
+            job.brief, job.since, job.moved, job.before = was
             raise Refused(NOT_WRITTEN) from None
         self.changed(job)
         await self._launch(job, back="waiting")
@@ -285,22 +352,22 @@ class Jobs:
             raw = await self.connector.call(name, {**words, "title": job.title, **job.options},
                                             timeout=self.s.call_timeout)
         except ConnectorError as error:
-            why = str(error) if error.ran is False else None
+            why, proven = str(error), error.ran is False
         else:
             answer, thread = first_text(raw), fields(raw).get("threadId")
             if raw.get("isError"):
-                why = None if _UNSURE.search(answer) else answer
+                why, proven = answer, _NOT_STARTED.match(answer)
             elif isinstance(thread, str) and thread:
                 self._started(job, thread, fields(raw).get("link"))
                 await self._stop_late(job)
                 return
             else:
-                why = None
-        if why is None:
+                why, proven = "", False
+        job.last = why[:LAST_CHARS]
+        if not proven:
             job.state, job.lost = "unknown", "looking"
             self._keep(job)
             return
-        job.last = why[:LAST_CHARS]
         if job.stopAsked or back == "failed":
             job.state = "stopped" if job.stopAsked else "failed"
             job.brief, job.options, job.ended = "", {}, self.book.clock()
@@ -311,14 +378,17 @@ class Jobs:
 
     def _started(self, job: Job, thread: str, link) -> None:
         job.thread, job.link = thread, link if web(link) else None
-        job.state, job.lost, job.brief, job.options = "running", "", "", {}
+        job.state, job.lost, job.last, job.brief, job.options = "running", "", "", "", {}
         self._keep(job)
 
     async def found(self, job: Job, rows: list) -> None:
-        """The threads T3 has: one with the job's title that is not older than its start is the lost one."""
+        """The threads T3 has: one with the job's title that wasn't there before its start is the lost one."""
         if job not in self.missing():
             return
-        taken = {other.thread for other in self.book.jobs.values() if other.thread}
+        if job.before is None:
+            self.give_up(job, CANT_TELL.format(job.title))
+            return
+        taken = {*job.before, *(other.thread for other in self.book.jobs.values())}
         rows = [row for row in rows if isinstance(row, dict) and isinstance(row.get("threadId"), str)]
         named = {str(row.get("project")).lower() for row in rows}
         wanted = job.project.lower()
@@ -343,7 +413,7 @@ class Jobs:
                 self.tell(job, "failed", f"{job.title} did start, but it couldn't be told to stop. {error}")
 
     def give_up(self, job: Job, text: str) -> None:
-        job.lost = "gave-up"
+        job.lost, job.stopAsked = "gave-up", False      # a stop has no thread to go to: he can close the job instead
         self.tell(job, "unknown", text)
 
     def tell(self, job: Job, kind: str, text: str) -> None:
@@ -362,7 +432,7 @@ class Jobs:
         if not job.thread:
             raise Refused(f"{id} can't be reached: it is {job.state}." if job.state != "unknown" else
                           f"It isn't known whether {id} started, so it can't be reached yet.")
-        raw = await self._send(job, "message_thread", {"threadId": job.thread, "message": text}, stopping=False)
+        raw = await self._send(job, "message_thread", {"threadId": job.thread, "message": text}, stop=False)
         said = {"started": f"{id} is working on that now.", "queued": f"{id} gets that when its current turn ends."}
         return said.get(fields(raw).get("delivered"), f"{id} has that in its running turn.")
 
@@ -371,11 +441,11 @@ class Jobs:
         return await self._call("message_thread", {"threadId": thread, "message": text})
 
     async def answer(self, thread: str, arguments: dict) -> dict:
-        """Answer a thread's question. For a job it counts as a message."""
+        """Answer a thread's question. For a job it counts as a message, but one that says nothing about a stop."""
         job = self.of_thread(thread)
         if job is None:
             return await self._call("answer_pending_request", arguments)
-        return await self._send(job, "answer_pending_request", arguments, stopping=job.stopAsked)
+        return await self._send(job, "answer_pending_request", arguments)
 
     async def stop(self, id: str) -> str:
         job = self.get(id)
@@ -395,27 +465,57 @@ class Jobs:
         return await self._ask_to_stop(job)
 
     async def _ask_to_stop(self, job: Job) -> str:
-        job.stopAsked = True        # before the call: an end that lands meanwhile is this stop
-        self._keep(job)
         try:
             if self.can_stop:
-                await self._call("stop_thread", {"threadId": job.thread})
+                with self._wish(job, True):
+                    await self._call("stop_thread", {"threadId": job.thread})
             else:
-                await self._send(job, "message_thread", {"threadId": job.thread, "message": STOP_TEXT}, stopping=True)
-        except Refused:
-            job.stopAsked = False
-            self._keep(job)
+                await self._send(job, "message_thread", {"threadId": job.thread, "message": STOP_TEXT}, stop=True)
+        except asyncio.CancelledError:
+            if not job.stopAsked:
+                self.tell(job, "notice", NOT_STOPPED.format(job.title))
             raise
         return f"{job.id} was asked to stop. It shows as stopped once T3 says so."
 
-    async def _send(self, job: Job, name: str, arguments: dict, *, stopping: bool) -> dict:
-        """One message to the job's thread. Afterwards it is running, and news from before the message is old."""
+    @contextmanager
+    def _wish(self, job: Job, stop: bool):
+        """For the length of the call that tells the thread. Nothing else sets or clears a stop once there is a thread.
+        What he asked for last counts from before the call, so an end that lands meanwhile is that stop. A wish that
+        wasn't sent is taken back, and one that returns late changes nothing that he asked for after it."""
+        wishes = self._wishes.setdefault(job.id, [_Wish(job.stopSent, job.stopSent)])
+        mine = _Wish(stop)
+
+        def show():
+            last = wishes[-1]
+            now = last.stop, last.stop and last.sent
+            if now != (job.stopAsked, job.stopSent):
+                job.stopAsked, job.stopSent = now
+                self._keep(job)
+
+        wishes.append(mine)
+        show()
+        try:
+            yield
+            mine.sent = True
+            if mine in wishes:
+                del wishes[:wishes.index(mine)]
+        except BaseException:
+            if mine in wishes:
+                wishes.remove(mine)
+            raise
+        finally:
+            show()
+
+    async def _send(self, job: Job, name: str, arguments: dict, *, stop: bool | None = None) -> dict:
+        """One message to the job's thread. Afterwards it is running, and news from before the message is old. `stop` is
+        whether he wants the job stopped from now on; None leaves that as it is."""
         before = stamp()
         self._busy[job.id] += 1
         try:
-            raw = await self._call(name, arguments)
+            with nullcontext() if stop is None else self._wish(job, stop):
+                raw = await self._call(name, arguments)
             job.moved, job.told = max(job.moved, before), []
-            job.state, job.question, job.ended, job.stopAsked = "running", "", None, stopping
+            job.state, job.question, job.ended = "running", "", None
             job.since = max(job.since, before)
             self._keep(job)
             return raw
@@ -448,11 +548,12 @@ class Jobs:
             self._late.setdefault(job.id, []).append(change)
             return True
         reason, status, updated = change.get("reason"), change.get("status"), change.get("updatedAt")
-        if older(updated, job.moved):
+        if older(updated, job.moved) or older(updated, job.newest):
             return False
         key = f"{reason} {updated}"
         if updated and key in job.told:
             return False
+        job.newest = updated if when(updated) is not None else job.newest
         said = str(change.get("lastAssistantMessage") or "")
         job.link = change["link"] if web(change.get("link")) else job.link
         if reason in ("finished", "failed") or (reason == "status-changed" and status in TERMINAL):

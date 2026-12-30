@@ -451,6 +451,32 @@ class NeedsYou(Page):
         expect(card.get_by_role("button", name="Open approval page")).to_be_disabled()
         expect(card.get_by_role("button", name="Withdraw")).to_be_enabled()
 
+    def test_an_approval_that_expired_is_not_counted_any_more(self):
+        self.change("approvals", "A1", expiresAt=time.time() + 15)
+        page = self.open((980, 500), clock=True)
+        page.locator("#settings").evaluate("(node) => node.scrollIntoView({ block: 'end' })")
+        expect(page.locator("#want")).to_have_text("2 need you")
+        page.clock.fast_forward(20_000)         # before the page draws everything again by itself
+        expect(page).to_have_title("(1) Jarvis")
+        expect(page.locator("#want")).to_have_text("1 needs you")
+        self.change("jobs", "J3", state="running", question="")
+        expect(page).to_have_title("Jarvis")
+        expect(page.locator("#want")).to_be_hidden()
+        expect(page.locator("#bar-want")).to_be_hidden()
+        expect(page.locator("#needs-h")).to_have_text("New reports")
+        expect(self.needs("Send the drafted message").locator(".status")).to_have_text("Expired")
+        self.change("reports", "R1", heard=True)
+        expect(page.locator("#needs-h")).to_have_text("Nothing needs you")
+
+    def test_an_approval_that_was_expired_when_the_page_opened_is_not_announced(self):
+        page = self.open()
+        self.hub.set("approvals", [{"id": "A2", "summary": "Too late", "expiresAt": time.time() - 5},
+                                   {"id": "A3", "summary": "No end is known", "expiresAt": None}])
+        self.heard("needs your approval: No end is known")
+        expect(page).to_have_title("(2) Jarvis")
+        self.assertNotIn("Too late", " ".join(page.evaluate("said")))
+        expect(self.needs("No end is known").get_by_role("button", name="Open approval page")).to_be_enabled()
+
     def test_cards_and_their_buttons_say_what_they_are_about(self):
         """A9."""
         page = self.open()
@@ -466,6 +492,39 @@ class NeedsYou(Page):
         expect(card.get_by_text("Stop “Fix the chart labels”?")).to_be_visible()
         for name in ("Yes, stop it", "Keep it running"):
             expect(card.get_by_role("button", name=name)).to_have_accessible_description("Fix the chart labels")
+
+
+class Finished(Page):
+    __test__ = True
+
+    def test_a_request_that_ended_well_is_only_in_the_conversation(self):
+        page = self.open()
+        task = Demo._task
+        self.hub.set("tasks", [task("T1", "desk", "Open the notes", "done"), task("T2", "desk", "Move the file", "failed"),
+                               task("T3", "desk", "Read it out", "stopped"), task("M1", "manager", "Fix the labels", "done")])
+        self.settled()
+        expect(page.locator("#done-h")).to_have_text("Finished (4)")
+        page.locator("#done-h").click()
+        self.assertEqual(page.locator("#finished .title").all_text_contents(),
+                         ["Fix the labels", "Read it out", "Move the file", "Update the example README"])
+        self.hub.set("jobs", [])
+        self.hub.set("tasks", [task("T1", "desk", "Open the notes", "done")])
+        expect(page.locator("#done")).to_be_hidden()
+
+    def test_words_he_is_typing_to_a_request_stay_when_it_ends(self):
+        self.open()
+        self.hub.set("tasks", [Demo._task("T1", "desk", "Open the notes", "working")])
+        card = self.running("Open the notes")
+        card.get_by_role("button", name="Steer").click()
+        box = card.get_by_role("textbox")
+        box.fill("the blue ones")
+        self.change("tasks", "T1", state="done")
+        self.settled()
+        expect(box).to_have_value("the blue ones")
+        box.fill("")
+        box.press("Escape")
+        self.settled()
+        expect(card).to_have_count(0)
 
 
 class Focus(Page):

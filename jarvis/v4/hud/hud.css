@@ -154,10 +154,8 @@ body[data-voice="listening"]:not([data-muted]) .top { border-color: var(--accent
 @keyframes turn { to { transform: rotate(1turn); } }
 
 main { gap: 12px; align-items: start; }
-.needs { border-color: var(--amber-line); }
-.needs h2 { color: var(--amber); }
-.needs.neutral { border-color: var(--rim); }
-.needs.neutral h2 { color: var(--text); }
+.needs:not(.neutral) { border-color: var(--amber-line); }
+.needs:not(.neutral) h2 { color: var(--amber); }
 .side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .side > * { flex: none; }
 section h2 { margin-bottom: 8px; }
@@ -178,7 +176,7 @@ section h2 { margin-bottom: 8px; }
 .countdown.soon { font-size: 16px; font-weight: 700; }
 button.want { color: var(--amber); background: var(--amber-soft); border-color: var(--amber-line); }
 button.quiet { margin-left: auto; background: none; }
-.meta { font-size: 12px; }
+.meta, dl { font-size: 12px; }
 .card.failed { border-color: var(--red-line); }
 .card.needs-you .status, .card.approval .status { color: var(--amber); }
 .card.running .status, .card.working .status, .card.starting .status { color: var(--accent-hi); }
@@ -191,8 +189,8 @@ details > summary { cursor: pointer; font-weight: 600; padding: 2px 0; }
 .set label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
 .set label > * { color: var(--text); font-size: 14px; }
 .set button { justify-self: start; }
-dt { font-weight: 600; font-size: 12px; }
-dd { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+dt { font-weight: 600; }
+dd { color: var(--muted); margin-bottom: 6px; }
 
 .said { font-size: 12px; color: var(--accent-hi); }
 .said.bad, .card.failed .status { color: var(--red); }

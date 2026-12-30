@@ -8,7 +8,7 @@ const focused = () => document.activeElement;
 const OPEN_AGAIN = "Open this window again with `jarvis v4 hud`.";
 const WORDS = {
   waiting: "Waiting", starting: "Starting", running: "Running", "needs-you": "Needs you", finished: "Finished",
-  failed: "Failed", stopped: "Stopped", unknown: "Unknown. Looking for its thread", working: "Working",
+  failed: "Failed", stopped: "Stopped", unknown: "Not known if it started", working: "Working",
   approval: "Needs your approval", done: "Done",
 };
 const ENDED = new Set(["finished", "failed", "stopped", "done"]);
@@ -177,14 +177,14 @@ function field(card, id, label, action, close) {
   return form;
 }
 
-// True while he is using something in this card, so it mustn't move or vanish.
+// While he is using something in this card it mustn't move or vanish.
 function inUse(node) {
   const active = focused();
   return (node.contains(active) && active.tagName === "INPUT") ||
     [...node.querySelectorAll("form:not([hidden]) input")].some((input) => input.value);
 }
 
-// Put these nodes in the box in this order, keeping the focus where it was.
+// Put these nodes in the box in order, keeping the focus where it was.
 function place(box, nodes) {
   const active = focused();
   for (const node of [...box.children]) if (!nodes.includes(node)) node.remove();
@@ -199,12 +199,15 @@ function ago(at) {
   return s < 3600 ? `${Math.floor(s / 60)} min ago` : `${Math.floor(s / 3600)} h ago`;
 }
 
-// Time left on a held action: marked and said once in its last minute, and no way on after that.
+// Seconds left on a held action (its end is in seconds or a date), or NaN.
+const left = ({ expiresAt: at }) => Math.round(((at < 1e12 ? at : new Date(at) / 1000) || NaN) - Date.now() / 1000);
+const held = () => state.approvals.filter((a) => !(left(a) <= 0));
+
+// Marked and said once in its last minute, and no way on after that.
 function countdown(card) {
-  const at = card.expires < 1e12 ? card.expires * 1000 : +new Date(card.expires);     // seconds, or a date
-  const s = Math.round((at - Date.now()) / 1000);
+  const s = left(card.item);
   const over = s <= 0;
-  put(card.time, !at || over ? "" : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} left`);
+  put(card.time, s > 0 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} left` : "");
   put(card.status, over ? "Expired" : "Held until you decide on the approval page");
   card.time.classList.toggle("soon", s < 60);
   able(card.open, !over);
@@ -256,7 +259,7 @@ function approvalCard(id, name) {
   head.classList.add("head");
   card.fit([head, card.heading, row(card.open, withdraw)], (item) => {
     put(card.heading, item.summary || "An action is waiting.");
-    card.expires = item.expiresAt;
+    card.item = item;
     countdown(card);
   });
   return card;
@@ -348,11 +351,14 @@ function renderNeeds() {
     looking.observe(panel);
   }
   panel.hidden = !nodes.length;
-  // Finished reports are news, not decisions: they are not counted and don't turn the panel amber.
-  const news = nodes.every((node) => node.classList.contains("report"));
-  panel.classList.toggle("neutral", news);
-  put($("needs-h"), news ? "New reports" : "Needs you");
-  count = state.approvals.length + state.jobs.filter(asking).length;
+  tally();
+}
+
+// Reports and what has expired are no decisions: not counted, and no amber.
+function tally() {
+  count = held().length + state.jobs.filter(asking).length;
+  $("needs").classList.toggle("neutral", !count);
+  put($("needs-h"), count ? "Needs you" : state.reports.some((r) => !r.heard) ? "New reports" : "Nothing needs you");
   document.title = count ? `(${count}) Jarvis` : "Jarvis";
   point();
 }
@@ -401,8 +407,6 @@ function workCard(id, isJob) {
   return card;
 }
 
-const OPEN_PART = "form:not([hidden]), .confirm:not([hidden])";
-
 function renderWork() {
   // A manager task is over once its job exists; both are listed while they run.
   const items = [...state.jobs.map((job) => [job, true]), ...state.tasks.map((task) => [task, false])];
@@ -415,11 +419,14 @@ function renderWork() {
     card.fill(item);
     const here = card.parentElement === $("running");
     // A job that asks is shown under Needs you. Its card here stays while he is in it.
-    if (isJob && asking(item) && !(here && (card.contains(focused()) || card.querySelector(OPEN_PART)))) {
+    const used = here && (card.contains(focused()) || card.querySelector(":is(form, .confirm):not([hidden])"));
+    if (isJob && asking(item) && !used) {
       asked = true;
       continue;
     }
-    (ENDED.has(item.state) && !(here && inUse(card)) ? finished : running).push(card);
+    // What went well at the desk is in the conversation already.
+    if (!ENDED.has(item.state) || (here && inUse(card))) running.push(card);
+    else if (item.kind !== "desk" || item.state !== "done") finished.push(card);
   }
   for (const id of work.keys()) if (!items.some(([item]) => item.id === id)) work.delete(id);
   place($("running"), running);
@@ -547,7 +554,7 @@ function announce() {
     ["on-" + !!voice.on, voice.on ? "Voice is on." : `${VOICE.off} ${voice.note || ""}`],
     ["mic-" + muted, muted ? "Mic muted." : voice.on && wasOn && "Mic unmuted."],
     voice.state === "error" ? ["e" + voice.note, `${VOICE.error}. ${voice.note || ""}`] : ["fine", ""],
-    ...state.approvals.map((a) => ["a" + a.id, "Jarvis needs your approval: " + a.summary]),
+    ...held().map((a) => ["a" + a.id, "Jarvis needs your approval: " + a.summary]),
     ...state.jobs.filter(asking).map((j) => ["q" + j.id + j.question, `Question about ${j.title}: ${questionOf(j)}`]),
     ...state.reports.filter((r) => !r.heard).map((r) => ["r" + r.id, "New report: " + r.text]),
     ...state.transcript.filter((l) => l.final && l.who === "jarvis")
@@ -656,8 +663,9 @@ function press(id, body, out = "top-said") {
   on($(id), "click", () => send(body(), $(id), $(out), { quiet: true }));
 }
 press("voice", () => ({ op: "voice", on: !state.voice.on }));
-press("mic", () => ({ op: "mute", mic: !state.voice.micMuted }));
-press("bar-mic", () => ({ op: "mute", mic: !state.voice.micMuted }), "toast");
+const flipMic = () => ({ op: "mute", mic: !state.voice.micMuted });
+press("mic", flipMic);
+press("bar-mic", flipMic, "toast");
 press("speaker", () => ({ op: "mute", speaker: !state.voice.speakerMuted }));
 press("hush", () => ({ op: "hush" }));
 on($("cloud"), "click", ({ target }) =>
@@ -725,7 +733,10 @@ arrange();
 
 // Time left and "min ago" move without news from the service.
 setInterval(() => {
-  if (online) keeping(() => { for (const node of needs.values()) if (node.time) countdown(node); });
+  if (online) keeping(() => {
+    for (const node of needs.values()) if (node.time) countdown(node);
+    tally();
+  });
 }, 1000);
 setInterval(render, 30000);
 addEventListener("hashchange", () => { if (location.hash.startsWith("#k=")) begin(); });

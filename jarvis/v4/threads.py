@@ -6,11 +6,10 @@ What a change means is decided in jobs.py. This only asks, and asks again from w
 
 import asyncio
 from itertools import count
-import json
 import time
 
 from jarvis.v4.connector import ConnectorError
-from jarvis.v4.hands import fields, first_text
+from jarvis.v4.hands import fields
 
 IDS = 20                  # the most wait_for_threads takes in one call
 ROTATE_S = 20             # how long one group may keep the others waiting, when there are more
@@ -139,21 +138,20 @@ class Watcher:
             self.jobs.give_up(job, f"I never found out whether {job.title} started. Look in T3 before you start it "
                                    "again.")
             return
-        arguments = {"limit": 100} if job.manager else {"limit": 100, "project": job.project}
-        try:
-            answer = await self.connector.call("list_threads", arguments, timeout=self.s.call_timeout)
-            rows = json.loads(first_text(answer))
-        except (ConnectorError, ValueError):
-            return
-        if not answer.get("isError") and isinstance(rows, list):
+        rows = []
+        if job.before is not None:      # otherwise its thread can't be told from an older one, so why look
+            rows = await self.jobs.listed("" if job.manager else job.project, timeout=self.s.call_timeout)
+        if rows is not None:
             await self.jobs.found(job, rows)
 
     async def _still_asking(self, job) -> None:
-        moved = job.moved
+        known = job.moved, job.newest, job.question
         try:
             answer = await self.connector.call("get_thread_status", {"threadId": job.thread, "messages": 0},
                                                timeout=self.s.call_timeout)
         except ConnectorError:
             return
-        if not answer.get("isError") and fields(answer).get("needsYou") is False and job.moved == moved:
+        if known != (job.moved, job.newest, job.question):      # something newer came in while this answer was away
+            return
+        if not answer.get("isError") and fields(answer).get("needsYou") is False:
             self.jobs.resumed(job, fields(answer).get("status"))

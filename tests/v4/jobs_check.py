@@ -43,8 +43,8 @@ class File(unittest.TestCase):
         return book
 
     def jobs(self, book):
-        async def call(_name, _arguments, **_kw):
-            return text({"threadId": "thread-1", "link": LINK})
+        async def call(name, _arguments, **_kw):
+            return text([]) if name == "list_threads" else text({"threadId": "thread-1", "link": LINK})
 
         return Jobs(SimpleNamespace(call=call), SimpleNamespace(call_timeout=1), book, changed=lambda _job: None,
                     news=lambda *_args: None)
@@ -102,6 +102,19 @@ class File(unittest.TestCase):
         jobs = self.jobs(self.book())
         self.assertEqual([job.id for job in jobs.missing()], ["J1"])
 
+    def test_a_stop_that_never_left_is_offered_again_after_a_restart(self):
+        book = self.saved()
+        book.jobs["J1"].stopAsked = True        # written down, and then Jarvis was gone
+        book.save()
+        book = self.book()
+        jobs = self.jobs(book)
+        self.assertFalse(book.jobs["J1"].stopAsked)
+        self.assertIn("sure that Labels was told to stop", book.reports[-1]["text"])
+        self.assertIn("was asked to stop", asyncio.run(jobs.stop("J1")))
+        book = self.book()
+        self.assertIn("already asked", asyncio.run(self.jobs(book).stop("J1")))       # that one did leave
+        self.assertEqual(len([row for row in book.reports if row["kind"] == "notice"]), 1)
+
     def test_a_start_that_cannot_be_written_down_is_not_made(self):
         book = self.book()
         with patch.object(book, "save", side_effect=OSError), self.assertRaises(Refused) as refused:
@@ -130,15 +143,20 @@ class Calls(unittest.IsolatedAsyncioTestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.book = Book(Path(folder.name) / "jobs.json")
-        self.sent, self.told, self.gates = [], [], {}
-        self.answers = {"start_thread": text({"threadId": "thread-1", "link": LINK}),
+        self.sent, self.told, self.gates, self.looks = [], [], {}, 0
+        self.answers = {"list_threads": text([]), "start_thread": text({"threadId": "thread-1", "link": LINK}),
                         "message_thread": text({"threadId": "thread-1", "delivered": "steered"})}
 
         async def call(name, arguments, **_kw):
-            self.sent.append((name, arguments))
-            if name in self.gates:
-                await self.gates[name].wait()
+            if name == "list_threads":
+                self.looks += 1
+            else:
+                self.sent.append((name, arguments))
             answer = self.answers[name]
+            if name in self.gates:
+                gate = self.gates[name]
+                await gate.wait()
+                answer = getattr(gate, "answer", self.answers[name])
             if isinstance(answer, Exception):
                 raise answer
             return answer
@@ -158,10 +176,23 @@ class Calls(unittest.IsolatedAsyncioTestCase):
         gate = self.gates[name] = asyncio.Event()
         return gate
 
+    async def until(self, ready):
+        async with asyncio.timeout(2):
+            while not ready():
+                await asyncio.sleep(0)
+
+    async def on_its_way(self, work, sent):
+        """`work` with its call in flight, and the gate that ends it. What is sent after it goes straight through."""
+        gate = await self.waiting("message_thread")
+        task = asyncio.create_task(work)
+        await self.until(lambda: len(self.sent) == sent)
+        del self.gates["message_thread"]
+        return task, gate
+
     async def test_a_stop_during_the_start_is_sent_once_the_thread_is_known(self):
         gate = await self.waiting("start_thread")
         starting = asyncio.create_task(self.start())
-        await asyncio.sleep(0)
+        await self.until(lambda: self.sent)
         self.assertIn("only starting", await self.jobs.stop("J1"))
         self.assertEqual(len(self.sent), 1)
         gate.set()
@@ -243,6 +274,40 @@ class Calls(unittest.IsolatedAsyncioTestCase):
         self.answers["start_thread"] = text("t3 CLI timed out", isError=True)
         self.assertEqual((await self.start(title="Docs")).state, "unknown")
 
+    async def test_an_error_that_does_not_prove_that_nothing_started_is_a_lost_start(self):
+        for number, words in enumerate(("read ECONNRESET", "write EPIPE", "t3 thread start: the server went away",
+                                        "t3 thread start failed (exit 1): no JSON output", "Something new.", ""), 1):
+            with self.subTest(words):
+                self.answers["start_thread"] = text(words, isError=True)
+                job = await self.start(title=f"Labels {number}")
+                self.assertEqual((job.state, job.lost, job.last), ("unknown", "looking", words))
+                with self.assertRaises(Refused):
+                    await self.start(title=f"Labels {number}")
+                self.assertEqual(len(self.sent), number)
+
+    async def test_what_the_connector_refuses_before_it_reaches_t3_did_not_start(self):
+        for number, words in enumerate((
+                'No T3 project matches "none". Known: fixture', "T3 state database not found",
+                "MCP error -32602: Input validation error: Invalid arguments for tool start_thread: branch",
+                "Fixture App is not in the Jarvis registry, so no model or base branch is set.",
+                'Unknown model "x". Codex, Claude and Antigravity models T3 offers: y.',
+                'claude-x (Claude) takes effort low, high; got "most".', "t3 CLI failed to start: ENOENT",
+                "Already 3 starts running; try again when one returns."), 1):
+            with self.subTest(words):
+                self.answers["start_thread"] = text(words, isError=True)
+                with self.assertRaises(Refused):
+                    await self.start()
+                self.assertEqual(self.book.jobs[f"J{number}"].state, "failed")
+
+    async def test_a_waiting_job_whose_start_was_lost_is_not_waiting_any_more(self):
+        await self.start()
+        await self.start(title="Review", after="J1")
+        self.change()
+        self.answers["start_thread"] = text("read ECONNRESET", isError=True)
+        self.assertEqual((await self.jobs.start_waiting("J2")).state, "unknown")
+        with self.assertRaises(Refused):
+            await self.jobs.start_waiting("J2")
+
     async def test_a_lost_start_is_not_started_again_under_the_same_name(self):
         self.answers["start_thread"] = ConnectorError("unreachable", "The connection broke.", ran=None)
         await self.start()
@@ -260,7 +325,7 @@ class Calls(unittest.IsolatedAsyncioTestCase):
         gate = await self.waiting("start_thread")
         self.answers["start_thread"] = text({"threadId": "thread-2"})
         first = asyncio.create_task(self.jobs.start_waiting("J2"))
-        await asyncio.sleep(0)
+        await self.until(lambda: len(self.sent) == 2)
         with self.assertRaises(Refused):
             await self.jobs.start_waiting("J2")
         gate.set()
@@ -288,6 +353,167 @@ class Calls(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(job.state, "unknown")
         await self.jobs.found(job, [self.row(), self.row("old", at=-60)])
         self.assertEqual((job.state, job.thread), ("running", "thread-9"))
+
+    async def test_a_thread_that_was_there_before_the_start_is_never_the_lost_one(self):
+        self.answers["list_threads"] = text([self.row("old", at=-60)])
+        job = await self.lost()
+        await self.jobs.stop("J1")
+        await self.jobs.found(job, [self.row("old", at=1)])      # someone wrote to it after the start
+        self.assertEqual((job.state, job.thread, len(self.sent)), ("unknown", None, 1))
+        await self.jobs.found(job, [self.row("old", at=1), self.row()])
+        self.assertEqual((job.thread, self.sent[-1][1]["threadId"]), ("thread-9", "thread-9"))
+
+    async def test_the_threads_from_before_are_written_down_with_the_start(self):
+        self.answers["list_threads"] = text([self.row("old"), self.row("other", title="Docs")])
+        gate = await self.waiting("start_thread")
+        starting = asyncio.create_task(self.start())
+        await self.until(lambda: self.sent)
+        (row,) = json.loads(self.book.path.read_text())["jobs"]
+        self.assertEqual((row["state"], row["before"]), ("starting", ["old"]))
+        gate.set()
+        await starting
+
+    async def test_without_a_whole_look_before_the_start_nothing_is_guessed(self):
+        many = text([self.row(f"other-{number}", title="Docs") for number in range(100)])       # there may be more
+        for number, look in enumerate((ConnectorError("unreachable", "Down."), text("Broken.", isError=True), many,
+                                       text("not json"), text({"a": 1})), 1):
+            with self.subTest(number):
+                self.answers.update(list_threads=look, start_thread=text("read ECONNRESET", isError=True))
+                job = await self.start(title=f"Labels {number}")
+                self.answers["list_threads"] = text([self.row(title=f"Labels {number}")])
+                looks = self.looks
+                await threads.Watcher(self.jobs.connector, self.jobs.s, self.jobs)._search(job)
+                self.assertEqual((job.state, job.thread, job.lost, self.looks), ("unknown", None, "gave-up", looks))
+                self.assertIn("Look in T3", self.book.reports[-1]["text"])
+
+    async def test_two_starts_with_one_title_make_one_thread(self):
+        gate = await self.waiting("list_threads")
+        both = [asyncio.create_task(self.start()) for _ in range(2)]
+        await self.until(lambda: self.looks == 2)
+        gate.set()
+        await self.waiting("start_thread")
+        await self.until(lambda: both[1].done())
+        self.assertIsInstance(both[1].exception(), Refused)
+        self.gates["start_thread"].set()
+        await both[0]
+        self.assertEqual(len(self.sent), 1)
+
+    async def test_what_reaches_a_waiting_job_during_the_look_counts(self):
+        await self.start()
+        for title in ("Review", "Notes"):
+            await self.start(title=title, after="J1")
+        self.change()
+        gate = await self.waiting("list_threads")
+        starts = [asyncio.create_task(self.jobs.start_waiting(id, "New brief.")) for id in ("J2", "J2", "J3")]
+        await self.until(lambda: self.looks == 4)
+        await self.jobs.message("J2", "In blue.")
+        await self.jobs.stop("J3")
+        gate.set()
+        done = await asyncio.gather(*starts, return_exceptions=True)
+        self.assertEqual([type(one) for one in done[1:]], [Refused] * 2)
+        self.assertEqual(self.sent[-1][1]["task"], "New brief.\n\nAdded later:\nIn blue.")
+        self.assertEqual((len(self.sent), self.book.jobs["J3"].state), (2, "stopped"))
+
+    async def test_a_request_that_ended_during_the_look_starts_nothing(self):
+        with self.assertRaises(Refused):
+            await self.start(wanted=lambda: self.looks == 0)
+        self.assertEqual((self.sent, self.book.jobs), ([], {}))
+
+    async def test_a_message_that_returns_late_does_not_take_back_a_newer_stop(self):
+        job = await self.start()
+        message, gate = await self.on_its_way(self.jobs.message("J1", "In blue."), 2)
+        await self.jobs.stop("J1")
+        gate.set()
+        await message
+        self.assertTrue(job.stopAsked)
+        self.change()
+        self.assertEqual(job.state, "stopped")
+
+    async def test_a_stop_that_returns_late_does_not_take_back_newer_work(self):
+        job = await self.start()
+        stop, gate = await self.on_its_way(self.jobs.stop("J1"), 2)
+        await self.jobs.message("J1", "Go on after all.")
+        gate.set()
+        await stop
+        self.assertFalse(job.stopAsked)
+        self.change()
+        self.assertEqual(job.state, "finished")
+
+    async def test_a_second_stop_after_a_message_is_sent_and_stays(self):
+        job = await self.start()
+        await self.jobs.stop("J1")
+        message, gate = await self.on_its_way(self.jobs.message("J1", "One more thing."), 3)
+        self.assertIn("was asked to stop", await self.jobs.stop("J1"))
+        gate.set()
+        await message
+        self.assertEqual((job.stopAsked, len(self.sent)), (True, 4))
+
+    async def test_a_message_that_failed_leaves_the_stop_before_it(self):
+        job = await self.start()
+        await self.jobs.stop("J1")
+        message, gate = await self.on_its_way(self.jobs.message("J1", "One more thing."), 3)
+        self.change()
+        gate.answer = text("No such thread.", isError=True)
+        gate.set()
+        with self.assertRaises(Refused):
+            await message
+        self.assertEqual(job.state, "stopped")
+
+    async def test_two_calls_that_both_failed_leave_no_stop_behind(self):
+        job = await self.start()
+        stop, first = await self.on_its_way(self.jobs.stop("J1"), 2)
+        message, second = await self.on_its_way(self.jobs.message("J1", "Go on."), 3)
+        first.answer = second.answer = text("Down.", isError=True)
+        for gate, task in ((first, stop), (second, message)):
+            gate.set()
+            with self.assertRaises(Refused):
+                await task
+        self.assertFalse(job.stopAsked)
+
+    async def test_a_stop_that_was_cut_off_is_not_claimed(self):
+        for can_stop, name in ((False, "message_thread"), (True, "stop_thread")):
+            with self.subTest(name):
+                self.jobs.can_stop, self.answers["stop_thread"] = can_stop, text({"status": "ok"})
+                self.answers["start_thread"] = text({"threadId": name, "link": LINK})
+                job, sent = await self.start(title=name), len(self.sent)
+                await self.waiting(name)
+                stop = asyncio.create_task(self.jobs.stop(job.id))
+                await self.until(lambda: len(self.sent) == sent + 1)
+                stop.cancel()
+                await asyncio.gather(stop, return_exceptions=True)
+                self.assertFalse(job.stopAsked)
+                self.assertIn("was told to stop", self.book.reports[-1]["text"])
+                del self.gates[name]
+                self.assertIn("was asked to stop", await self.jobs.stop(job.id))
+
+    async def test_a_stop_of_a_start_that_was_given_up_is_not_claimed(self):
+        job = await self.lost()
+        await self.jobs.stop("J1")
+        self.jobs.give_up(job, "Look in T3.")
+        self.assertFalse(job.stopAsked)
+
+    async def test_older_news_does_not_replace_or_dismiss_a_newer_question(self):
+        job = await self.start()
+        self.change("needs-you", "waiting", at=2, pendingQuestions=[{"question": "Which size?"}])
+        for reason, status in (("needs-you", "waiting"), ("status-changed", "running"), ("finished", "completed")):
+            self.assertFalse(self.change(reason, status, at=1, pendingQuestions=[{"question": "Which font?"}]))
+            self.assertEqual((job.state, job.question), ("needs-you", "Which size?"))
+        self.assertEqual(self.told, [("J1", "needs-you")])
+
+    async def test_a_look_that_returns_late_does_not_dismiss_a_newer_question(self):
+        job = await self.start()
+        self.change("needs-you", "waiting", pendingQuestions=[{"question": "Which font?"}])
+        self.answers["get_thread_status"] = text({"threadId": "thread-1", "status": "running", "needsYou": False})
+        gate = await self.waiting("get_thread_status")
+        watcher = threads.Watcher(self.jobs.connector, self.jobs.s, self.jobs)
+        look = asyncio.create_task(watcher._still_asking(job))
+        await self.until(lambda: len(self.sent) == 2)
+        self.change("needs-you", "waiting", at=2, pendingQuestions=[{"question": "Which size?"}])
+        gate.set()
+        await look
+        self.assertEqual((job.state, job.question), ("needs-you", "Which size?"))
+        await watcher._still_asking(job)        # nothing came in between this time
+        self.assertEqual(job.state, "running")
 
     async def test_two_that_fit_stay_unknown_and_he_is_told(self):
         job = await self.lost()
@@ -567,6 +793,86 @@ class Together(Case):
         go_on.set()
         await self.seen("reports", lambda row: row["text"] == "Planned.")
         self.assertIn("only the axis labels", json.dumps(self.manager.clients[0].results))
+
+
+class Questions(Case):
+    """A question that is answered is over, whatever the manager was doing with it."""
+
+    ASKS = {"reason": "needs-you", "status": "waiting", "pendingQuestions": [{"question": "Which font?"}]}
+
+    async def test_one_answered_while_the_manager_finds_words_is_not_told(self):
+        go_on = asyncio.Event()
+
+        async def slow(_client, _text):
+            await go_on.wait()
+            yield result("It asks which font to use.")
+
+        await self.running_job(manager=[slow, [say("Second.")]])
+        self.feed(news(**self.ASKS))
+        await self.until(lambda: len(self.manager.queries) == 2, "the manager to hear it")
+        self.assertTrue((await self.do("steer", id="J1", text="Arial."))["ok"])
+        go_on.set()
+        self.service.office.hand("second")
+        await self.seen("reports", lambda row: row["text"] == "Second.")
+        self.assertEqual([row for row in self.hub.get("reports") if row["kind"] == "needs-you"], [])
+
+    async def test_one_answered_while_the_manager_is_started_again_is_not_passed_on(self):
+        connecting, hold = asyncio.Event(), asyncio.Event()
+
+        async def slow(client):
+            if client.number > 1:
+                connecting.set()
+                await hold.wait()
+
+        await self.running_job(manager_connect=slow)
+        self.service.office._up, self.service.office._tried = False, float("-inf")
+        self.feed(news(**self.ASKS))
+        await connecting.wait()
+        self.assertTrue((await self.do("steer", id="J1", text="Arial."))["ok"])
+        hold.set()
+        await self.until(lambda: not self.service.office.book.news, "the news to be dropped")
+        self.assertEqual(len(self.manager.queries), 1)
+        self.assertEqual([row for row in self.hub.get("reports") if row["kind"] == "needs-you"], [])
+
+    async def test_what_the_manager_answered_itself_is_told_but_not_as_a_question(self):
+        self.fake.replies["answer_pending_request"] = text({"status": "answered"})
+        answer = {"threadId": "thread-1", "requestId": "r", "answers": {"a": "Arial"}}
+        await self.running_job(manager=[[use(("answer_pending_request", answer)), say("I told it Arial.")]])
+        self.feed(news(**self.ASKS))
+        report = await self.seen("reports", lambda row: row["text"] == "I told it Arial.")
+        self.assertEqual((report["job"], report["kind"]), ("J1", "answer"))
+
+    async def test_a_report_of_a_question_is_over_once_it_is_answered(self):
+        await self.running_job(manager=[[say("It asks which font to use.")]])
+        self.feed(news(**self.ASKS))
+        report = await self.seen("reports", lambda row: row["kind"] == "needs-you")
+        self.assertFalse(report["heard"])
+        await self.do("steer", id="J1", text="Arial.")
+        self.assertTrue(self.row("reports", report["id"])["heard"])         # so it isn't spoken any more
+        self.assertTrue(json.loads(self.settings.jobs_file.read_text())["reports"][-1]["heard"])
+
+    async def test_a_newer_question_takes_the_place_of_the_report_of_the_older_one(self):
+        await self.running_job(manager=[[say("It asks which font to use.")], [say("It asks which size.")]])
+        self.feed(news(**self.ASKS))
+        await self.seen("reports", lambda row: row["text"] == "It asks which font to use.")
+        self.feed(news(**{**self.ASKS, "pendingQuestions": [{"question": "Which size?"}]}, at=2.0))
+        await self.seen("reports", lambda row: row["text"] == "It asks which size.")
+        self.assertEqual([row["heard"] for row in self.hub.get("reports") if row["kind"] == "needs-you"], [True, False])
+
+
+class Stopping(Case):
+    async def test_a_request_stopped_before_its_start_left_starts_nothing(self):
+        gate = Event()
+        self.addCleanup(gate.set)
+        gate.result = text([])
+        self.fake.replies["list_threads"] = lambda _args: gate
+        await self.boot([HAND_OVER], [[use(("start_job", JOB)), hang()]])
+        await self.do("say", text="go")
+        await self.until(lambda: self.fake.named("list_threads"), "the look before the start")
+        self.assertEqual((await self.do("stop", id="M1"))["message"], "M1 is stopped.")
+        gate.set()
+        await asyncio.sleep(0.3)
+        self.assertEqual((self.fake.named("start_thread"), self.hub.get("jobs")), ([], []))
 
 
 class Switching(Case):
