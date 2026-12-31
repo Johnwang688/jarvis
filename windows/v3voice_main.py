@@ -124,7 +124,7 @@ class Helper:
     def __init__(self, host, port, key_path, *, logger, devices=None,
                  make_canceller=audio.Canceller.available, make_client=client.Client,
                  make_key=key.TalkKey, make_popup=None,
-                 codex_running=app_running, launch_codex=launch_app):
+                 codex_running=app_running, launch_codex=launch_app, v4=False):
         if __package__:
             from . import v3voice_render as render
         else:
@@ -161,7 +161,7 @@ class Helper:
         self._client = make_client(
             host, port, key_path, canceller=self._capture.canceller,
             on_connect=self._connect, on_disconnect=self._disconnect, on_event=self._event,
-            on_audio=self._audio, on_state=self._state)
+            on_audio=self._audio, on_state=self._state, v4=v4)
         position_options = {}
         if key_path is not None:
             position_file = Path(key_path).with_name(_POSITION_FILE)
@@ -625,6 +625,7 @@ def main(argv=None, *, mutex=single_instance, make_helper=Helper):
     parser.add_argument("host", nargs="?")
     parser.add_argument("port", nargs="?", type=int)
     parser.add_argument("key_file", nargs="?", type=Path)
+    parser.add_argument("--v4", action="store_true")
     args = parser.parse_args(argv)
     warnings.filterwarnings("ignore", module=r"(soundcard|livekit)(\.|$)")
     if args.selftest:
@@ -636,12 +637,12 @@ def main(argv=None, *, mutex=single_instance, make_helper=Helper):
     if args.host != BIND_ADDRESS or args.port is None or not 0 < args.port <= 65535 or args.key_file is None:
         parser.error("Provide the loopback address, a port and a pairing file.")
     try:
-        until = time.monotonic() + (_LEAVING_S if args.port == client.V4_PORT else 0)
+        until = time.monotonic() + (_LEAVING_S if args.v4 else 0)
         while True:
             with mutex(args.port) as acquired:
                 if acquired:
                     with log_file(args.key_file.parent) as logger:
-                        return make_helper(args.host, args.port, args.key_file, logger=logger).run()
+                        return make_helper(args.host, args.port, args.key_file, logger=logger, v4=args.v4).run()
             if time.monotonic() >= until:
                 return 0
             time.sleep(_LOOK_AGAIN_S)

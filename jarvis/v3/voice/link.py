@@ -313,6 +313,7 @@ class VoiceLink:
     With panel=True the session may also emit a "panel" event and receive
     action(do, id). The newest panel is kept for a helper that connects later.
     A helper that was already running before this link began is told to quit.
+    The helper it launches is told that it is v4's, and leaves when it finds no link.
     """
 
     def __init__(self, session_factory, *, port=None, key_path=None, panel=False):
@@ -372,7 +373,8 @@ class VoiceLink:
                                        and self._helper_process.poll() is None):
                 return False
             try:
-                self._helper_process = installation.launch(self.port)
+                self._helper_process = (installation.launch(self.port, v4=True) if self._offers_panel
+                                        else installation.launch(self.port))
             except (OSError, subprocess.SubprocessError):
                 raise installation.HelperUnavailable("Could not start the Windows voice helper.") from None
             return True
@@ -595,7 +597,7 @@ class VoiceLink:
                 self._pending -= peer.pending
 
     def _leftover(self, hello):
-        """Whether this helper started before the link did. One without an age is on a port that isn't v4's own."""
+        """Whether this helper started before the link did. One without an age wasn't started for v4, so it may stay."""
         run, age = hello.get("run"), hello.get("age")
         if not isinstance(run, str) or type(age) not in (int, float):
             return False

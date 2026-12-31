@@ -2,6 +2,9 @@
 
 A count that can't be read or written down holds no limit, so `problem` says why cloud voice must wait. A day whose
 count was damaged is written as null: that outlives a restart, and it is over with the day.
+
+The file is written ahead. While a connection runs, today's number there includes the seconds it may use next, so a
+crash or a full disk can't make it say less than was used. When the connection has ended the number is put right.
 """
 
 from datetime import date
@@ -15,6 +18,8 @@ import time
 
 USD_PER_MINUTE = 0.05       # GPT-Live-1.2, an active audio session
 KEEP_DAYS = 60
+RESERVE_S = 10              # how far ahead the file is. A crash costs him at most this much of his day
+LEFT_S = 5                  # and with less than this left it is written again: ending a connection takes a moment
 UNREAD = ("I can't read how long cloud voice ran today, so it stays off. Check the disk and the permissions of {} in "
           "Jarvis's data folder, then try again.")
 DAMAGED = ("Today's count for cloud voice was damaged, so it stays off until tomorrow. The old file is kept beside the "
@@ -29,7 +34,9 @@ class Usage:
 
     def __init__(self, path: Path, *, today=lambda: date.today().isoformat()):
         self.path, self._today = Path(path), today
-        self._days = {}
+        self._days = {}             # what was counted
+        self._held = {}             # connection -> what it used since then, and may use next
+        self._held_on = None        # the day those were last written under
         self._read = self._saved = False
         self._load()
 
@@ -53,14 +60,31 @@ class Usage:
         """What today cost so far, with `more` seconds that are not counted yet."""
         return (self.seconds + more) * USD_PER_MINUTE / 60
 
-    def add(self, seconds: float) -> None:
+    def hold(self, line, uncounted: float) -> None:
+        """Write down what this connection may use next. It must end if there is a `problem` after this."""
+        if self._held.get(line, 0) < uncounted + LEFT_S or self._held_on != self._today():
+            self._held[line] = uncounted + RESERVE_S
+            self._keep()
+
+    def settle(self, line) -> None:
+        """This connection has ended, and everything it used was added."""
+        if self._held.pop(line, None) is not None:
+            self._keep()
+
+    def add(self, seconds: float, line=None, uncounted: float = 0) -> None:
+        """Count this. The connection it is from has used `uncounted` more since."""
         if seconds <= 0:
             return
+        if line is not None:
+            self._held[line] = uncounted + RESERVE_S
         day = self._today()
         if not self._unknown():
             self._days[day] = self._days.get(day, 0) + seconds
         for old in sorted(self._days)[:-KEEP_DAYS]:
             del self._days[old]
+        self._keep()
+
+    def _keep(self) -> None:
         self._saved = False
         if self._read:      # never over a count that is still there to be read
             self._save()
@@ -103,13 +127,19 @@ class Usage:
             LOG.warning("v4 voice: usage not saved, errno=%s", error.errno)
 
     def _write(self) -> None:
+        today, days = self._today(), dict(self._days)
+        if self._held and not self._unknown():
+            days[today] = self.seconds + sum(self._held.values())
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         temp = self.path.with_name(f".{self.path.name}.{secrets.token_hex(4)}.tmp")
         fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
             with os.fdopen(fd, "w") as handle:
-                json.dump(self._days, handle)
+                json.dump(days, handle)
+                handle.flush()
+                os.fsync(handle.fileno())
             os.replace(temp, self.path)
+            self._held_on = today
         except BaseException:
             temp.unlink(missing_ok=True)
             raise

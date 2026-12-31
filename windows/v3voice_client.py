@@ -25,9 +25,8 @@ MAX_BACKOFF = 10
 QUICK_DISCONNECT_S = 5
 STABLE_SESSION_S = 30
 VERSION = "3"
-# v4 starts a helper for each voice session and closes the microphone by ending it. So a helper of v4's, known by
-# this port or by the panel, leaves when it finds no link for this long. v3's helper stays and keeps trying.
-V4_PORT = 8412
+# v4 starts a helper for each voice session and closes the microphone by ending it. So a helper of v4's, which it is
+# told when it starts or knows by the panel, leaves when it finds no link for this long. v3's stays and keeps trying.
 GIVE_UP_S = 15
 _BEGAN = time.monotonic()
 WRONG_PEER = "That wasn't Jarvis"
@@ -148,14 +147,14 @@ def _send(sock, data, deadline):
 
 class Client:
     def __init__(self, host, port, key_path, *, canceller, on_connect, on_disconnect,
-                 on_event, on_audio, on_state):
+                 on_event, on_audio, on_state, v4=False):
         if host != "127.0.0.1":
             raise ValueError("Voice requires the loopback address.")
         self._address = (host, port)
         with Path(key_path).open("rb") as stream:
             self._key = wire.derive_k3(wire.parse_key(stream.read(66)))
         self._canceller = bool(canceller)
-        self._leaves = port == V4_PORT
+        self._leaves = v4
         self._run, self._born = secrets.token_hex(8), _BEGAN
         self._connect, self._disconnect = on_connect, on_disconnect
         self._event, self._audio, self._state = on_event, on_audio, on_state

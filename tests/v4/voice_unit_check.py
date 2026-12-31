@@ -1,12 +1,18 @@
 """Cloud voice's parts and the moments that can collide: threads, a second click, a late answer, the daily limit."""
 
 import asyncio
+import base64
 import json
+import logging
+import os
 from pathlib import Path
+from queue import Queue
+import random
 import secrets
 from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -16,9 +22,10 @@ from fake_live import KEY
 from jarvis.v3.voice.link import VoiceLink
 from jarvis.v4.brain import Result
 from jarvis.v4.prefs import write_key
-from jarvis.v4.voice.live import ASK_AGAIN, CUT, GAP_S, LINE_S, MIC_FRAMES, PAUSE_S, RATE, Outlet, Player, _refusal, fit
+from jarvis.v4.voice.live import (ASK_AGAIN, CLOSE_S, CUT, GAP_S, LINE_S, MIC_FRAMES, PAUSE_S, RATE, Outlet, Player,
+                                  _refusal, fit)
 from jarvis.v4.voice.mode import VoiceMode
-from jarvis.v4.voice.usage import Usage
+from jarvis.v4.voice.usage import RESERVE_S, Usage
 from voice2_live_check import FRAME, Case, Link
 from windows import v3voice_client as client
 
@@ -220,6 +227,59 @@ class Playing(unittest.TestCase):
         self.player.put(self.source, TALK)
         self.assertTrue(self.player.active)
 
+    def test_a_second_cut_drops_the_answer_he_was_waiting_for(self):
+        def says(start):
+            self.player.words(self.source, "Words.", start, start + 500)
+            self.player.put(self.source, TALK)
+            return self.player.active
+
+        self.assertTrue(says(1000))
+        self.assertTrue(self.player.cut())
+        self.player.new(self.source, 2000)
+        self.assertTrue(self.player.cut())      # before the answer to that began: it is the one he cut
+        self.assertFalse(says(3000))
+        self.assertFalse(self.player.cut())
+        self.player.new(self.source, 4000)
+        self.assertTrue(says(5000))
+
+    def test_words_that_the_cut_answer_was_for_do_not_bring_it_back(self):
+        self.player.words(self.source, "The answer.", 2000, 2500)
+        self.player.put(self.source, TALK)
+        self.player.cut()
+        self.player.new(self.source, 1000)      # his transcript came late
+        self.player.words(self.source, "Its next sentence.", 2700, 3200)
+        self.player.put(self.source, TALK)
+        self.assertFalse(self.player.active)
+
+    def test_a_result_opens_speech_for_itself_and_not_for_what_was_cut(self):
+        self.player.words(self.source, "Old.", 1000, 1500)
+        self.player.put(self.source, TALK)
+        self.player.cut()
+        self.player.words(self.source, "Its next sentence.", 1700, 2200)
+        self.player.new(self.source, None)
+        self.player.put(self.source, TALK)
+        self.assertFalse(self.player.active)
+        self.player.words(self.source, "The result.", 2600, 3000)
+        self.player.put(self.source, TALK)
+        self.assertTrue(self.player.active)
+
+    def test_the_talk_key_between_a_question_and_its_answer_costs_him_nothing(self):
+        for _tap in range(2):
+            self.player.cut()
+        self.player.new(self.source, 1000)
+        for _tap in range(2):       # a double tap opens the HUD
+            self.assertFalse(self.player.cut())
+        self.player.words(self.source, "The answer.", 2000, 2500)
+        self.player.put(self.source, TALK)
+        self.assertTrue(self.player.active)
+
+    def test_a_cut_before_the_first_sound_of_an_answer_drops_it(self):
+        self.player.new(self.source, 1000)
+        self.player.words(self.source, "The answer.", 2000, 2500)
+        self.player.cut()
+        self.player.put(self.source, TALK)
+        self.assertFalse(self.player.active)
+
     def test_an_unmuted_speaker_starts_with_the_next_thing_said(self):
         self.player.words(self.source, "One", 0, 500)
         self.player.put(self.source, TALK)
@@ -319,6 +379,57 @@ class Counting(unittest.TestCase):
         self.assertEqual(self.usage().seconds, 12)
 
 
+    def on_disk(self):
+        return json.loads(self.path.read_text())
+
+    def test_what_a_connection_may_use_is_on_disk_before_and_corrected_after(self):
+        usage, line = self.usage(), object()
+        usage.hold(line, 0)
+        self.assertEqual((usage.seconds, self.usage().seconds), (0, RESERVE_S))
+        for used in range(60):
+            usage.hold(line, used)
+            self.assertGreaterEqual(self.usage().seconds, used + CLOSE_S)       # it may need that long to end
+            self.assertLessEqual(self.usage().seconds, used + RESERVE_S)
+        usage.add(58, line, uncounted=2)
+        self.assertEqual((usage.seconds, self.usage().seconds), (58, 60 + RESERVE_S))
+        usage.settle(line)
+        self.assertEqual(self.on_disk(), {"2026-01-05": 58})
+
+    def test_two_connections_hold_their_own_time(self):
+        usage = self.usage()
+        usage.hold("old", 4)
+        usage.hold("new", 0)
+        self.assertEqual(self.usage().seconds, 4 + 2 * RESERVE_S)
+        usage.settle("old")
+        usage.settle("old")
+        self.assertEqual(self.usage().seconds, RESERVE_S)
+
+    def test_a_restart_after_a_failed_save_does_not_forget_what_was_used(self):
+        usage = self.usage()
+        usage.hold("line", 0)
+        with patch("jarvis.v4.voice.usage.os.replace", side_effect=OSError(28, "full")):
+            usage.add(5, "line")
+            self.assertIn("write", usage.problem())
+            usage.settle("line")
+        self.assertGreaterEqual(self.usage().seconds, 5)        # and the disk has space again
+
+    def test_time_held_over_midnight_moves_to_the_new_day(self):
+        day = ["2026-01-05"]
+        usage = Usage(self.path, today=lambda: day[0])
+        usage.hold("line", 0)
+        day[0] = "2026-01-06"
+        usage.hold("line", 1)
+        self.assertEqual(self.on_disk(), {"2026-01-06": 1 + RESERVE_S})
+
+    def test_a_damaged_day_stays_damaged_whatever_is_held(self):
+        self.path.parent.mkdir()
+        self.path.write_text("{")
+        usage = self.usage()
+        usage.hold("line", 0)
+        self.assertIn("damaged", usage.problem())
+        self.assertEqual(self.on_disk(), {"2026-01-05": None})
+
+
 class Cloud(Case):
     """`Case` with a clock that can jump ahead."""
 
@@ -342,9 +453,9 @@ class Cloud(Case):
     def notes_to(self, peer, kind="commentary"):
         return [event["content"] for event in peer.of(f"session.{kind}.append") if event["content"]]
 
-    async def ask(self, peer, words, ident="item_1"):
+    async def ask(self, peer, words, ident="item_1", start=0):
         count = len(self.service.desk.asked)
-        peer.heard(words)
+        peer.heard(words, start=start)
         peer.delegate(ident)
         await self.until(lambda: len(self.service.desk.asked) > count, "the request")
         return self.service.desk.asked[-1]
@@ -640,6 +751,62 @@ class Asking(Cloud):
         self.clock.ahead += LINE_S
         self.assertEqual((await self.ask(peer, "Zoom in.")).text, "Zoom in.")
 
+    async def lines(self, count):
+        await self.until(lambda: len(self.service.hub.get("transcript")) >= count, f"line {count}")
+
+    async def test_a_new_request_right_after_a_short_reply_leaves_the_answered_question_out(self):
+        peer = await self.go()
+        peer.heard("Is it raining?")
+        peer.says("No.", start=700)
+        await self.lines(2)
+        task = await self.ask(peer, "Zoom in.", start=1300)
+        self.assertEqual(task.text, "Zoom in.")
+        self.assertIn("already dealt with", task.context)
+        self.assertIn("Owner: Is it raining?\nJarvis: No.\nOwner: Zoom in.", task.context)
+
+    async def test_words_after_a_short_on_it_are_the_request_and_the_earlier_ones_its_context(self):
+        peer = await self.go()
+        peer.heard("Open the chart.")
+        peer.says("On it.", start=500)
+        await self.lines(2)
+        task = await self.ask(peer, "And zoom in.", start=1100)
+        self.assertEqual(task.text, "And zoom in.")
+        self.assertIn("Owner: Open the chart.", task.context)
+
+    async def test_the_last_words_of_a_sentence_can_come_after_the_reply_to_it(self):
+        peer = await self.go()
+        peer.heard("Is it")
+        peer.says("No.", start=700)
+        await self.lines(2)
+        peer.heard(" raining?", start=200)      # before the reply on the timeline, after it on the wire
+        await self.lines(3)
+        self.assertEqual((await self.ask(peer, "Zoom in.", start=1300)).text, "Zoom in.")
+        peer.heard("Open the", start=5000)
+        peer.says("Sure.", start=5600)
+        await self.lines(4)
+        self.assertEqual((await self.ask(peer, " chart.", "item_2", start=5200)).text, "Open the chart.")
+
+    async def test_each_of_two_answered_requests_goes_alone(self):
+        peer = await self.go()
+        peer.heard("Is it raining?")
+        peer.says("No.", start=700)
+        peer.heard("Zoom in.", start=1300)
+        peer.says("On it.", start=1800)
+        await self.lines(4)
+        peer.delegate("item_1")
+        await self.until(lambda: self.service.desk.asked, "the request")
+        self.assertEqual(self.service.desk.asked[0].text, "Zoom in.")
+
+    async def test_an_on_it_after_the_delegation_takes_no_words_from_it(self):
+        peer = await self.go()
+        peer.heard("Open the chart.")
+        peer.delegate("item_1")
+        await self.until(lambda: self.voice._engine._handing, "the hand-over")
+        peer.says("On it.", start=500)
+        peer.heard("And zoom in.", start=1100)
+        await self.until(lambda: self.service.desk.asked, "the request")
+        self.assertEqual(self.service.desk.asked[0].text, "Open the chart. And zoom in.")
+
     async def test_an_acknowledgment_before_the_delegation_does_not_use_up_the_words(self):
         peer = await self.go()
         peer.heard("Zoom in.")
@@ -877,6 +1044,37 @@ class Spending(Cloud):
             self.assertIn("write", await self.voice.start("cloud"))
         self.assertEqual(len(self.live.peers), 1)
 
+    def on_disk(self):
+        return sum(json.loads(self.settings.usage_file.read_text()).values())
+
+    async def test_a_crash_at_any_moment_leaves_no_time_out_of_the_file(self):
+        await self.go()
+        for _ in range(12):         # and no total comes from the other side
+            self.clock.ahead += 1
+            used = self.clock() - self.voice._engine._sock.started_at
+            await asyncio.sleep(0.15)
+            self.assertGreaterEqual(self.on_disk(), used)
+            self.assertLess(self.on_disk(), used + RESERVE_S + 2)
+        await self.voice.stop()
+
+    async def test_a_restart_after_a_failed_save_still_knows_the_last_charges(self):
+        peer = await self.go(usdLimit=1.0)
+        peer.usage(40)
+        await self.until(lambda: self.service.hub.get("voice")["secondsToday"] == 40, "the count")
+        with patch("jarvis.v4.voice.usage.os.replace", side_effect=OSError(28, "full")):
+            peer.usage(44)
+            await self.until(lambda: not peer.open, "the end")
+            await self.voice.close()
+        self.voice = self.mode()
+        self.assertGreaterEqual(self.voice.usage.seconds, 44)
+
+    async def test_no_connection_opens_when_its_time_cannot_be_written_down_first(self):
+        peer = await self.go()
+        with patch("jarvis.v4.voice.usage.os.replace", side_effect=OSError(28, "full")):
+            peer.drop()
+            await self.until(lambda: "write" in self.note(), "the reason")
+        self.assertEqual(len(self.live.peers), 1)
+
     async def test_a_higher_limit_lets_it_run_again(self):
         peer = await self.go(usdLimit=0.10)
         peer.usage(130)
@@ -1066,6 +1264,340 @@ class Reporting(Cloud):
         await self.until(lambda: not peer.open, "the rest")
         self.report()
         await self.until(lambda: len(self.live.peers) == 2 and self.notes_to(self.live.peer), "the report")
+
+
+class Wire:
+    """GPT-Live's end of one connection, in memory. The test puts in what it says, so nothing depends on a network."""
+
+    def __init__(self, clock):
+        self.clock, self.inbox, self.began, self.over = clock, Queue(), clock(), None
+
+    @property
+    def used(self):
+        return (self.clock() if self.over is None else self.over) - self.began
+
+    def end(self):
+        self.over = self.clock() if self.over is None else self.over
+
+    def send(self, text):
+        kind = json.loads(text)["type"]
+        if kind == "session.start":
+            self.inbox.put({"type": "session.started"})
+        elif kind == "session.close":
+            self.end()
+            self.inbox.put({"type": "session.closed", "usage": {"type": "duration", "seconds": self.used}})
+
+    def recv_data(self, control_frame):
+        event = self.inbox.get()
+        if event is None:
+            raise ConnectionError
+        return 1, json.dumps(event)
+
+    def abort(self):
+        self.inbox.put(None)
+
+    def shutdown(self):
+        self.end()
+
+    def settimeout(self, _seconds):
+        pass
+
+
+class Popup(Link):
+    """It keeps which answer each piece of sound was from, and is gone as soon as it is told to quit."""
+
+    def launch_helper(self):
+        super().launch_helper()
+        self.session.on_audio = lambda _id, pcm, _rate, _first, _last=None: self.audio.append(int(pcm[0]))
+
+    def request_quit(self):
+        return False
+
+
+class Shuffled(Case):
+    """Whatever the order: words, speech, sound that comes late, the key, results, lost connections, a full disk, a
+    crash. After every step each request has only his newest words, no sound of a cut answer is played, and the usage
+    file covers what was used."""
+
+    SEEDS, STEPS = (*range(1, 25), 129, 405), 45        # the last two found late words that reopened a cut answer
+
+    async def test_any_order_keeps_the_rules(self):
+        loop, self.now, self.voice = asyncio.get_running_loop(), 1000.0, None
+        loop.set_debug(False)
+        loop.slow_callback_duration = float("inf")
+        real = loop.time
+        loop.time = self.clock = lambda: self.now
+        self.full = False
+        replace_file = os.replace
+
+        def on_disk(*paths):
+            if self.full:
+                raise OSError(28, "full")
+            replace_file(*paths)
+
+        self.prefs.update(cloudAllowed=True, usdLimit=50.0)
+        write_key(self.settings, KEY)
+        logging.getLogger("jarvis.v4.voice").setLevel(logging.CRITICAL)
+        self.addCleanup(logging.getLogger("jarvis.v4.voice").setLevel, logging.NOTSET)
+        with patch("jarvis.v4.voice.usage.os.replace", on_disk), patch("jarvis.v4.voice.usage.os.fsync"):
+            try:
+                for seed in self.SEEDS:
+                    self.steps = []
+                    try:
+                        await self.round(random.Random(seed))
+                    except Exception as error:
+                        raise AssertionError(f"seed {seed}, after: {' | '.join(self.steps)}\n{error!r}") from error
+                    finally:
+                        self.full = False
+                        await self.wait_for(self.voice.close())
+            finally:
+                loop.time = real
+
+    async def round(self, rng):
+        self.rng = rng
+        self.settings.usage_file.unlink(missing_ok=True)
+        self.used, self.crashes, self.wrong, self.tasks = 0.0, 0, [], []
+        self.answer, self.dead, self.word, self.handed = 0, set(), 0, set()
+        self.service.desk = self
+        self.begin()
+        steps = {"he speaks": 6, "he speaks late": 2, "late words": 2, "Jarvis speaks": 7, "late sound": 3,
+                 "key down": 2, "key up": 2, "hush": 1, "delegation": 5, "result": 3, "total": 2, "time": 3,
+                 "lost": 0.7, "full disk": 0.4, "crash": 0.4}
+        for _step in range(self.STEPS):
+            if self.engine._sock is None or not self.engine._up():
+                await self.connect()
+            name = rng.choices(list(steps), list(steps.values()))[0]
+            self.steps.append(name)
+            await getattr(self, "do_" + name.replace(" ", "_"))()
+            await self.settle()
+
+    # --- the service, a connection and time ------------------------------------------------------------------
+
+    def begin(self):
+        self.wires, self.full = [], False
+
+        def connect(_url, **_options):
+            self.wires.append(Wire(self.clock))
+            return self.wires[-1]
+
+        self.voice = VoiceMode(self.service, clock=self.clock, live_connect=connect, link_factory=self.popup)
+
+    def popup(self, session_factory):
+        self.links.append(Popup(session_factory))
+        return self.links[-1]
+
+    @property
+    def engine(self):
+        return self.voice._engine or SimpleNamespace(_sock=None)
+
+    async def connect(self):
+        """Do what he would until there is a connection again, and start its timeline."""
+        self.full = False
+        if self.voice._engine is None:
+            self.assertIsNone(await self.wait_for(self.voice.start("cloud")))
+        while not self.engine._up():
+            if self.engine._ended:
+                self.link.session.key(True)
+                self.link.session.key(False)
+            await self.time(0.1)
+            await self.until_real(lambda: self.engine._sock is None or self.engine._up())
+        self.sock, self.wire = self.engine._sock, self.wires[-1]
+        self.said, self.late, self.sounds, self.replies = [], [], [], []
+        self.spoken_to, self.prompt, self.costly, self.speaking = -1, None, False, False
+
+    async def until_real(self, check):
+        end = time.monotonic() + 5
+        while not check():
+            self.assertLess(time.monotonic(), end, "stuck")
+            await asyncio.to_thread(time.sleep, 0.0005)
+
+    async def wait_for(self, work):
+        """Threads need real time and timers this clock's, so give both until it is done."""
+        job = asyncio.ensure_future(work)
+        while not job.done():
+            await asyncio.to_thread(time.sleep, 0.0005)
+            self.now += 0.01
+        return job.result()
+
+    async def time(self, seconds):
+        for _ in range(max(1, round(seconds / 0.05))):
+            self.now += 0.05
+            await self.settle()
+
+    async def settle(self):
+        """Let everything that was put in arrive, then look at the rules."""
+        player = getattr(self.engine, "player", None)
+        if player is not None:
+            with player._changed:
+                player._changed.notify_all()
+        for _ in range(6):
+            await asyncio.sleep(0)
+        if self.engine._sock is None and self.wires:        # the goodbye goes through two threads
+            await self.until_real(lambda: self.wires[-1].over is not None)
+        self.check()
+
+    def check(self):
+        self.listen()
+        if self.wrong:
+            raise AssertionError(self.wrong[0])
+        if self.settings.usage_file.exists():
+            written = sum(json.loads(self.settings.usage_file.read_text()).values())
+            used = self.used + sum(wire.used for wire in self.wires)
+            if written < used - 1e-6:
+                raise AssertionError(f"the file says {written:.2f} s, and {used:.2f} s were used")
+            if written > used + RESERVE_S * (self.crashes + 1) + 0.5:
+                raise AssertionError(f"the file says {written:.2f} s, and only {used:.2f} s were used")
+
+    def listen(self):
+        """What was played since the last look."""
+        played, self.link.audio[:] = list(self.link.audio), []
+        if self.dead & set(played):
+            self.wrong.append(f"sound of answer {min(self.dead & set(played))}, which was cut")
+
+    # --- what can happen -------------------------------------------------------------------------------------
+
+    def ms(self):
+        return round((self.now - self.wire.began) * 1000)
+
+    def send(self, kind, **fields):
+        self.engine._event(self.sock, "session." + kind, {"type": "session." + kind, **fields})
+
+    async def do_he_speaks(self, late=False):
+        self.hear()     # his own words come in order
+        start, count = self.ms(), self.rng.randint(1, 3)
+        words = [(f"w{self.word + n}", start + 100 * n, self.sock) for n in range(1, count + 1)]
+        self.word += count
+        before = self.prompt        # an answer to these words is also one to what he waits for already
+        waits = before is not None and not before.begun and not before.cut and (before.known or before.waits)
+        self.prompt = SimpleNamespace(known=False, cut=False, begun=False, waits=waits)
+        self.late = [(words, self.prompt)]
+        if not late:
+            self.hear()
+        await self.time(0.1 * count + self.rng.choice((0.1, 0.15, 0.4, 0.9, 1.5)))
+
+    async def do_he_speaks_late(self):
+        await self.do_he_speaks(late=True)
+
+    async def do_late_words(self):
+        self.hear()
+
+    def hear(self):
+        for words, prompt in self.late:
+            for word, start, _sock in words:
+                self.send("input_transcript.delta", delta=" " + word, start_ms=start, end_ms=start + 90)
+            self.said.append(words)
+            prompt.known = True
+            if prompt.begun and not prompt.cut:
+                self.costly = False
+        self.late = []
+
+    async def do_Jarvis_speaks(self):
+        while self.ms() <= self.spoken_to:      # one stretch at a time, and none begins in the future
+            await self.time(0.05)
+        start, fresh = self.ms(), self.prompt is not None and not self.prompt.begun
+        if fresh:       # a new answer. The sound of the last one was sent before it
+            while self.sounds:
+                await self.do_late_sound()
+            self.answer, self.prompt.begun, self.speaking = self.answer + 1, True, True
+            if self.prompt.cut:
+                self.dead.add(self.answer)
+            elif self.prompt.known or self.prompt.waits:
+                self.costly = False
+        elif not self.speaking:
+            return
+        self.replies.append(start)
+        self.spoken_to = start + 500
+        self.send("output_transcript.delta", delta=f"Answer {self.answer}.", start_ms=start, end_ms=start + 500)
+        self.sounds += [self.answer] * self.rng.randint(1, 3)
+        if self.rng.random() < 0.7:
+            await self.do_late_sound()
+            if fresh and self.prompt.known and not self.prompt.cut and not self.engine.player.active:
+                raise AssertionError(f"answer {self.answer} is not heard")
+        await self.time(self.rng.choice((0.05, 0.3, 0.9)))
+
+    async def do_late_sound(self):
+        if self.sounds:
+            pcm = np.full(RATE // 4, self.sounds.pop(0), dtype="<i2")
+            self.send("output_audio.delta", delta=base64.b64encode(pcm.tobytes()).decode())
+
+    def cut(self, how):
+        player, prompt = self.engine.player, self.prompt
+        with player._changed:       # nothing can be played between this look and the cut
+            self.listen()
+            waits = prompt is not None and prompt.known and not prompt.begun
+            costs = not player.over or (self.costly and waits)
+            how()
+        self.dead |= set(range(1, self.answer + 1))
+        self.costly = self.costly or costs
+        if costs and prompt is not None:
+            prompt.waits = False
+        for asked in (prompt, *(late for _words, late in self.late)):
+            if asked is not None and (asked.begun or (waits and costs and asked is prompt)):
+                asked.cut = True
+
+    async def do_key_down(self):
+        self.cut(lambda: self.link.session.key(True))
+
+    async def do_key_up(self):
+        self.link.session.key(False)
+
+    async def do_hush(self):
+        self.cut(self.engine.hush)
+
+    async def do_delegation(self):
+        if self.engine._handing is None:
+            self.before = list(self.replies)
+        self.send("delegation.created", delegation={"id": f"item_{len(self.steps)}"})
+        await self.time(self.rng.choice((0.05, 0.4)))
+
+    def submit(self, text, *, via, context):
+        """The desk. The request must be all he said since the last answer that began before the delegation, if that is
+        anything, and never both what he said before an answer and after it."""
+        words = text.split()
+        ends = {word: said[-1][1] for said in self.said for word, *_ in said}
+        old = [word for word in words if word not in ends or word in self.handed]
+        split = [reply for reply in self.before if len({ends.get(word, 0) > reply for word in words}) > 1]
+        newest = [word for word, end in ends.items()
+                  if self.before and end > self.before[-1] and word not in self.handed]
+        if old or split or self.engine._sock is not self.sock or (newest and words != newest):
+            self.wrong.append(f"the request {words}: old {old}, answered at {split}, the newest words are {newest}")
+        self.handed |= set(words)
+        task = SimpleNamespace(id=f"T{self.word}", done=asyncio.get_running_loop().create_future())
+        self.tasks.append(task)
+        return task
+
+    async def do_result(self):
+        if self.tasks and self.tasks[-1].id in self.engine._following:
+            self.tasks.pop().done.set_result(Result("done", "Done."))
+            await self.settle()
+            self.send("commentary.appended")
+            self.prompt = SimpleNamespace(known=True, cut=False, begun=False, waits=False)
+
+    async def do_total(self):
+        self.send("usage.updated", usage={"seconds": self.wire.used * self.rng.choice((0.7, 1))})
+
+    async def do_time(self):
+        await self.time(self.rng.choice((0.5, 1.2, 4, 8)))
+
+    async def do_lost(self):
+        old = self.sock
+        self.wire.end()
+        self.wire.inbox.put(None)
+        await self.until_real(lambda: self.engine._sock is not old)
+        self.hear()             # what was still on its way belongs to nothing now
+
+    async def do_full_disk(self):
+        self.full = True
+
+    async def do_crash(self):
+        """The service dies: nothing is written any more, and the next one has only the file."""
+        kept = self.settings.usage_file.read_bytes()
+        for wire in self.wires:
+            wire.end()
+        self.used, self.crashes = self.used + sum(wire.used for wire in self.wires), self.crashes + 1
+        await self.wait_for(self.voice.close())
+        self.settings.usage_file.write_bytes(kept)
+        self.begin()
 
 
 class RealLink(Cloud):

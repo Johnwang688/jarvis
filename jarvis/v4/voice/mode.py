@@ -228,21 +228,26 @@ class VoiceMode:
     def key(self) -> str:
         return read_key(self.service.s) or ""
 
-    def cloud_problem(self, uncounted: float = 0) -> str | None:
-        """Why cloud voice may not run now, given seconds that are not in today's count yet."""
+    def cloud_problem(self, line=None, uncounted: float = 0) -> str | None:
+        """Why cloud voice may not run now, given the seconds of this connection that are not in today's count yet."""
         prefs = self.service.prefs.get()
         if not prefs["cloudAllowed"]:
             return "Cloud voice is off. Allow it in Settings first."
         if not self.key():
             return "Cloud voice needs an OpenAI key. Run `jarvis v4 voice key` first."
+        if line is not None:
+            self.usage.hold(line, uncounted)
         if problem := self.usage.problem():
             return problem
         if self.usage.usd(uncounted) >= prefs["usdLimit"]:
             return LIMIT.format(prefs["usdLimit"])
         return None
 
-    def spent(self, seconds: float) -> None:
-        self.usage.add(seconds)
+    def settle(self, line) -> None:
+        self.usage.settle(line)
+
+    def spent(self, seconds: float, line=None, uncounted: float = 0) -> None:
+        self.usage.add(seconds, line, uncounted)
         self.service.hub.update("voice", secondsToday=int(self.usage.seconds), usdToday=round(self.usage.usd(), 4),
                                 usdLimit=self.service.prefs.get()["usdLimit"])
 

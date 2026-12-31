@@ -1,6 +1,6 @@
 """The voice pop-up's v4 panel: negotiation, bounds, drawing, clicks and the double tap, with no real device."""
 
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import replace
 import hashlib
 import json
@@ -18,7 +18,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests" / "v3"))
 
-from jarvis.v3.voice import link, wire  # noqa: E402
+from jarvis.v3.voice import installation, link, wire  # noqa: E402
 from voice_helper_check import FakeDevices  # noqa: E402
 from voice_popup_check import FakeWin32  # noqa: E402
 from windows import v3voice_client as client, v3voice_key as key, v3voice_main as main  # noqa: E402
@@ -237,7 +237,7 @@ class Leaving(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.key = Path(folder.name) / "voice.key"
+        self.key = Path(folder.name) / "voice-link.key"
         self.key.write_bytes(b"2b" * 32)
         self.key.chmod(0o600)
         self.sessions = []
@@ -262,12 +262,11 @@ class Leaving(unittest.TestCase):
             seen.client.run()
             seen.ended = time.monotonic()
 
-        with (patch.object(client, "V4_PORT", port if v4 else -1),
-              patch.object(client, "_BEGAN", time.monotonic() - age)):
+        with patch.object(client, "_BEGAN", time.monotonic() - age):
             seen.client = client.Client("127.0.0.1", port, self.key, canceller=False,
                                         on_connect=lambda: seen.connects.append(time.monotonic()),
                                         on_disconnect=lambda _dropped: seen.lost.append(time.monotonic()),
-                                        on_event=event, on_audio=Mock(), on_state=Mock())
+                                        on_event=event, on_audio=Mock(), on_state=Mock(), v4=v4)
         thread = threading.Thread(target=run)
         thread.start()
         self.addCleanup(thread.join, 8)
@@ -289,7 +288,7 @@ class Leaving(unittest.TestCase):
             self.assertIsNone(v3.ended)
         self.assertEqual(v4.connects, [])
 
-    def test_after_a_loss_it_gives_up_too_even_on_another_port(self):
+    def test_after_a_loss_it_gives_up_too_even_when_it_was_not_told(self):
         voice = self.link()
         with patch.object(client, "GIVE_UP_S", .7):
             helper = self.helper(voice.port, v4=False)
@@ -345,8 +344,8 @@ class Leaving(unittest.TestCase):
         self.assertEqual(json.loads(helper.client._hello()).keys(), {"features", "canceller", "version"})
 
     def test_a_new_helper_waits_for_an_old_one_to_leave(self):
-        for port, tries, ran in ((client.V4_PORT, 3, 1), (8409, 1, 0)):
-            with self.subTest(port=port):
+        for word, tries, ran in ((["--v4"], 3, 1), ([], 1, 0)):
+            with self.subTest(word=word):
                 taken, made = [], Mock()
                 made.return_value.run.return_value = 0
 
@@ -355,26 +354,86 @@ class Leaving(unittest.TestCase):
                     taken.append(1)
                     yield len(taken) == 3
 
-                self.assertEqual(main.main(["127.0.0.1", str(port), str(self.key)], mutex=mutex, make_helper=made), 0)
+                self.assertEqual(main.main(["127.0.0.1", "8421", str(self.key), *word], mutex=mutex,
+                                           make_helper=made), 0)
                 self.assertEqual((len(taken), made.call_count), (tries, ran))
 
     def test_it_does_not_wait_for_ever(self):
         with patch.object(client, "GIVE_UP_S", 0), patch.object(main, "_LEAVING_S", .3):
             began = time.monotonic()
-            self.assertEqual(main.main(["127.0.0.1", str(client.V4_PORT), str(self.key)],
+            self.assertEqual(main.main(["127.0.0.1", "8421", str(self.key), "--v4"],
                                        mutex=lambda _port: nullcontext(False), make_helper=Mock()), 0)
             self.assertTrue(.2 < time.monotonic() - began < 1.5)
 
-    def test_the_port_is_the_one_v4_uses(self):
-        source = (ROOT / "jarvis" / "config.py").read_text()
-        self.assertIn(f'"JARVIS_V4_VOICE_PORT", "{client.V4_PORT}"', source)
+    def launched(self, voice):
+        """What this link starts on the PC: the helper's own arguments."""
+        folder = self.key.parent
+        (folder / "venv" / "Scripts").mkdir(parents=True, exist_ok=True)
+        for name in ("venv/Scripts/pythonw.exe", "run-jarvis-voice.cmd", "interop"):
+            (folder / name).touch()
+        with ExitStack() as stack:
+            for name, value in (("_bridge", lambda: folder), ("_paired", lambda _bridge: True),
+                                ("_convert", lambda _flag, path: str(path)),
+                                ("WSL_INTEROP_SOCKET", folder / "interop")):
+                stack.enter_context(patch.object(installation, name, value))
+            stack.enter_context(patch.object(Path, "is_socket", lambda _path: True))
+            popen = stack.enter_context(patch.object(installation.subprocess, "Popen"))
+            popen.return_value.poll.return_value = None
+            self.assertTrue(voice.launch_helper())
+        argv = popen.call_args.args[0]
+        self.assertTrue(argv[1].endswith("v3voice_main.py"))
+        return argv[2:]
+
+    def start_on_pc(self, argv):
+        """Run the helper as the PC would, with these arguments and no real device."""
+        seen = SimpleNamespace(helper=None, ended=None)
+
+        def make(*args, **options):
+            seen.helper = main.Helper(*args, **options, devices=FakeDevices(), make_canceller=lambda: None,
+                                      make_key=Mock(), make_popup=lambda **_: Shown())
+            seen.helper._popup.close = Mock()
+            return seen.helper
+
+        def run():
+            main.main(argv, mutex=lambda _port: nullcontext(True), make_helper=make)
+            seen.ended = time.monotonic()
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        self.addCleanup(thread.join, 8)
+        self.addCleanup(lambda: seen.helper._client.close())
+        until(lambda: seen.helper)
+        return seen
+
+    def test_a_helper_knows_whose_it_is_from_its_launch_on_any_port(self):
+        port = self.closed_port()
+        ours, v3 = self.link(port=port), self.link(panel=False)
+        said, v3_said = self.launched(ours), self.launched(v3)
+        self.assertEqual(v3_said, ["127.0.0.1", str(v3.port), str(self.key)])
+        ours.close()
+        v3.close()
+        with patch.object(client, "GIVE_UP_S", 1):
+            lonely, v3s = self.start_on_pc(said), self.start_on_pc(v3_said)     # each misses its link
+            until(lambda: lonely.ended, 4)
+            self.assertIsNone(v3s.ended)
+
+    def test_a_helper_that_missed_its_session_makes_way_for_the_next_ones_on_any_port(self):
+        port = self.closed_port()
+        first = self.link(port=port)
+        argv = self.launched(first)
+        first.close()
+        leftover = self.start_on_pc(argv)
+        time.sleep(.05)
+        voice = self.link(port=port)
+        until(lambda: leftover.ended)
+        self.assertEqual(self.sessions, [])
+        self.assertFalse(voice.status()["connected"])
 
     def test_the_microphone_closes_with_the_link(self):
         voice, devices = self.link(), FakeDevices()
-        with (patch.object(client, "V4_PORT", voice.port), patch.object(client, "GIVE_UP_S", .7),
-              patch.object(client, "_BEGAN", time.monotonic())):
+        with patch.object(client, "GIVE_UP_S", .7), patch.object(client, "_BEGAN", time.monotonic()):
             helper = main.Helper("127.0.0.1", voice.port, self.key, logger=Mock(), devices=devices,
-                                 make_canceller=lambda: None, make_key=Mock(), make_popup=lambda **_: Shown())
+                                 make_canceller=lambda: None, make_key=Mock(), make_popup=lambda **_: Shown(), v4=True)
             helper._popup.close = Mock()
             thread = threading.Thread(target=helper.run)
             thread.start()

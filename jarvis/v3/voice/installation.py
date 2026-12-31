@@ -178,7 +178,7 @@ def setup():
     return result
 
 
-def launch(port):
+def launch(port, *, v4=False):
     bridge = _bridge()
     python = bridge / "venv" / "Scripts" / "pythonw.exe"
     key = bridge / "voice-link.key"
@@ -190,7 +190,8 @@ def launch(port):
         if not WSL_INTEROP_SOCKET.is_socket():
             raise HelperUnavailable("Windows launch is unavailable. Open WSL and retry.")
         env["WSL_INTEROP"] = str(WSL_INTEROP_SOCKET)
+    # An older helper that doesn't know --v4 ends at once, and v4 then says that the voice window isn't connected.
     return subprocess.Popen(
-        [str(python), _script_path(), "127.0.0.1", str(port), _convert("-w", key)],
+        [str(python), _script_path(), "127.0.0.1", str(port), _convert("-w", key), *(["--v4"] if v4 else [])],
         cwd=bridge, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL, start_new_session=True)
