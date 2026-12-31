@@ -126,12 +126,15 @@ class Looking(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Front window: Code, \"Plan 'x' aaa", line)
 
     async def test_one_read_at_a_time_and_no_more_than_one_a_gap(self):
+        await self.eyes.line()      # `start` reads once by itself: let that one end
+        self.now += 5
+        before = self.calls
         self.gate = asyncio.Event()
         for _ in range(3):
             self.eyes.look()
             self.now += 5
         await asyncio.sleep(0)
-        self.assertEqual(self.calls, 1)
+        self.assertEqual(self.calls, before + 1)
         self.gate.set()
         await self.eyes.line()      # waits for the read in flight
         await self.eyes.line()      # long enough after it was sent, so one more

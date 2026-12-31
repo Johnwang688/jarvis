@@ -71,7 +71,6 @@ class VoiceMode:
                 return problem
             if self._engine is not None:
                 if self._engine.name == kind:
-                    self.service.awareness.start()
                     self._engine.wake()
                     if not self._link.status()["connected"]:        # one that found no link for a while has left
                         self._waiting_since = self.clock()
@@ -84,6 +83,7 @@ class VoiceMode:
         self._stops += 1
         if self._engine is not None:
             self._engine.silence()      # now, not when a start that holds the lock is done
+            self.attend()
         async with self._changing:
             if self._engine is not None:
                 await self._down()
@@ -122,7 +122,6 @@ class VoiceMode:
             self._apply_mutes()
         problem = TURNED_OFF
         if stops == self._stops:
-            self.service.awareness.start()
             problem = await self._open_popup(engine)
             if stops != self._stops:
                 problem = TURNED_OFF
@@ -185,6 +184,7 @@ class VoiceMode:
         with self._mute_lock:
             self._engine, self._popups = None, (False, False)
         self._link, self._launched, self._joined = None, False, False
+        self.attend()           # a pop-up that arrived while this was closing must not leave it reading
         self._off(note)
 
     def _off(self, note: str = "") -> str:
@@ -265,6 +265,13 @@ class VoiceMode:
             if await self._up("local", stops) is None:
                 self.service.hub.line("jarvis", note, via="system")
 
+    def attend(self) -> None:
+        """The front window is read only while voice is awake, and this is the one place that decides it."""
+        if self._engine is not None and self._joined and self._engine.awake:
+            self.service.awareness.start()
+        else:
+            self.service.awareness.stop()
+
     async def window(self) -> str:
         return await self.service.awareness.line()
 
@@ -331,10 +338,12 @@ class VoiceMode:
         self.service.hub.update("voice", micMuted=mic, speakerMuted=speaker)
 
     def _helper(self, there: bool) -> None:
+        there = there and self._engine is not None      # a late post from a link that is gone
         self._joined, self._panel, self._waiting_since = there, None, self.clock()
         if self._engine is not None:
             self.service.hub.update("voice", helper=there)
             self._show_mutes()
+        self.attend()
 
     async def _watch(self, engine) -> None:
         while True:

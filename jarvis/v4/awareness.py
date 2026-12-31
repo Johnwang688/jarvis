@@ -1,7 +1,7 @@
-"""The front window's app and title, while voice is on and at no other time.
+"""The front window's app and title, while voice is awake and at no other time.
 
 It reads one list of windows and never takes a picture. A title is written by whatever is on screen, so it is cleaned,
-cut short and only ever information. What it knew goes when voice goes off, and an answer that arrives later is
+cut short and only ever information. What it knew goes when voice rests or goes off, and an answer that arrives later is
 dropped.
 """
 
@@ -17,9 +17,11 @@ APP_CHARS = 60
 
 
 class Awareness:
-    def __init__(self, connector, hub, *, projects=lambda: [], min_gap_s=1.0, ttl_s=10.0, clock=time.monotonic):
+    def __init__(self, connector, hub, *, projects=lambda: [], every_s=2.0, min_gap_s=1.0, ttl_s=10.0,
+                 clock=time.monotonic):
         self.connector, self.hub, self.projects = connector, hub, projects
-        self.min_gap_s, self.ttl_s, self.clock = min_gap_s, ttl_s, clock
+        self.every_s, self.min_gap_s, self.ttl_s, self.clock = every_s, min_gap_s, ttl_s, clock
+        self._following: asyncio.Task | None = None
         self._on = False
         self._session = 0                               # an answer only counts for the session that asked
         self._reading: asyncio.Task | None = None
@@ -31,11 +33,15 @@ class Awareness:
             self._on = True
             self._session += 1
             self.hub.set("desktop", {"watching": True})
+            self._following = asyncio.create_task(self._follow())
 
     def stop(self) -> None:
         self._on = False
         self._session += 1
         self._seen = None
+        if self._following is not None:
+            self._following.cancel()
+            self._following = None
         if self._reading is not None:
             self._reading.cancel()
             self._reading = None
@@ -57,6 +63,11 @@ class Awareness:
         if not self._on or self._seen is None or self.clock() - self._seen[1] > self.ttl_s:
             return ""
         return self._seen[0]
+
+    async def _follow(self) -> None:
+        while True:             # he switches windows without a word, and the HUD shows where he is
+            self.look()
+            await asyncio.sleep(self.every_s)
 
     async def _read(self, session: int, sent: float) -> None:
         try:
@@ -80,7 +91,7 @@ class Awareness:
         if project:
             line += f" (project {project})"
         self._seen = (line, sent)
-        self.hub.set("desktop", {"watching": True, "app": app, "title": title, "project": project, "at": time.time()})
+        self.hub.set("desktop", {"watching": True, "app": app, "title": title, "project": project})
 
 
 def _front(answer: dict) -> dict:

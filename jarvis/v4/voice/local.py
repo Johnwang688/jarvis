@@ -248,6 +248,11 @@ class Local:
         if ear is not None:
             ear._on_event(kind, **fields)
 
+    @property
+    def awake(self) -> bool:
+        """It has no connection to rest or lose, so only turning it off ends it."""
+        return not self._brain.closed
+
     def wake(self) -> None:
         pass
 

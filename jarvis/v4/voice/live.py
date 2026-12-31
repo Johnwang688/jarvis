@@ -584,6 +584,11 @@ class Live:
         self._jobs = set()
         self._spawn(self._beat())
 
+    @property
+    def awake(self) -> bool:
+        """It has a connection or is about to try for one. A rest, the limit and a lost line are not that."""
+        return not (self._over or self._ended) and (self._sock is not None or self._retry is not None)
+
     # --- called from any thread ----------------------------------------------------------------------------------
 
     def session(self, *, on_event, on_audio):
@@ -693,6 +698,7 @@ class Live:
         self.player.begin(sock)
         self.outlet.begin(sock)
         sock.open()
+        self.host.attend()
 
     def _setup(self) -> dict:
         prefs = self._service.prefs.get()
@@ -739,7 +745,6 @@ class Live:
         """No voice until the owner does something about it."""
         self._ended = why
         self._rest()
-        self._service.awareness.stop()
         self.event("notice", title="Stopped", text=note)
         self.host.ended(self, note, limit=why == "limit")
 
@@ -749,6 +754,7 @@ class Live:
         if sock is not None:
             sock.close()
         self._part()
+        self.host.attend()
 
     def _part(self) -> None:
         """The connection is gone, and its exchange with it. Half of what he said is no request, and no stop either."""
@@ -895,7 +901,6 @@ class Live:
             return
         self._was_cut(cut)
         if self._ended in ("lost", "limit"):
-            self._service.awareness.start()
             self.wake()
         else:
             self._open()
