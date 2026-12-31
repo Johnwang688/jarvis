@@ -4,7 +4,6 @@ import asyncio
 import json
 from pathlib import Path
 import re
-from types import SimpleNamespace
 import unittest
 
 from fake_connector import text
@@ -344,7 +343,7 @@ class Whole(ServiceCase):
         self.assertEqual(len(self.fake.named("list_windows")), count)
         self.assertEqual([task for task in asyncio.all_tasks() if "Awareness." in repr(task)], [])
         self.assertEqual({call["name"] for call in self.fake.calls} - {"list_windows", "list_threads", "list_projects"}, set())
-        self.assertEqual(Path(self.settings.data_dir).exists(), True)
+        self.assertTrue(Path(self.settings.data_dir).exists())
         found = [path for path in Path(self.settings.data_dir).rglob("*") if path.is_file()
                  and re.search(rb"chart\.py", path.read_bytes())]
         self.assertEqual(found, [], "a window title was written to disk")
