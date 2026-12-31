@@ -1,9 +1,13 @@
 """Jobs, their file, their news, and what happens when two things reach them at the same moment. No paid calls."""
 
 import asyncio
+from collections import defaultdict
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import random
+import re
 from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
@@ -16,9 +20,10 @@ from jarvis.v4 import opening, office as office_module, threads
 from jarvis.v4.brain import Result
 from jarvis.v4.connector import ConnectorError
 from jarvis.v4.hands import Refused
-from jarvis.v4.jobs import DAY_S, NOT_WRITTEN, STOP_TEXT, Book, Jobs, questions
-from jarvis.v4.office import Reports
+from jarvis.v4.jobs import DAY_S, NOT_WRITTEN, STOP_TEXT, Book, Jobs, questions, when
+from jarvis.v4.office import Office, Reports
 from jarvis.v4.service import Service
+from jarvis.v4.settings import Settings
 from jarvis.v4.state import Hub
 from service_check import CLICK, HAND_OVER, USAGE
 from voice2_core_check import JOB, LINK, Case, news, stamp
@@ -338,9 +343,9 @@ class Calls(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Refused):
             await self.start(title="Review", after="J1")
 
-    async def lost(self):
+    async def lost(self, **fields):
         self.answers["start_thread"] = ConnectorError("unreachable", "The connection broke.", ran=None)
-        return await self.start()
+        return await self.start(**fields)
 
     def row(self, thread="thread-9", *, at=1.0, **fields):
         return {"project": "fixture", "threadId": thread, "title": "Labels", "updatedAt": stamp(at), "link": LINK,
@@ -369,9 +374,39 @@ class Calls(unittest.IsolatedAsyncioTestCase):
         starting = asyncio.create_task(self.start())
         await self.until(lambda: self.sent)
         (row,) = json.loads(self.book.path.read_text())["jobs"]
-        self.assertEqual((row["state"], row["before"]), ("starting", ["old"]))
+        self.assertEqual((row["state"], row["before"]), ("starting", ["old", "other"]))
         gate.set()
         await starting
+
+    async def test_an_old_thread_that_gets_the_title_after_the_start_is_not_the_lost_one(self):
+        self.answers["list_threads"] = text([self.row("old", title="Docs", at=-60)])
+        job = await self.lost()
+        await self.jobs.stop("J1")
+        await self.jobs.found(job, [self.row("old")])       # renamed meanwhile
+        self.assertEqual((job.state, job.thread, len(self.sent)), ("unknown", None, 1))
+
+    async def test_the_threads_from_before_leave_the_file_once_the_start_is_settled(self):
+        self.answers["list_threads"] = text([self.row("old", title="Docs")])
+
+        def kept(id):
+            return next(row["before"] for row in json.loads(self.book.path.read_text())["jobs"] if row["id"] == id)
+
+        await self.start()
+        self.assertIsNone(kept("J1"))
+        await self.start(title="Review", after="J1")
+        self.change()
+        self.answers["start_thread"] = text("No such project.", isError=True)
+        with self.assertRaises(Refused):
+            await self.jobs.start_waiting("J2")
+        with self.assertRaises(Refused):
+            await self.start(title="Notes")
+        self.assertEqual((kept("J2"), kept("J3")), (None, None))
+        for id in ("J4", "J5"):
+            job = await self.lost(title=id)
+            self.assertEqual(kept(id), ["old"])             # still needed
+            await self.jobs.found(job, [self.row("a" + id, title=id), self.row("b", title="J5")])
+            self.assertIsNone(kept(id))
+        self.assertEqual([self.book.jobs[id].state for id in ("J4", "J5")], ["running", "unknown"])
 
     async def test_without_a_whole_look_before_the_start_nothing_is_guessed(self):
         many = text([self.row(f"other-{number}", title="Docs") for number in range(100)])       # there may be more
@@ -397,6 +432,53 @@ class Calls(unittest.IsolatedAsyncioTestCase):
         self.gates["start_thread"].set()
         await both[0]
         self.assertEqual(len(self.sent), 1)
+
+    async def test_a_retry_is_refused_though_the_lost_thread_is_found_during_its_look(self):
+        job = await self.lost()
+        self.answers["start_thread"] = text({"threadId": "thread-2"})
+        gate = await self.waiting("list_threads")
+        retry = asyncio.create_task(self.start())
+        await self.until(lambda: self.looks == 2 or retry.done())
+        await self.jobs.found(job, [self.row()])
+        gate.set()
+        with self.assertRaises(Refused) as refused:
+            await retry
+        self.assertIn("J1", str(refused.exception))
+        self.assertEqual((job.state, len(self.sent), self.looks), ("running", 1, 1))        # it needed no look
+
+    async def test_a_start_is_refused_when_its_twin_came_and_went_during_the_look(self):
+        first = await self.waiting("list_threads")
+        one = asyncio.create_task(self.start())
+        await self.until(lambda: self.looks == 1)
+        second = await self.waiting("list_threads")
+        two = asyncio.create_task(self.start())
+        await self.until(lambda: self.looks == 2)
+        first.set()
+        self.assertEqual((await one).state, "running")
+        second.set()
+        with self.assertRaises(Refused) as refused:
+            await two
+        self.assertIn("J1", str(refused.exception))
+        self.assertEqual(len(self.sent), 1)
+
+    async def test_a_waiting_job_does_not_start_beside_its_twin(self):
+        await self.start(title="First")
+        await self.start(after="J1")
+        self.change()
+        twin = await self.lost()
+        with self.assertRaises(Refused) as refused:
+            await self.jobs.start_waiting("J2")
+        self.assertIn(twin.id, str(refused.exception))
+        await self.jobs.found(twin, [self.row()])
+        gate = await self.waiting("list_threads")
+        late = asyncio.create_task(self.jobs.start_waiting("J2"))
+        await self.until(lambda: self.looks == 3)
+        self.change(threadId="thread-9")            # the twin changes during the look
+        gate.set()
+        with self.assertRaises(Refused) as refused:
+            await late
+        self.assertIn(twin.id, str(refused.exception))
+        self.assertEqual((self.book.jobs["J2"].state, len(self.sent)), ("waiting", 2))
 
     async def test_what_reaches_a_waiting_job_during_the_look_counts(self):
         await self.start()
@@ -458,6 +540,23 @@ class Calls(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Refused):
             await message
         self.assertEqual(job.state, "stopped")
+
+    async def test_a_restart_knows_a_confirmed_stop_until_the_message_after_it_went_out(self):
+        def on_disk():
+            book = Book(self.book.path)
+            book.load()
+            job = Jobs(self.jobs.connector, self.jobs.s, book, changed=None, news=None).get("J1")
+            return job.stopAsked, job.stopSent, len(book.reports)
+
+        job = await self.start()
+        await self.jobs.stop("J1")
+        message, gate = await self.on_its_way(self.jobs.message("J1", "Go on after all."), 3)
+        await self.start(title="Docs")              # any other job writes the file too
+        self.assertFalse(job.stopAsked)
+        self.assertEqual(on_disk(), (True, True, 0))
+        gate.set()
+        await message
+        self.assertEqual(on_disk(), (False, False, 0))
 
     async def test_two_calls_that_both_failed_leave_no_stop_behind(self):
         job = await self.start()
@@ -533,6 +632,270 @@ class Calls(unittest.IsolatedAsyncioTestCase):
         self.answers["stop_thread"] = text({"status": "ok"})
         await self.jobs.stop("J1")
         self.assertEqual(self.sent[-1], ("stop_thread", {"threadId": "thread-1"}))
+
+
+class World:
+    """The office with a made-up T3 and manager. Every call and every manager's turn waits until a step ends it."""
+
+    TITLES = ("Labels", "Docs")
+
+    def __init__(self, seed, folder):
+        self.dice, self.settings = random.Random(seed), Settings(Path(folder), Path(folder) / "link.json")
+        self.now, self.count, self.steps = 0, 0, []
+        self.threads = {f"old-{number}": {"title": f"Old {number}", "updatedAt": self.stamp()} for number in (1, 2)}
+        self.made = defaultdict(list)   # request -> the threads made for it
+        self.requests = {}              # request -> its title
+        self.request = {}               # job -> the request it came from
+        self.there = {}                 # job -> the threads that existed when its start was sent
+        self.wishes = {}                # job -> what he asked for and didn't fail, in his order
+        self.last = {}                  # thread -> its latest news
+        self.open()
+
+    def time(self, tick):
+        at = datetime(2030, 1, 1, tzinfo=timezone.utc) + timedelta(milliseconds=tick)
+        return at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+    def stamp(self):
+        self.now += 1
+        return self.time(self.now)
+
+    def open(self):
+        self.calls, self.turns, self.tasks, self.search = [], [], [], None
+        choice = {"managerProvider": "claude", "managerModel": "fixture", "managerEffort": "low"}
+
+        async def nothing(_self):
+            return None
+
+        manager = type("Manager", (), {"start": nothing, "close": nothing, "run": staticmethod(self.think),
+                                       "recap": lambda *_args: None})()
+        self.office = Office(self.settings, Hub(), SimpleNamespace(get=lambda: choice), self, None, None,
+                             make=lambda *_args: manager, record=None, remember=lambda *_args: None)
+        self.office.watcher.wall = lambda: when(self.time(self.now))
+        self.office.book.keep()
+        self.jobs, self.book = self.office.jobs, self.office.book
+        self.work = asyncio.create_task(self.office._work())
+
+    async def think(self, _turn, words):
+        gate = asyncio.get_running_loop().create_future()
+        self.turns.append(gate)
+        await gate
+        asks = re.search(r"^It asks:\n(.+)", words, re.M)
+        return Result("done", asks[1] if asks else "Fine.")
+
+    async def call(self, name, arguments, **_kw):
+        row = SimpleNamespace(name=name, arguments=arguments, reply=asyncio.get_running_loop().create_future())
+        if name == "start_thread":
+            job = next(job for job in self.book.jobs.values()
+                       if job.state == "starting" and job.brief == arguments["task"])
+            self.there[job.id] = list(self.threads)
+            row.how = self.dice.choice(("made", "made", "lost", "lost", "never made", "refused"))
+            if row.how in ("made", "lost"):
+                row.thread = f"new-{len(self.threads)}"
+                self.made[self.request[job.id]].append(row.thread)
+                self.threads[row.thread] = {"title": arguments["title"], "updatedAt": self.stamp()}
+        elif name == "message_thread":
+            job, words = self.jobs.of_thread(arguments["threadId"]), arguments["message"]
+            row.job = job.id
+            row.wish = next(wish for wish in reversed(self.wishes[job.id]) if wish.words == words and not wish.sent)
+        self.calls.append(row)
+        return await row.reply
+
+    # --- the steps ----------------------------------------------------------------------------------------
+
+    def step(self):
+        jobs = list(self.book.jobs.values())
+        reached, waiting = [job for job in jobs if job.thread], [job for job in jobs if job.state == "waiting"]
+        asking = [job for job in reached if job.state == "needs-you"]
+        steps = [(2, self.start, [None]), (1, self.start, jobs), (3, self.again, self.unsettled()),
+                 (2, self.start_waiting, waiting), (3, self.look, [] if self.search else self.jobs.missing()),
+                 (3, self.message, reached), (1, self.message, jobs), (3, self.stop, jobs), (1, self.answer, asking),
+                 (5, self.news, reached), (1, self.old_news, reached), (1, self.same_news, reached),
+                 (2, self.rename, ["old-1", "old-2"]), (10, self.reply, self.calls), (4, self.said, self.turns),
+                 (1, self.restart, [None])]
+        steps = [row for row in steps if row[2]]
+        _, step, choices = self.dice.choices(steps, [row[0] for row in steps])[0]
+        one = self.dice.choice(choices)
+        what = one if isinstance(one, str) else getattr(one, "id", None) or getattr(one, "name", "")
+        self.steps.append(f"{step.__name__} {what}".strip())
+        return step(one)
+
+    def do(self, work, request=None):
+        task = asyncio.create_task(work)
+        task.request = request
+        self.tasks.append(task)
+        return task
+
+    def next(self, letter):
+        self.count += 1
+        return f"{letter}{self.count}"
+
+    def unsettled(self):
+        """The requests whose start isn't settled: the manager may send the same one again. One that is running, waits
+        for another job or was closed by the owner is settled: the same title is a new start then."""
+        jobs = {self.request[job.id]: job.state for job in self.book.jobs.values()}
+        looking = [task.request for task in self.tasks if not task.done()]
+        return [request for request in self.requests
+                if jobs.get(request) in ("starting", "unknown") or (request in looking and request not in jobs)]
+
+    def start(self, after):
+        request = self.next("R")
+        self.requests[request] = self.dice.choice(self.TITLES)
+        self.again(request, after=after and after.id)
+
+    def again(self, request, after=None):
+        self.do(self.jobs.start(title=self.requests[request], brief=request, project="p", after=after,
+                                made=lambda job: self.request.update({job.id: request})), request)
+
+    def start_waiting(self, job):
+        self.do(self.jobs.start_waiting(job.id), self.request[job.id])
+
+    def look(self, job):
+        self.search = self.do(self.office.watcher._search(job))
+        self.search.add_done_callback(lambda _task: setattr(self, "search", None))
+
+    def wish(self, job, stop, words):
+        self.wishes.setdefault(job.id, []).append(SimpleNamespace(stop=stop, words=words, sent=False))
+
+    def message(self, job):
+        words = self.next("W")
+        if job.thread:
+            self.wish(job, False, words)
+        self.do(self.jobs.message(job.id, words))
+
+    def stop(self, job):
+        if job.state in ("starting", "running", "needs-you") or job.lost == "looking":
+            if not self.stops(job):
+                self.wish(job, True, STOP_TEXT)
+        self.do(self.jobs.stop(job.id))
+
+    def stops(self, job):
+        wishes = self.wishes.get(job.id)
+        return bool(wishes) and wishes[-1].stop
+
+    def answer(self, job):
+        self.do(self.jobs.answer(job.thread, {"threadId": job.thread}))
+
+    def news(self, job, at=None):
+        asks = "needs-you", "waiting"
+        reason, status = self.dice.choice((("finished", "completed"), asks, asks, ("status-changed", "running")))
+        change = {"threadId": job.thread, "reason": reason, "status": status, "updatedAt": at or self.stamp(),
+                  "lastAssistantMessage": "Words.", "pendingQuestions": [{"question": self.next("Q") + "?"}]}
+        if at is None:
+            self.last[job.thread] = change
+        self.jobs.change(change)
+
+    def old_news(self, job):
+        self.news(job, self.time(self.dice.randrange(self.now)))
+
+    def same_news(self, job):
+        if job.thread in self.last:
+            self.jobs.change(self.last[job.thread])
+
+    def rename(self, thread):
+        self.threads[thread] = {"title": self.dice.choice(self.TITLES), "updatedAt": self.stamp()}
+
+    def reply(self, row):
+        self.calls.remove(row)
+        fails = self.dice.random() < 0.15
+        answer = text({"threadId": row.arguments.get("threadId")})
+        if row.name == "list_threads":
+            answer = text([{"project": "p", "threadId": id, **thread} for id, thread in self.threads.items()])
+        elif row.name == "start_thread":
+            fails = row.how != "made"
+            answer = text({"threadId": getattr(row, "thread", None)})
+            self.steps[-1] += f", {row.how}"
+        elif row.name == "message_thread":
+            row.wish.sent = not fails
+            if fails:
+                self.wishes[row.job] = [wish for wish in self.wishes[row.job] if wish is not row.wish]
+        if fails:
+            self.steps[-1] += ", failed"
+            refused = row.name == "start_thread" and row.how == "refused"
+            answer = text("No such project." if refused else "read ECONNRESET", isError=True)
+        row.reply.set_result(answer)
+
+    def said(self, turn):
+        self.turns.remove(turn)
+        turn.set_result(None)
+
+    async def restart(self, _none):
+        """Jarvis is gone from one moment to the next: only the file is left."""
+        kept, told = self.book.path.read_bytes(), {row["id"] for row in self.book.reports}
+        await self.end()
+        self.book.path.write_bytes(kept)
+        self.open()
+        unsure = [row["job"] for row in self.book.reports if row["kind"] == "notice" and row["id"] not in told]
+        for job in self.book.jobs.values():
+            if job.thread:
+                wishes = self.wishes.get(job.id, [])
+                if job.id in unsure and self.stops(job) and not wishes[-1].sent:
+                    wishes = []         # he was told that this stop may not have left
+                elif not self.stops(job) or wishes[-1].sent:
+                    wishes = [wish for wish in wishes if wish.sent]
+                self.wishes[job.id] = wishes
+
+    async def end(self):
+        for task in (*self.tasks, self.work):
+            task.cancel()
+        await asyncio.gather(*self.tasks, self.work, return_exceptions=True)
+
+    # --- the rules ----------------------------------------------------------------------------------------
+
+    def broken(self):
+        for task in self.tasks:
+            if task.done() and task.exception() is not None and not isinstance(task.exception(), Refused):
+                raise task.exception()
+        if self.work.done():
+            raise self.work.exception()
+        for request, threads_ in self.made.items():
+            if len(threads_) > 1:
+                yield "one start request made two threads", request
+        for job in self.book.jobs.values():
+            if job.thread in self.there.get(job.id, ()):
+                yield "a job points to a thread from before its start", job.id
+            if job.lost == "gave-up":
+                self.wishes.pop(job.id, None)       # there is nothing to stop, and he was told so
+            elif (job.thread or job.state in ("starting", "unknown")) and job.stopAsked != self.stops(job):
+                yield "what he asked for last doesn't hold", job.id
+            if job.state == "finished" and self.stops(job):
+                yield "what he asked for last doesn't hold", job.id
+        for row in self.office.reports.unread():
+            if row["kind"] == "needs-you":
+                job = self.book.jobs[row["job"]]
+                if job.state != "needs-you" or job.question not in row["text"]:
+                    yield "a question that is over can be spoken", row["id"]
+
+
+class Shuffled(unittest.TestCase):
+    """Everything that can happen to a job, in random orders, with the rules checked after each step."""
+
+    SEEDS, STEPS = range(200), 40
+
+    async def play(self, seed):
+        """The first rule that breaks, and the steps that led to it."""
+        with TemporaryDirectory() as folder:
+            world = World(seed, folder)
+            with patch("jarvis.v4.jobs.stamp", world.stamp):
+                try:
+                    for _ in range(self.STEPS):
+                        wait = world.step()
+                        if wait is not None:
+                            await wait
+                        for _ in range(12):         # until nothing moves without another step
+                            await asyncio.sleep(0)
+                        for rule, what in world.broken():
+                            return rule, f"seed {seed}, {what}: {'; '.join(world.steps)}"
+                finally:
+                    await world.end()
+        return None
+
+    def test_the_rules_hold_in_any_order(self):
+        broken = {}
+        with patch("os.fsync"):
+            for seed in self.SEEDS:
+                if (found := asyncio.run(self.play(seed))) is not None:
+                    broken.setdefault(*found)
+        self.assertEqual(broken, {}, "\n" + "\n".join(f"{rule}: {steps}" for rule, steps in broken.items()))
 
 
 class Telling(unittest.IsolatedAsyncioTestCase):
@@ -858,6 +1221,15 @@ class Questions(Case):
         self.feed(news(**{**self.ASKS, "pendingQuestions": [{"question": "Which size?"}]}, at=2.0))
         await self.seen("reports", lambda row: row["text"] == "It asks which size.")
         self.assertEqual([row["heard"] for row in self.hub.get("reports") if row["kind"] == "needs-you"], [True, False])
+
+    async def test_the_older_question_is_over_before_the_manager_finds_words_for_the_newer_one(self):
+        await self.running_job(manager=[[say("It asks which font to use.")], [hang()]])
+        self.feed(news(**self.ASKS))
+        old = await self.seen("reports", lambda row: row["kind"] == "needs-you")
+        self.feed(news(**{**self.ASKS, "pendingQuestions": [{"question": "Which size?"}]}, at=2.0))
+        await self.until(lambda: len(self.manager.queries) == 3, "the manager to hear the newer one")
+        self.assertTrue(self.row("reports", old["id"])["heard"])
+        self.assertNotIn(old["id"], [row["id"] for row in self.service.office.reports.unread()])
 
 
 class Stopping(Case):

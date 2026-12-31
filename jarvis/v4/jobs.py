@@ -7,11 +7,13 @@ Everything here runs on one loop. Each function decides and writes down before i
 change during a call to the connector is checked again after it. What changes a job, and what can meet it:
 
 - `start` and `start_waiting`: first a look at the threads T3 has. Then, with nothing awaited in between, every check
-  and the job as `starting` on disk, so a second start is refused. A stop during the start call is only noted, and is
-  sent on as soon as the thread is known.
+  and the job as `starting` on disk, so a second start is refused. So is one that another job of the same name came or
+  changed beside, because both may be the same start. A stop during the start call is only noted, and is sent on as
+  soon as the thread is known.
 - `message`, `stop` and `answer`: news about the same job that lands during the call is kept back until it is known
   whether the message went out, because that decides whether the news is old. What he asked for last, to stop or to go
-  on, holds in whatever order the calls return (`_wish`).
+  on, holds in whatever order the calls return (`_wish`). A stop that was sent stays in the file until the message
+  that takes it back has gone out.
 - `change`: news from the watch. Counted once, never for a run that ended before the last message, nor when newer news
   was counted already.
 """
@@ -72,7 +74,7 @@ class Job:
     last: str = ""                  # its latest result, or why it didn't start
     question: str = ""              # what it asks him
     stopAsked: bool = False         # he wants it stopped, and it was or will be told
-    stopSent: bool = False          # the thread has been told
+    stopSent: bool = False          # the thread has been told, and nothing has reached it since that takes it back
     brief: str = ""                 # until its thread has it
     manager: bool = False           # it runs in a manager thread
     options: dict = field(default_factory=dict)     # of its start
@@ -81,7 +83,7 @@ class Job:
     moved: str = ""                 # when it was last started or sent a message
     told: list = field(default_factory=list)        # the changes counted since then
     newest: str = ""                # the time of the newest one
-    before: list | None = None      # the threads with its title from before its start. None: they aren't all known
+    before: list | None = None      # until its start is settled: the threads from before it. None: not all are known
     ended: float | None = None
     lost: str = ""                  # an unknown one: looking, or gave-up
 
@@ -170,8 +172,10 @@ class Book:
     def save(self) -> None:
         """Write the whole book, or raise OSError and leave the old one."""
         self._prune()
-        data = json.dumps({"ids": self._ids, "jobs": [asdict(job) for job in self.jobs.values()], "news": self.news,
-                           "reports": self.reports}, ensure_ascii=False, indent=1).encode("utf-8", "replace")
+        # A stop that is being taken back still holds after a restart: the message may never have left.
+        jobs = [{**asdict(job), "stopAsked": job.stopAsked or job.stopSent} for job in self.jobs.values()]
+        data = json.dumps({"ids": self._ids, "jobs": jobs, "news": self.news, "reports": self.reports},
+                          ensure_ascii=False, indent=1).encode("utf-8", "replace")
         self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         temp = self.path.with_name(f".{self.path.name}.tmp")
         temp.unlink(missing_ok=True)
@@ -261,15 +265,12 @@ class Jobs:
         """Write the job down and start its thread, or keep it waiting for `after`. `made(job)` runs before the call.
         Nothing starts when the request is no longer `wanted()` by then."""
         title = title[:TITLE_CHARS]
-        before = None if self._must_wait(after) else await self._namesakes(title, "" if manager else project)
+        twins = self._twins(title, project)
+        before = None if self._must_wait(after) else await self._threads("" if manager else project)
         if not wanted():
             raise Refused(ENDING)
         waits = self._must_wait(after)
-        twin = next((job for job in self.open() if job.title == title and job.project == project
-                     and job.state in ("starting", "unknown")), None)
-        if twin is not None:
-            raise Refused(f"{twin.id} has the same title and may have started already. Wait until that is known, "
-                          "or stop it first.")
+        self._same_twins(twins, title, project)
         now = stamp()
         job = Job(self.book.next_id("J"), title, project, "waiting" if waits else "starting",
                   self.book.clock(), after=after, brief=brief, manager=manager, options=dict(options or {}),
@@ -294,13 +295,28 @@ class Jobs:
             raise Refused(f"{after} {first.state}, so nothing can wait for it. Leave out `after` to start now.")
         return first.state != "finished"
 
-    async def _namesakes(self, title: str, project: str) -> list | None:
-        """The threads that have this title before a start: none of them is the one it makes. None when T3 couldn't be
-        read or may have more threads than it lists."""
+    def _twins(self, title: str, project: str, but: Job | None = None) -> dict:
+        """The other jobs of this name, as they are now. Refused while one of them may be starting."""
+        twins = [job for job in self.book.jobs.values()
+                 if job.title == title and job.project == project and job is not but]
+        for job in twins:
+            if job.state in ("starting", "unknown"):
+                raise Refused(f"{job.id} has the same title and may have started already. Wait until that is known, "
+                              "or stop it first.")
+        return {job.id: (job.state, job.thread) for job in twins}
+
+    def _same_twins(self, before: dict, title: str, project: str, but: Job | None = None) -> None:
+        """Refused when one of them came or changed during the look: it may be the very start that is asked for here."""
+        for id, now in self._twins(title, project, but).items():
+            if before.get(id) != now:
+                raise Refused(f"{id} has the same title and changed just now (it is {now[0]}), so nothing was started. "
+                              f"Start this one only if it is other work than {id}.")
+
+    async def _threads(self, project: str) -> list | None:
+        """The threads that are there before a start: none of them is the one it makes, whatever it is called later.
+        None when T3 couldn't be read or may have more threads than it lists."""
         rows = await self.listed(project, timeout=min(LOOK_FIRST_S, self.s.call_timeout))
-        if rows is None or len(rows) >= LISTED:
-            return None
-        return [row["threadId"] for row in rows if row.get("title") == title]
+        return None if rows is None or len(rows) >= LISTED else [row["threadId"] for row in rows]
 
     async def listed(self, project: str, *, timeout: float) -> list | None:
         """The newest threads of a project, or of all of them for "". None when they couldn't be read."""
@@ -326,14 +342,16 @@ class Jobs:
     async def start_waiting(self, id: str, brief: str = "", *, wanted=lambda: True) -> Job:
         job = self._startable(id)
         old = job.brief
-        namesakes = await self._namesakes(job.title, "" if job.manager else job.project)
+        twins = self._twins(job.title, job.project, job)
+        before = await self._threads("" if job.manager else job.project)
         if not wanted():
             raise Refused(ENDING)
         self._startable(id)         # it may have been started or stopped meanwhile, or been told more
+        self._same_twins(twins, job.title, job.project, job)
         was = job.brief, job.since, job.moved, job.before
         job.state, job.brief, job.last = "starting", (brief or old) + job.brief.removeprefix(old), ""
         job.since = job.moved = stamp()
-        job.before = namesakes
+        job.before = before
         try:
             self.book.save()
         except OSError:
@@ -368,6 +386,7 @@ class Jobs:
             job.state, job.lost = "unknown", "looking"
             self._keep(job)
             return
+        job.before = None
         if job.stopAsked or back == "failed":
             job.state = "stopped" if job.stopAsked else "failed"
             job.brief, job.options, job.ended = "", {}, self.book.clock()
@@ -378,7 +397,7 @@ class Jobs:
 
     def _started(self, job: Job, thread: str, link) -> None:
         job.thread, job.link = thread, link if web(link) else None
-        job.state, job.lost, job.last, job.brief, job.options = "running", "", "", "", {}
+        job.state, job.lost, job.last, job.brief, job.options, job.before = "running", "", "", "", {}, None
         self._keep(job)
 
     async def found(self, job: Job, rows: list) -> None:
@@ -413,7 +432,8 @@ class Jobs:
                 self.tell(job, "failed", f"{job.title} did start, but it couldn't be told to stop. {error}")
 
     def give_up(self, job: Job, text: str) -> None:
-        job.lost, job.stopAsked = "gave-up", False      # a stop has no thread to go to: he can close the job instead
+        job.lost, job.before = "gave-up", None
+        job.stopAsked = False       # a stop has no thread to go to: he can close the job instead
         self.tell(job, "unknown", text)
 
     def tell(self, job: Job, kind: str, text: str) -> None:
@@ -487,7 +507,7 @@ class Jobs:
 
         def show():
             last = wishes[-1]
-            now = last.stop, last.stop and last.sent
+            now = last.stop, last.sent if last.stop else wishes[0].stop     # the first is the last one that was sent
             if now != (job.stopAsked, job.stopSent):
                 job.stopAsked, job.stopSent = now
                 self._keep(job)

@@ -501,6 +501,9 @@ class Office:
         if change.get("reason") in ("gone", "unreadable"):
             row["kind"] = "lost"
             self.book.keep()
+        elif row["kind"] == "needs-you":        # what it asked before is over now, not when there are words for this
+            self.reports.answered(job.id)
+            self.reports.publish()
         self._full[row["id"]] = change["text"]
         self._kick.set()
 
@@ -549,8 +552,6 @@ class Office:
             self._advance(hand)
 
     def _report(self, job, kind: str, text: str, hand: Hand | None) -> None:
-        if kind == "needs-you":
-            self.reports.answered(job.id)
         row = self.book.report(job.id if job is not None else None, kind, text)
         self.book.keep()
         self.reports.publish()
