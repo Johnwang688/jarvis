@@ -65,14 +65,14 @@ def sign_in(url: str, password: str, link_file: Path) -> None:
     try:
         with httpx.Client(trust_env=False, timeout=_TIMEOUT, follow_redirects=False) as http:
             data = _sign_in(http, base, password)
-    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError):   # InvalidURL: a senseless redirect
         raise LinkError("The connector gave an answer I couldn't use. Is it running?") from None
     write_link(link_file, {"url": base, **data, "linkedAt": time.time()})
 
 
 def local_endpoint(base: str, path) -> httpx.URL:
     """The address of `path` on the local connector, as the client that sends to it reads it. ValueError for any other."""
-    if not isinstance(path, str) or not re.fullmatch(r"/(?!/)[^\\?#\x00-\x1f\x7f-\x9f]*", path):
+    if not isinstance(path, str) or len(path) > 2000 or not re.fullmatch(r"/(?!/)[^\\?#\x00-\x1f\x7f-\x9f]*", path):
         raise ValueError("endpoint path")
     try:
         home, url = httpx.URL(base), httpx.URL(base + path)

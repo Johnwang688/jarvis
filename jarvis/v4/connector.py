@@ -41,7 +41,7 @@ def _wire():
         yield
     except (httpx.ConnectError, httpx.ConnectTimeout):
         raise ConnectorError("unreachable", "Can't reach the connector. Is it running?", ran=False) from None
-    except httpx.HTTPError:
+    except (httpx.HTTPError, httpx.InvalidURL):   # InvalidURL: a senseless redirect, never followed
         raise ConnectorError("unreachable", "The connection to the connector broke.", ran=None) from None
 
 

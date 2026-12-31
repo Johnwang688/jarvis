@@ -62,7 +62,8 @@ class Case(ConnectorCase):
         """Paths that are not one rooted path on the connector, as they are advertised or saved."""
         return [f"@{self.other}/token", f"user:x@{self.other}/token", ".example.invalid/token", "0/token", ":1/token",
                 "token", "", f"//{self.other}/token", f"/..//{self.other}/token", f"/\\{self.other}/token", "/to\nken",
-                "/token?next=1", "/token#part", None, 7, ["/token"], {"path": "/token"}, "/\ud800"]
+                "/token?next=1", "/token#part", None, 7, ["/token"], {"path": "/token"}, "/\ud800",
+                "/to\x85ken", "/" + "\u00e9" * 30000]
 
     def nothing_left(self):
         self.assertEqual((self.elsewhere, self.looked_up), ([], []))
@@ -85,7 +86,7 @@ class Check(Case):
     def test_the_connector_itself_must_be_local(self):
         for base in ("http://connector.example.invalid", "http://192.0.2.1:8787", "https://127.0.0.1:8787",
                      "http://127.0.0.1.example.invalid", f"http://127.0.0.1@{self.other}", "http://user:x@127.0.0.1:8787",
-                     "ftp://127.0.0.1", "", "127.0.0.1:8787"):
+                     "ftp://127.0.0.1", "", "127.0.0.1:8787", "http://[bad", "http://127.0.0.1:port"):
             with self.subTest(base=base), self.assertRaises(ValueError):
                 link.local_endpoint(base, "/token")
 
@@ -93,6 +94,7 @@ class Check(Case):
 class SignIn(Case):
     def refused(self):
         self.fake.requests.clear()
+        self.fake.clients, self.fake.password_tries = {}, 0
         with self.assertRaises(link.LinkError) as caught:
             link.sign_in(self.fake.url, PASSWORD, self.file)
         self.assertIn("couldn't use", str(caught.exception))
@@ -149,10 +151,9 @@ class SignIn(Case):
 
     def test_an_earlier_sign_in_is_left_as_it_was(self):
         link.sign_in(self.fake.url, PASSWORD, self.file)
-        before, self.fake.clients = self.file.read_bytes(), {}
+        before = self.file.read_bytes()
         for name in ENDPOINTS:
             self.fake.endpoints = {name: f"@{self.other}/token"}
-            self.fake.password_tries = 0
             self.refused()
         self.assertEqual(self.file.read_bytes(), before)
         self.assertEqual([path.name for path in self.file.parent.iterdir()], [self.file.name])
@@ -162,6 +163,15 @@ class SignIn(Case):
             self.fake.moved = {path: f"http://{self.other}{path}"}
             with self.subTest(path=path), self.assertRaises(link.LinkError):
                 link.sign_in(self.fake.url, PASSWORD, self.file)
+            self.assertFalse(self.file.exists())
+        self.nothing_left()
+
+    def test_a_redirect_that_makes_no_sense_is_a_plain_error_too(self):
+        for path in ("/register", "/authorize", "/approve", "/token", DISCOVERY[0][1], DISCOVERY[1][1]):
+            self.fake.moved = {path: "https:@x"}
+            with self.subTest(path=path), self.assertRaises(link.LinkError) as caught:
+                link.sign_in(self.fake.url, PASSWORD, self.file)
+            self.assertIn("couldn't use", str(caught.exception))
             self.assertFalse(self.file.exists())
         self.nothing_left()
 
@@ -176,13 +186,13 @@ class Renewal(Case):
         return self.file.read_bytes()
 
     async def fails(self, connector):
-        with self.assertRaises(ConnectorError) as caught:
+        with self.assertNoLogs("jarvis"), self.assertRaises(ConnectorError) as caught:
             await connector.call("screenshot", {}, timeout=5)
         error = caught.exception
         self.assertEqual((error.code, error.ran), ("not_linked", False))
         self.assertIn("jarvis v4 link", str(error))         # says what to do about it
         self.assertNotIn(self.other, str(error))
-        self.assertIsNone(error.__cause__)
+        self.assertTrue(error.__cause__ is None and error.__suppress_context__)
         self.nothing_left()
 
     async def test_a_sign_in_saved_earlier_still_renews(self):
@@ -235,10 +245,11 @@ class Renewal(Case):
     async def test_a_redirected_renewal_is_not_followed(self):
         connector = self.sign_in()
         before = self.save("/token")
-        self.fake.moved = {"/token": f"http://{self.other}/token"}
-        with self.assertRaises(ConnectorError):
-            await connector.call("screenshot", {}, timeout=5)
-        self.assertEqual(self.file.read_bytes(), before)
+        for location in (f"http://{self.other}/token", "https:@x"):
+            self.fake.moved = {"/token": location}
+            with self.subTest(location=location), self.assertRaises(ConnectorError):
+                await connector.call("screenshot", {}, timeout=5)
+            self.assertEqual(self.file.read_bytes(), before)
         self.nothing_left()
 
 
