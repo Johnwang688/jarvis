@@ -70,8 +70,25 @@ def sign_in(url: str, password: str, link_file: Path) -> None:
     write_link(link_file, {"url": base, **data, "linkedAt": time.time()})
 
 
-def _path(advertised: str) -> str:
+def local_endpoint(base: str, path) -> httpx.URL:
+    """The address of `path` on the local connector, as the client that sends to it reads it. ValueError for any other."""
+    if not isinstance(path, str) or not re.fullmatch(r"/(?!/)[^\\?#\x00-\x1f\x7f-\x9f]*", path):
+        raise ValueError("endpoint path")
+    try:
+        home, url = httpx.URL(base), httpx.URL(base + path)
+    except (httpx.InvalidURL, ValueError):
+        raise ValueError("endpoint address") from None
+    if home.scheme != "http" or home.host not in LOCAL_HOSTS or home.userinfo or url.userinfo \
+            or (url.scheme, url.host, url.port) != (home.scheme, home.host, home.port) \
+            or not url.path.startswith("/") or url.path.startswith("//"):
+        raise ValueError("endpoint address")
+    return url
+
+
+def _path(advertised) -> str:
     """The server advertises its public address; only the path is used, against the local base."""
+    if not isinstance(advertised, str):
+        raise ValueError("endpoint")
     return urlsplit(advertised).path
 
 
@@ -84,7 +101,10 @@ def _sign_in(http: httpx.Client, base: str, password: str) -> dict:
     prm = get_json("/.well-known/oauth-protected-resource/mcp")
     resource = prm["resource"]
     meta = get_json("/.well-known/oauth-authorization-server")
-    reply = http.post(base + _path(meta["registration_endpoint"]), json={
+    token_path = _path(meta["token_endpoint"])
+    register, authorize, token = (local_endpoint(base, path) for path in (      # all three before anything is sent
+        _path(meta["registration_endpoint"]), _path(meta["authorization_endpoint"]), token_path))
+    reply = http.post(register, json={
         "client_name": "jarvis-v4", "redirect_uris": [LINK_REDIRECT],
         "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
         "token_endpoint_auth_method": "none"})
@@ -94,7 +114,7 @@ def _sign_in(http: httpx.Client, base: str, password: str) -> dict:
     verifier = secrets.token_urlsafe(32)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     state = secrets.token_urlsafe(16)
-    page = http.get(base + _path(meta["authorization_endpoint"]), params={
+    page = http.get(authorize, params={
         "response_type": "code", "client_id": client_id, "redirect_uri": LINK_REDIRECT,
         "code_challenge": challenge, "code_challenge_method": "S256", "state": state, "resource": resource})
     request = re.search(r'name="req" value="([^"]+)"', page.text)
@@ -115,8 +135,7 @@ def _sign_in(http: httpx.Client, base: str, password: str) -> dict:
             or query.get("state") != [state] or not query.get("code"):
         raise ValueError("redirect")
 
-    token_path = _path(meta["token_endpoint"])
-    reply = http.post(base + token_path, data={
+    reply = http.post(token, data={
         "grant_type": "authorization_code", "code": query["code"][0], "redirect_uri": LINK_REDIRECT,
         "client_id": client_id, "code_verifier": verifier, "resource": resource})
     reply.raise_for_status()

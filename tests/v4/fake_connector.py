@@ -72,6 +72,9 @@ class FakeConnector:
         self.release = Event()     # ends the blocking replies below
         self.aborted = []          # names of calls whose caller went away
         self.list_calls = 0
+        self.requests = []         # (method, path) of every request, in order
+        self.endpoints = {}        # answers other addresses than the usual ones, by their name in the metadata
+        self.moved = {}            # path -> address it redirects to
 
     def __enter__(self):
         fake = self
@@ -130,14 +133,24 @@ class _Handler(BaseHTTPRequestHandler):
         with self.connector.lock:
             return self.connector.access.get(token)
 
+    def _redirected(self, path):
+        with self.connector.lock:
+            self.connector.requests.append((self.command, path))
+        if path in self.connector.moved:
+            self._send(307, "", headers=[("Location", self.connector.moved[path])])
+        return path in self.connector.moved
+
     def do_GET(self):
         fake, url = self.connector, urlsplit(self.path)
+        if self._redirected(url.path):
+            return None
         query = {key: values[0] for key, values in parse_qs(url.query).items()}
         if url.path == "/.well-known/oauth-protected-resource/mcp":
             return self._send(200, {"resource": PUBLIC + "/mcp", "authorization_servers": [PUBLIC + "/"]})
         if url.path == "/.well-known/oauth-authorization-server":
             return self._send(200, {"issuer": PUBLIC + "/", "authorization_endpoint": PUBLIC + "/authorize",
-                                    "token_endpoint": PUBLIC + "/token", "registration_endpoint": PUBLIC + "/register"})
+                                    "token_endpoint": PUBLIC + "/token", "registration_endpoint": PUBLIC + "/register",
+                                    **fake.endpoints})
         if url.path == "/authorize":
             client = fake.clients.get(query.get("client_id"))
             if (client is None or query.get("redirect_uri") not in client["redirect_uris"]
@@ -160,6 +173,8 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         fake, path = self.connector, urlsplit(self.path).path
         raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self._redirected(path):
+            return None
         if path in ("/register", "/mcp", "/logs/tasks"):
             body = json.loads(raw)
         else:

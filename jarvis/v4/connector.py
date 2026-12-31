@@ -16,6 +16,7 @@ import httpx
 from jarvis.v4 import link
 
 RELINK = "Jarvis v4 isn't signed in to the connector. Run `jarvis v4 link`."
+NOT_LOCAL = "The saved sign-in has an address that isn't the local connector's. Run `jarvis v4 link`."
 _TIMEOUT = httpx.Timeout(10.0, read=None)   # a call's own deadline is asyncio's, so keepalive lines can't extend it
 _HEADERS = {"Accept": "application/json, text/event-stream"}
 _BODY_CAP = 2048
@@ -47,7 +48,7 @@ def _wire():
 class Connector:
     def __init__(self, url: str, link_file: Path):
         self.url, self.file = url.rstrip("/"), Path(link_file)
-        self._http = httpx.AsyncClient(trust_env=False, timeout=_TIMEOUT,
+        self._http = httpx.AsyncClient(trust_env=False, timeout=_TIMEOUT, follow_redirects=False,
                                        limits=httpx.Limits(keepalive_expiry=4))   # Node closes idle sockets at 5 s
         self._refreshing: asyncio.Task | None = None
 
@@ -169,9 +170,13 @@ class Connector:
 
     async def _refresh(self, data: dict) -> str:
         try:
+            endpoint = link.local_endpoint(self.url, data["tokenPath"])
+        except ValueError:
+            raise ConnectorError("not_linked", NOT_LOCAL, ran=False) from None
+        try:
             async with asyncio.timeout(_REFRESH_S):     # every later call joins this one: it can't hang for ever
                 with _wire():
-                    reply = await self._http.post(self.url + data["tokenPath"], data={
+                    reply = await self._http.post(endpoint, data={
                         "grant_type": "refresh_token", "refresh_token": data["refreshToken"],
                         "client_id": data["clientId"], "resource": data["resource"]})
         except TimeoutError:
