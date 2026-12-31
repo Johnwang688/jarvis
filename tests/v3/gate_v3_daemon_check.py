@@ -85,7 +85,7 @@ def legacy_protected_state():
         with patch.dict(sys.modules, {spec.name: module}):
             spec.loader.exec_module(module)
     # That module under its own configuration: 8410 was not a control port yet.
-    module._daemon_ports = lambda: (config.control_ports() | {8403, config.WORKSHOP_PORT}) - {8410, config.V3_API_PORT}
+    module._daemon_ports = lambda: (config.daemon_ports() | {8403, config.WORKSHOP_PORT}) - {8410, config.V3_API_PORT}
     return module
 
 
@@ -187,6 +187,14 @@ class GateParity(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIsNone(protected_state.owner_op(command))
                 self.assertNotEqual(rules.decide(command).decision, rules.DENY)
+
+    def test_v4_ports_are_closed_to_agents_and_change_no_kill_verdict(self):
+        """Neither is a port of the daemons the kill rules protect, and each more port makes those rules dearer to match."""
+        for ports in ((config.V4_HUD_PORT, config.V4_VOICE_PORT), (18411, 18412)):
+            with patch.multiple(config, V4_HUD_PORT=ports[0], V4_VOICE_PORT=ports[1]):
+                self.assertLessEqual({8411, 8412, *ports}, config.control_ports())
+                self.assertFalse({8411, 8412, *ports} & protected_state._daemon_ports())
+        self.assertEqual(config.control_ports() - config.daemon_ports(), {8411, 8412, config.V4_HUD_PORT, config.V4_VOICE_PORT})
 
     def test_v3_port_uses_shared_default_and_configured_ports(self):
         with patch.object(config, "V3_API_PORT", 18410):
