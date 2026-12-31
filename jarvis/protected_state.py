@@ -3882,9 +3882,9 @@ def _daemon_command_lines() -> dict[str, tuple[str, ...]]:
 
 def _daemon_ports() -> frozenset[int]:
     """The ports whose holder may be a daemon: both versions' control plane
-    (`config.control_ports()`) and the workshop's, which the v2 daemon binds
+    (`config.daemon_ports()`) and the workshop's, which the v2 daemon binds
     as its preview listener (8403)."""
-    return config.control_ports() | {8403, config.WORKSHOP_PORT}
+    return config.daemon_ports() | {8403, config.WORKSHOP_PORT}
 
 
 def _port_daemon(port: int) -> str:
