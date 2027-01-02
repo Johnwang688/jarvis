@@ -565,6 +565,29 @@ class Clicks(unittest.TestCase):
         # A button is a button and the rest of the panel still drags.
         self.assertEqual(self.fake.hit_test(self.point(("stop", "J1"))), popup.HTCLIENT)
 
+    def test_a_lock_or_sleep_is_told_once_and_only_to_v4(self):
+        class Windows(FakeWin32):
+            asked = gone = False
+
+            def watch_away(self):
+                self.asked = True
+
+            def take_away(self):
+                gone, self.gone = self.gone, False
+                return gone
+
+        told, fake, old = Queue(), Windows(), Windows()
+        window, plain = popup.Popup(on_away=lambda: told.put("away"), win32=fake), popup.Popup(win32=old)
+        self.addCleanup(window.close)
+        self.addCleanup(plain.close)
+        for one in (fake, old):
+            one.sync()
+            one.gone = True
+            one.sync()
+            one.sync()
+        self.assertEqual((told.get(timeout=2), told.empty()), ("away", True))
+        self.assertEqual((fake.asked, old.asked, fake.gone, old.gone), (True, False, False, True))
+
     def test_a_row_that_moved_under_the_press_is_not_clicked(self):
         point = self.point(("stop", "J1"))
         self.fake.mouse((0, popup.WM_LBUTTONDOWN, *point))

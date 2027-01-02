@@ -13,7 +13,7 @@ import time
 TRANSCRIPT_LINES = 60
 LINE_CHARS = 2000
 OFF = {"on": False, "engine": None, "state": "off", "micMuted": False, "speakerMuted": False, "note": "",
-       "helper": False, "secondsToday": 0, "usdToday": 0.0, "usdLimit": 0.0}
+       "helper": False, "secondsSession": 0, "usdSession": 0.0, "secondsToday": 0, "usdToday": 0.0, "usdLimit": 0.0}
 UNSEEN = {"watching": False}
 # What each section holds. Rows are plain JSON; docs/plans/2026-12-30-jarvis-voice-2.md has the fields.
 EMPTY = {"voice": OFF, "desktop": UNSEEN, "transcript": [], "tasks": [], "jobs": [], "approvals": [], "reports": [],

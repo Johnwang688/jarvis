@@ -190,13 +190,17 @@ class Demonstration(Base):
         await self.until(lambda: self.row("tasks", ident)["state"] == "done")
         await self.until(lambda: any("manager" in line["text"] for line in self.demo.hub.get("transcript")))
         for body in ({"op": "read", "id": "R1"}, {"op": "withdraw", "id": "A1"}, {"op": "open", "id": "J1"},
-                     {"op": "hush"}, {"op": "settings", "cloudAllowed": True, "usdLimit": 3.5},
+                     {"op": "hush"}, {"op": "settings", "cloudAllowed": False, "usdLimit": 3.5},
                      {"op": "manager", "provider": "codex", "model": "gpt-6.2-sol", "effort": "low"}):
             status, answer = await self.do(body)
             self.assertEqual((status, answer["ok"]), (200, True), body)
             self.assertTrue(answer["message"])
         self.assertEqual(self.demo.hub.get("approvals"), [])
-        self.assertTrue(self.demo.hub.get("settings")["cloudAllowed"])
+        self.assertEqual(self.demo.hub.get("settings")["usdLimit"], 3.5)
+        status, answer = await self.do({"op": "settings", "cloudAllowed": True})     # a click is no informed yes
+        self.assertEqual((status, answer["ok"]), (403, False))
+        self.assertIn("in a terminal", answer["message"])
+        self.assertFalse(self.demo.hub.get("settings")["cloudAllowed"])
         await self.do({"op": "voice", "on": False})
         self.assertEqual(self.demo.hub.get("desktop"), {"watching": False})
 

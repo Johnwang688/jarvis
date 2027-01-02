@@ -17,6 +17,7 @@ import secrets
 import time
 
 USD_PER_MINUTE = 0.05       # GPT-Live-1.2, an active audio session
+START_S = 15                # OpenAI counts at least this much for each session
 KEEP_DAYS = 60
 RESERVE_S = 10              # how far ahead the file is. A crash costs him at most this much of his day
 LEFT_S = 5                  # and with less than this left it is written again: ending a connection takes a moment

@@ -25,12 +25,14 @@ from jarvis.v4.hands import T3_TOOLS, Hands, Lane, Refused, first_text, web
 from jarvis.v4.office import Office, string, tool, words
 from jarvis.v4.outbox import Outbox
 from jarvis.v4.pc import Pc
-from jarvis.v4.prefs import MANAGERS, Prefs, read_key
+from jarvis.v4.prefs import ENGINES, MANAGERS, Prefs, read_key
 from jarvis.v4.state import Hub
+from jarvis.v4.voice import TURNED_OFF
 
 LOG = logging.getLogger("jarvis.v4")
 FIELDS = {"id", "startedAt", "kind", "input", "model", "session", "outcome", *records._TIMES, *records._COUNTS}
-VOICE_SETTINGS = ("cloudAllowed", "voiceId", "voiceDescription", "usdLimit", "idleMinutes", "talkKey")
+VOICE_SETTINGS = ("voiceEngine", "cloudAllowed", "voice", "voiceId", "voiceDescription", "usdLimit", "idleSeconds",
+                  "maxMinutes", "openMic", "talkKey")
 TEXT_LIMIT = 20_000         # of one request or correction
 ID = string("Its id, such as T4, M2 or J1.", 40)
 HAND_OVER = tool(
@@ -434,9 +436,15 @@ class Service:
         self._settings_row()
         self._read_projects()
         problem = await voice.start(engine)
+        if problem and engine == "cloud" and problem != TURNED_OFF:
+            # He is not left without a voice because GPT-Live can't run.
+            problem = f"{problem} {await voice.stay_local()}"
         if problem:
             raise Refused(problem)
-        return "Voice is on."
+        if engine is not None:
+            self.prefs.update(voiceEngine=engine)
+            self._settings_row()
+        return f"Voice is on: {ENGINES[self.hub.get('voice')['engine'] or 'local']}. {voice.instead}".strip()
 
     async def _do_mute(self, mic: bool | None = None, speaker: bool | None = None) -> str:
         if mic is None and speaker is None:
@@ -613,6 +621,7 @@ class Service:
 
 
 _TEXT, _MAYBE, _SWITCH, _MAYBE_SWITCH = ((str,), True), ((str,), False), ((bool,), True), ((bool,), False)
+_MAYBE_WHOLE = (int,), False
 # op -> (what does it, {field: (types, needed)}). Anything that isn't here is refused, approving included.
 COMMANDS = {
     "state": (Service._do_state, {}),
@@ -623,8 +632,10 @@ COMMANDS = {
     "mute": (Service._do_mute, {"mic": _MAYBE_SWITCH, "speaker": _MAYBE_SWITCH}),
     "hush": (Service._do_hush, {}),
     "manager": (Service._do_manager, {"provider": _TEXT, "model": _MAYBE, "effort": _MAYBE}),
-    "settings": (Service._do_settings, {"cloudAllowed": _MAYBE_SWITCH, "voiceId": _MAYBE, "voiceDescription": _MAYBE,
-                                        "usdLimit": ((int, float), False), "idleMinutes": ((int,), False), "talkKey": _MAYBE}),
+    "settings": (Service._do_settings, {"cloudAllowed": _MAYBE_SWITCH, "voice": _MAYBE, "voiceId": _MAYBE,
+                                        "voiceDescription": _MAYBE, "usdLimit": ((int, float), False),
+                                        "idleSeconds": _MAYBE_WHOLE, "maxMinutes": _MAYBE_WHOLE,
+                                        "openMic": _MAYBE_SWITCH, "talkKey": _MAYBE}),
     "read": (Service._do_read, {"id": _TEXT}),
     "withdraw": (Service._do_withdraw, {"id": _TEXT}),
     "open": (Service._do_open, {"id": _TEXT}),

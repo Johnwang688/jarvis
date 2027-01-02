@@ -10,6 +10,7 @@ import time
 
 MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 KEY = "fake-live-key"
+VOICES = ("vesper", "meridian", "ripple", "stone", "cinder", "beacon")      # the masculine ones in OpenAI's guide
 SPOKEN = ("session.commentary.append", "session.thinking.append", "session.instructions.append")
 
 
@@ -20,6 +21,10 @@ class FakeLive:
         self.changed = Condition()
         self.peers, self.refused = [], 0
         self.start_error = None         # an `error` event to answer session.start with
+        self.dumb = False           # True: it takes session.start and never answers
+        self.deaf = False           # True: nothing that is appended gets confirmed
+        self.no = None                  # (HTTP status, error code) to refuse every connection with
+        self.slow = 0.0                 # seconds until a connection is there
 
     def __enter__(self):
         fake = self
@@ -96,6 +101,16 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        time.sleep(self.live.slow)
+        if self.live.no is not None:
+            status, code = self.live.no
+            body = json.dumps({"error": {"code": code, "type": code, "message": "secret text"}}).encode()
+            self.live.refused += 1
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path != "/v1/live/sessions" or self.headers.get("Authorization") != "Bearer " + KEY:
             self.live.refused += 1
             self.send_response(401)
@@ -157,6 +172,10 @@ class _Handler(BaseHTTPRequestHandler):
                 peer.events.append(event)
                 return peer.send("error", error=self.live.start_error)
             assert session["model"].startswith("gpt-live-") and session["audio"]["format"]["type"] == "audio/pcm"
+            assert session["store"] is False and session["delegation"]["type"] == "client"
+            voice = session["audio"]["output"]["voice"]
+            if not isinstance(voice, dict) and voice not in VOICES:
+                return peer.send("error", error={"type": "invalid_request_error", "code": "invalid_voice", "message": "x"})
         with self.live.changed:
             if kind == "session.input_audio.append":
                 raw = base64.b64decode(event["audio"], validate=True)
@@ -164,9 +183,11 @@ class _Handler(BaseHTTPRequestHandler):
                     return peer.send("error", error={"type": "invalid_request_error", "code": "bad_audio", "message": "x"})
                 peer.audio += raw
             peer.events.append(event)
+        if kind == "session.start" and self.live.dumb:
+            return
         if kind == "session.start":
             peer.send("session.started", session={"id": "live_fixture", "status": "active", "expires_at": 1893456000})
-        elif kind in SPOKEN:
+        elif kind in SPOKEN and not self.live.deaf:
             peer.send(kind + "ed", client_event_id=event.get("event_id"), delegation_id=event.get("delegation_id"))
         elif kind == "session.close":
             peer.send("session.closed", usage={"type": "duration", "seconds": peer.seconds}, reason="client_request")

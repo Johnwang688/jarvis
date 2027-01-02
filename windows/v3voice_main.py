@@ -173,6 +173,8 @@ class Helper:
                 "anchor": _load_anchor(position_file),
                 "on_anchor_change": lambda anchor: _save_anchor(position_file, anchor, logger),
             }
+        if v4:      # only v4 has a connection that costs money while the PC is locked or sleeps
+            position_options["on_away"] = lambda: self._action("away", "pc")
         self._popup = make_popup(on_click=self._click, on_mute=lambda action: self._mute_clicks.put(action),
                                  on_drop=self._log_click_drop, **position_options)
         self._popup.on_action = self._action

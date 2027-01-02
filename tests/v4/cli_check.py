@@ -259,6 +259,11 @@ class Commands(unittest.TestCase):
                  (("voice", "off"), {"op": "voice", "on": False}),
                  (("voice", "allow-cloud", "--off"), {"op": "settings", "cloudAllowed": False}),
                  (("voice", "limit", "3.5"), {"op": "settings", "usdLimit": 3.5}),
+                 (("voice", "local"), {"op": "voice", "on": True, "engine": "local"}),
+                 (("voice", "idle", "45"), {"op": "settings", "idleSeconds": 45}),
+                 (("voice", "longest", "5"), {"op": "settings", "maxMinutes": 5}),
+                 (("voice", "mic", "open"), {"op": "settings", "openMic": True}),
+                 (("voice", "mic", "hold"), {"op": "settings", "openMic": False}),
                  (("voice", "talk-key", "right-alt"), {"op": "settings", "talkKey": "right-alt"}),
                  (("voice", "talk-key", "left-ctrl-alt"), {"op": "settings", "talkKey": "left-ctrl-alt"}),
                  (("cancel", "J1"), {"op": "stop", "id": "J1"}),
@@ -339,13 +344,38 @@ class Commands(unittest.TestCase):
         self.assertNotIn("short", out + err)
 
     def test_cloud_voice_needs_a_typed_yes_after_the_notice(self):
+        state = {"settings": {"cloudAllowed": False, "idleSeconds": 45, "usdLimit": 0.5}}
+        self.serve(*[answer(state=state)] * 2, answer("Saved."), *[answer(state=state)] * 2, answer("Saved."),
+                   answer("Voice is on: GPT-Live."), answer(state={"settings": {"cloudAllowed": True}}), answer("On."),
+                   answer(state={"settings": {**state["settings"], "openMic": True}}))
         code, out, _ = self.run_here("voice", "allow-cloud", typed="y")
-        self.assertEqual((code, self.requests), (1, []))
-        for words in ("OpenAI", "Anthropic", "$0.05"):
+        self.assertEqual((code, self.requests), (1, [{"op": "state"}]))
+        for words in ("OpenAI", "Claude", "$0.05", "45 quiet seconds", "$0.50 a day", "15 seconds", "0.4 seconds"):
             self.assertIn(words, out)
-        self.serve(answer("Cloud voice is allowed."))
         self.assertEqual(self.run_here("voice", "allow-cloud", typed=" yes ")[0], 0)
-        self.assertEqual(self.requests, [{"op": "settings", "cloudAllowed": True}])
+        self.assertEqual(self.requests[2:], [{"op": "settings", "cloudAllowed": True}])
+        code, out, _ = self.run_here("voice", "gpt-live", typed="yes")      # asks the first time
+        self.assertEqual((code, self.requests[-1]), (0, {"op": "voice", "on": True, "engine": "cloud"}))
+        for words in ("To OpenAI:", "while you hold", "answers and reports", "project names", "Codex"):
+            self.assertIn(words, out)
+        code, out, _ = self.run_here("voice", "gpt-live", typed=None)       # and never again
+        self.assertEqual((code, out), (0, "On.\n"))
+        self.assertIn("ALL THE TIME", self.run_here("voice", "allow-cloud", typed="no")[1])
+
+    def test_voices_cost_and_times_are_shown(self):
+        state = {"settings": {"voice": "stone", "voiceId": ""},
+                 "voice": {"usdSession": 0.0125, "secondsSession": 15, "usdToday": 0.25, "secondsToday": 300, "usdLimit": 1}}
+        self.serve(answer(state=state), answer("Saved."), answer("the voice must be one of", ok=False), answer(state=state))
+        out = self.run_here("voice", "voices")[1]
+        self.assertIn("* stone: Irish", out)
+        self.assertIn("  vesper: British", out)
+        self.assertEqual(self.run_here("voice", "voices", "vesper")[0], 0)
+        self.assertEqual(self.requests[-1], {"op": "settings", "voice": "vesper", "voiceId": "", "voiceDescription": ""})
+        self.assertEqual(self.run_here("voice", "voices", "nobody")[0], 1)
+        out = self.run_here("voice", "cost")[1]
+        self.assertIn("$0.013 (15 seconds)", out)
+        self.assertIn("$0.250 of $1.00 (300 seconds)", out)
+        self.assertIn("No GPT-Live answer was timed yet.", self.run_here("voice", "times")[1])
 
     def test_a_custom_voice_is_made_and_its_id_saved(self):
         self.run_here("voice", "key", typed="fake-token-123456")

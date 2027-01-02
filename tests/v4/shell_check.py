@@ -45,16 +45,28 @@ class Preferences(Folder):
                        {"managerModel": "gpt-6.2-sol"}, {"managerEffort": "max"}, {"cloudAllowed": 1},
                        {"voiceId": "a b"}, {"voiceId": "a" * 129}, {"voiceDescription": "a\nb"},
                        {"voiceDescription": "a" * 601}, {"usdLimit": -1}, {"usdLimit": 51}, {"usdLimit": True},
-                       {"usdLimit": float("nan")}, {"idleMinutes": 0}, {"idleMinutes": 61}, {"idleMinutes": 2.5}, {"talkKey": "left-alt"}, {"talkKey": None}, {"talkKey": []},
+                       {"usdLimit": float("nan")}, {"idleSeconds": 9}, {"idleSeconds": 601},
+                       {"idleSeconds": 30.5}, {"maxMinutes": 0}, {"maxMinutes": 61}, {"openMic": 1},
+                       {"voiceEngine": "other"}, {"voiceEngine": None}, {"voice": "marin"}, {"voice": []}, {"talkKey": "left-alt"}, {"talkKey": None}, {"talkKey": []},
                        {"nothing": 1}):
             with self.subTest(fields=fields), self.assertRaises(ValueError):
                 kept.update(**fields)
         self.assertEqual(kept.get(), prefs.DEFAULTS)
         self.assertFalse(kept.path.exists())
 
+    def test_the_old_default_limit_becomes_the_new_one_and_a_chosen_limit_stays(self):
+        path = self.base / "prefs.json"
+        old = {key: value for key, value in prefs.DEFAULTS.items() if key not in ("voiceEngine", "voice", "idleSeconds")}
+        for limit, now in ((2.0, 1.0), (3.5, 3.5), (0.0, 0.0)):
+            path.write_text(json.dumps({**old, "idleMinutes": 5, "usdLimit": limit, "talkKey": "left-ctrl-alt"}))
+            read = prefs.Prefs(path).get()
+            self.assertEqual((read["usdLimit"], read["talkKey"], read["voiceEngine"]), (now, "left-ctrl-alt", "local"))
+        prefs.Prefs(path).update(usdLimit=2.0)      # chosen now, so it stays
+        self.assertEqual(prefs.Prefs(path).get()["usdLimit"], 2.0)
+
     def test_a_bad_file_means_the_defaults(self):
         path = self.base / "prefs.json"
-        for content in ("{", "[]", json.dumps({"cloudAllowed": True, "usdLimit": 900}), "\xff"):
+        for content in ("{", "[]", "5", "null", "true", json.dumps({"cloudAllowed": True, "usdLimit": 900}), "\xff"):
             path.write_text(content)
             self.assertEqual(prefs.Prefs(path).get(), prefs.DEFAULTS, content)
 

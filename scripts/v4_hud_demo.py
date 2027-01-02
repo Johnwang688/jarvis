@@ -34,8 +34,8 @@ class Demo:
         self.hub.set("manager", {"provider": "claude", "model": "claude-opus-5-6", "effort": "high", "state": "ready",
                                  "note": "", "choices": MANAGERS})
         self.hub.set("settings", {"cloudAllowed": False, "keySet": True, "voiceId": "", "voiceDescription": "",
-                                  "usdLimit": 2.0, "idleMinutes": 5, "localReady": True})
-        self.hub.update("voice", usdLimit=2.0)
+                                  "usdLimit": 1.0, "idleSeconds": 30, "localReady": True})
+        self.hub.update("voice", usdLimit=1.0)
         if not quiet:
             self._seed()
 

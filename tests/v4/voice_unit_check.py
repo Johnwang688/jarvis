@@ -22,8 +22,8 @@ from fake_live import KEY
 from jarvis.v3.voice.link import VoiceLink
 from jarvis.v4.brain import Result
 from jarvis.v4.prefs import write_key
-from jarvis.v4.voice.live import (ASK_AGAIN, CLOSE_S, CUT, GAP_S, LINE_S, MIC_FRAMES, PAUSE_S, RATE, Outlet, Player,
-                                  _refusal, fit)
+from jarvis.v4.voice.live import (ASK_AGAIN, CLOSE_S, CUT, DROPPED, GAP_S, LINE_S, MIC_FRAMES, PAUSE_S, RATE, START_S, Outlet,
+                                  Player, _refusal, fit)
 from jarvis.v4.voice.mode import VoiceMode
 from jarvis.v4.voice.usage import RESERVE_S, Usage
 from voice2_live_check import FRAME, Case, Link
@@ -68,7 +68,7 @@ def wait(check, timeout=5):
 
 class Parts(unittest.TestCase):
     def outlet(self):
-        outlet, owner = Outlet(), object()
+        outlet, owner = Outlet(open_mic=True), object()
         outlet.begin(owner)
         return outlet, owner
 
@@ -520,6 +520,7 @@ class Switching(Cloud):
         self.slow()
         self.assertEqual(await asyncio.gather(*(self.voice.start("cloud") for _ in range(3))), [None] * 3)
         await self.until(lambda: self.state() == "ready", "voice")
+        await self.hold()
         self.assertEqual((len(self.links), len(self.live.peers)), (1, 1))
 
     async def test_two_starts_load_the_local_engines_once(self):
@@ -594,6 +595,7 @@ class Switching(Cloud):
         self.assertEqual((made[0].mutes[0], made[0].mutes[-1], self.muted()), ((True, True),) * 3)
         self.prefs.update(usdLimit=1.0)
         self.assertIsNone(await self.voice.start("cloud"))      # a switch he asks for is no unmute either
+        await self.hold()
         await self.until(lambda: self.live.peer.of("session.input_audio.mute"), "the mute at the other end")
         self.assertEqual(self.muted(), (True, True))
         await self.voice.stop()
@@ -610,7 +612,8 @@ class Switching(Cloud):
         await self.until(lambda: not peer.open, "the rest")
         self.assertEqual(self.muted(), (True, False))
         await asyncio.to_thread(self.link.launch_helper)
-        await self.until(lambda: len(self.live.peers) == 2 and self.state() == "ready", "voice")
+        await self.hold()
+        self.assertEqual(len(self.live.peers), 2)
         self.link.session.feed(FRAME, None)
         await asyncio.sleep(0.1)
         self.assertEqual((self.live.peer.audio, self.muted()), (b"", (True, False)))
@@ -843,8 +846,8 @@ class Asking(Cloud):
         await self.until(lambda: len(self.live.peers) == 2 and self.state() == "ready", "a new connection")
         peer = self.live.peer
         peer.delegate("item_2")
-        await self.until(lambda: self.notes_to(peer), "a question")
-        self.assertEqual((self.notes_to(peer), self.service.desk.asked), ([ASK_AGAIN], []))
+        await self.until(lambda: len(self.notes_to(peer)) == 2, "a question")
+        self.assertEqual((self.notes_to(peer), self.service.desk.asked), ([DROPPED, ASK_AGAIN], []))
 
     async def test_a_connection_lost_during_a_hand_over_asks_again_instead_of_acting(self):
         peer = await self.go()
@@ -942,7 +945,7 @@ class Losing(Cloud):
         loop = asyncio.get_running_loop()
         real, delays = loop.call_later, []
 
-        def soon(delay, work, *args):       # the four retries, without their seventeen seconds
+        def soon(delay, work, *args):       # the retries, without their seconds
             if getattr(work, "__name__", "") == "again":
                 delays.append(delay)
                 delay = 0.01
@@ -952,11 +955,12 @@ class Losing(Cloud):
         self.addCleanup(setattr, loop, "call_later", real)
         peer.drop()
         await self.until(lambda: self.state() == "error", "the end of trying")
-        self.assertEqual((delays, len(attempts)), ([0.5, 2, 5, 15], 4))
-        self.assertIn("was lost", self.note())
+        self.assertEqual((delays, len(attempts)), ([0.5, 1], 2))
+        self.assertIn("can't be reached", self.note())
         self.assertFalse(self.service.awareness.on)
         engine._connect = works
         self.link.session.key(True)
+        await self.until(lambda: engine._sock is not None, "an attempt")
         self.link.session.feed(FRAME, None)     # said while the connection is on its way
         self.link.session.key(False)
         await self.until(lambda: len(self.live.peers) == 2 and self.live.peer.audio, "the words")
@@ -973,7 +977,9 @@ class Losing(Cloud):
             self.live.start_error = {"type": kind, "code": code, "message": "secret text"}
             count = len(self.live.peers)
             self.assertIsNone(await self.voice.start("cloud"))
+            self.link.session.key(True)
             await self.until(lambda: word in self.note(), word)
+            self.link.session.key(False)
             await asyncio.sleep(0.8)
             self.assertEqual((len(self.live.peers), self.state()), (count + 1, "error"))
             self.assertNotIn("secret text", str(self.service.hub.snapshot()))
@@ -993,9 +999,9 @@ class Losing(Cloud):
 
     async def test_an_idle_connection_closes_and_the_talk_key_opens_it(self):
         peer = await self.go()
-        self.clock.ahead += self.prefs.get()["idleMinutes"] * 60 + 1
+        self.clock.ahead += self.prefs.get()["idleSeconds"] + 1
         await self.until(lambda: not peer.open, "the rest")
-        self.assertIn("resting", self.note())
+        self.assertIn("costs nothing", self.note())
         self.link.session.feed(FRAME, None)
         await asyncio.sleep(0.2)
         self.assertEqual(len(self.live.peers), 1)       # an open microphone alone opens nothing
@@ -1005,12 +1011,16 @@ class Losing(Cloud):
         await self.until(lambda: len(self.live.peers) == 2 and len(self.live.peer.audio) == 5 * 640, "the kept words")
         self.link.session.key(False)
 
-    async def test_running_work_keeps_the_connection(self):
+    async def test_running_work_keeps_no_connection_open_and_its_answer_opens_one(self):
         peer = await self.go()
-        await self.ask(peer, "Fill in the form.")
-        self.clock.ahead += self.prefs.get()["idleMinutes"] * 60 + 1
-        await asyncio.sleep(0.4)
-        self.assertTrue(peer.open)
+        task = await self.ask(peer, "Fill in the form.")
+        self.clock.ahead += self.prefs.get()["idleSeconds"] + 1
+        await self.until(lambda: not peer.open, "the rest")
+        await asyncio.sleep(0.3)
+        self.assertEqual(len(self.live.peers), 1)
+        task.done.set_result(Result("done", "The form is filled in."))
+        await self.until(lambda: len(self.live.peers) == 2 and self.notes_to(self.live.peer), "the answer")
+        self.assertEqual(self.notes_to(self.live.peer), ["The form is filled in."])
 
 
 class Spending(Cloud):
@@ -1050,7 +1060,7 @@ class Spending(Cloud):
     async def test_a_charge_that_cannot_be_saved_ends_cloud_voice(self):
         peer = await self.go()
         with patch("jarvis.v4.voice.usage.os.replace", side_effect=OSError(28, "full")):
-            peer.usage(5)
+            peer.usage(25)
             await self.until(lambda: not peer.open, "the end")
             self.assertIn("write", self.note())
             self.assertIn("write", await self.voice.start("cloud"))
@@ -1066,7 +1076,7 @@ class Spending(Cloud):
             used = self.clock() - self.voice._engine._sock.started_at
             await asyncio.sleep(0.15)
             self.assertGreaterEqual(self.on_disk(), used)
-            self.assertLess(self.on_disk(), used + RESERVE_S + 2)
+            self.assertLess(self.on_disk(), max(used, START_S) + RESERVE_S + 2)
         await self.voice.stop()
 
     async def test_a_restart_after_a_failed_save_still_knows_the_last_charges(self):
@@ -1093,8 +1103,8 @@ class Spending(Cloud):
         await self.until(lambda: not peer.open, "the end")
         self.prefs.update(usdLimit=1.0)
         self.assertIsNone(await self.voice.start("cloud"))
-        await self.until(lambda: self.state() == "ready", "voice")
-        self.assertEqual(self.note(), "")
+        await self.hold()
+        await self.until(lambda: self.state() == "ready" and not self.note(), "voice")
 
     def local(self, made):
         """A local engine that only says that it runs."""
@@ -1141,8 +1151,11 @@ class Quiet:
     async def close(self):
         pass
 
-    def can_tell(self):
+    def can_tell(self, *, asked=False):
         return False
+
+    def unfinished(self):
+        return [], []
 
     def _nothing(self, *_args, **_fields):
         pass
@@ -1270,12 +1283,16 @@ class Reporting(Cloud):
         await asyncio.sleep(1.1)
         self.assertEqual(self.notes_to(peer), [])
 
-    async def test_a_report_opens_a_resting_connection(self):
+    async def test_only_an_answer_he_waits_for_opens_a_closed_connection(self):
         peer = await self.go()
-        self.clock.ahead += self.prefs.get()["idleMinutes"] * 60 + 1
+        self.clock.ahead += self.prefs.get()["idleSeconds"] + 1
         await self.until(lambda: not peer.open, "the rest")
-        self.report()
-        await self.until(lambda: len(self.live.peers) == 2 and self.notes_to(self.live.peer), "the report")
+        self.report()                                           # news of a job: it costs nothing until he talks
+        await asyncio.sleep(0.6)
+        self.assertEqual(len(self.live.peers), 1)
+        self.service.office.reports.add("It is the blue one.")
+        self.service.office.reports.rows[-1]["job"] = None      # what he asked the manager
+        await self.until(lambda: len(self.live.peers) == 2 and self.notes_to(self.live.peer), "a report")
 
 
 class Wire:
@@ -1287,6 +1304,10 @@ class Wire:
     @property
     def used(self):
         return (self.clock() if self.over is None else self.over) - self.began
+
+    @property
+    def billed(self):
+        return max(START_S, self.used)
 
     def end(self):
         self.over = self.clock() if self.over is None else self.over
@@ -1331,9 +1352,15 @@ class Shuffled(Case):
     crash. After every step each request has only his newest words, no sound of a cut answer is played, and the usage
     file covers what was used."""
 
-    SEEDS, STEPS = (*range(1, 25), 129, 405), 45        # the last two found late words that reopened a cut answer
+    STEPS = 45
 
     async def test_any_order_keeps_the_rules(self):
+        await self.rounds(range(1, 13))
+
+    async def test_any_order_keeps_the_rules_in_other_orders(self):
+        await self.rounds((*range(13, 25), 129, 405))       # the last two found late words that reopened a cut answer
+
+    async def rounds(self, seeds):
         loop, self.now, self.voice = asyncio.get_running_loop(), 1000.0, None
         loop.set_debug(False)
         loop.slow_callback_duration = float("inf")
@@ -1347,13 +1374,13 @@ class Shuffled(Case):
                 raise OSError(28, "full")
             replace_file(*paths)
 
-        self.prefs.update(cloudAllowed=True, usdLimit=50.0)
+        self.prefs.update(cloudAllowed=True, usdLimit=50.0, openMic=True)
         write_key(self.settings, KEY)
         logging.getLogger("jarvis.v4.voice").setLevel(logging.CRITICAL)
         self.addCleanup(logging.getLogger("jarvis.v4.voice").setLevel, logging.NOTSET)
         with patch("jarvis.v4.voice.usage.os.replace", on_disk), patch("jarvis.v4.voice.usage.os.fsync"):
             try:
-                for seed in self.SEEDS:
+                for seed in seeds:
                     self.steps = []
                     try:
                         await self.round(random.Random(seed))
@@ -1408,8 +1435,9 @@ class Shuffled(Case):
         if self.voice._engine is None:
             self.assertIsNone(await self.wait_for(self.voice.start("cloud")))
         while not self.engine._up():
-            if self.engine._ended:
+            if self.engine._sock is None and self.engine._retry is None:
                 self.link.session.key(True)
+                await self.time(0.3)        # long enough to be a hold
                 self.link.session.key(False)
             await self.time(0.1)
             await self.until_real(lambda: self.engine._sock is None or self.engine._up())
@@ -1454,7 +1482,7 @@ class Shuffled(Case):
             raise AssertionError(self.wrong[0])
         if self.settings.usage_file.exists():
             written = sum(json.loads(self.settings.usage_file.read_text()).values())
-            used = self.used + sum(wire.used for wire in self.wires)
+            used = self.used + sum(wire.billed for wire in self.wires)
             if written < used - 1e-6:
                 raise AssertionError(f"the file says {written:.2f} s, and {used:.2f} s were used")
             if written > used + RESERVE_S * (self.crashes + 1) + 0.5:
@@ -1606,7 +1634,7 @@ class Shuffled(Case):
         kept = self.settings.usage_file.read_bytes()
         for wire in self.wires:
             wire.end()
-        self.used, self.crashes = self.used + sum(wire.used for wire in self.wires), self.crashes + 1
+        self.used, self.crashes = self.used + sum(wire.billed for wire in self.wires), self.crashes + 1
         await self.wait_for(self.voice.close())
         self.settings.usage_file.write_bytes(kept)
         self.begin()
@@ -1644,6 +1672,13 @@ class RealLink(Cloud):
         self.addCleanup(helper.close)
         self.helpers.append(helper)
 
+    async def hold(self):
+        await self.until(lambda: self.voice._joined, "the pop-up")
+        await super().hold()
+
+    def press(self, down):
+        self.helpers[-1].send(client.wire.KEY, down)
+
     def take(self, event):
         self.events.append(event)
         if event["kind"] == "quit":
@@ -1676,7 +1711,7 @@ class RealLink(Cloud):
 
         self.service.hub.set("jobs", [{"id": "J1", "title": "Chart labels", "state": "running"}])
         await self.until(lambda: any(row["jobs"] for row in self.of("panel")), "the rows")
-        self.assertEqual(self.of("panel")[-1]["hint"], "Hold Right Ctrl to talk")
+        self.assertEqual(self.of("panel")[-1]["hint"], "Live. Hold left Ctrl+Alt to talk")
         helper.send(wire.ACTION, {"do": "stop", "id": "J1"})
         await self.until(lambda: self.commands == [("stop", {"id": "J1"})], "the button")
 
@@ -1713,8 +1748,9 @@ class RealLink(Cloud):
         await self.until(lambda: not peer.open, "the rest")     # nobody could hear it
         self.assertFalse(self.service.hub.get("voice")["helper"])
         self.popup(self.link.port)
-        await self.until(lambda: len(self.live.peers) == 2 and self.state() == "ready", "voice")
-        self.assertTrue(self.service.hub.get("voice")["helper"])
+        await self.until(lambda: self.service.hub.get("voice")["helper"], "the pop-up")
+        await self.hold()
+        self.assertEqual(len(self.live.peers), 2)
 
 
 if __name__ == "__main__":

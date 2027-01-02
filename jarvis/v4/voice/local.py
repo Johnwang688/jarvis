@@ -259,6 +259,13 @@ class Local:
     def wake(self) -> None:
         pass
 
+    def unfinished(self) -> tuple[list[str], list]:
+        """Answers that were never told, and the requests whose answers are still to come."""
+        from jarvis.v4.voice.live import SAY_AGAIN
+
+        tasks = list(self._brain._running.values())
+        return [SAY_AGAIN] if None in tasks else [], [task for task in tasks if task]
+
     def silence(self) -> None:
         self._brain.closed = True
         self.voice.stop()
@@ -283,7 +290,7 @@ class Local:
 
     # --- reports ---------------------------------------------------------------------------------------------------
 
-    def can_tell(self) -> bool:
+    def can_tell(self, *, asked: bool = False) -> bool:
         return (self._ear is not None and not self._mutes[1] and self._state == "resting"
                 and self.clock() - self._since >= PAUSE_S)
 

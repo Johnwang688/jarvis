@@ -907,7 +907,7 @@ class Shuffled(unittest.TestCase):
         self.assertEqual(broken, {}, "\n" + "\n".join(f"{rule}: {steps}" for rule, steps in broken.items()))
 
 
-class Telling(unittest.IsolatedAsyncioTestCase):
+class Telling(Case):
     async def test_each_report_is_handed_out_once_until_it_is_rewound(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -925,6 +925,19 @@ class Telling(unittest.IsolatedAsyncioTestCase):
         reports.heard("R1")
         reports.rewind()
         self.assertEqual((await reports.next())["text"], "two")
+
+    async def test_only_an_answer_to_his_voice_is_waited_for(self):
+        """GPT-Live opens, and costs money, for these."""
+        await self.boot()
+        office = self.service.office
+        said = lambda cloud: SimpleNamespace(tell=lambda *_args, **_fields: None, origin=SimpleNamespace(cloud=cloud))
+        office._report(None, "answer", "Typed.", said(False))
+        office._report(None, "answer", "Nobody asked for it.", None)
+        self.assertFalse(office.reports.awaited())
+        office._report(None, "answer", "Spoken.", said(True))
+        self.assertTrue(office.reports.awaited())
+        office.reports.heard(office.reports.unread()[-1]["id"])
+        self.assertFalse(office.reports.awaited())
 
 
 class Desk(Case):
@@ -1421,6 +1434,11 @@ class Commands(Case):
                 did.append(("start", engine))
                 return "Cloud voice isn't allowed yet." if engine == "cloud" else None
 
+            instead = ""
+
+            async def stay_local(self):
+                return "It stays local."
+
             async def stop(self):
                 did.append("stop")
 
@@ -1435,7 +1453,8 @@ class Commands(Case):
 
         await self.boot()
         self.service.voice = Voice(None)
-        self.assertEqual((await self.do("voice", on=True, engine="cloud"))["message"], "Cloud voice isn't allowed yet.")
+        self.assertEqual((await self.do("voice", on=True, engine="cloud"))["message"],
+                         "Cloud voice isn't allowed yet. It stays local.")
         for op, fields in (("voice", {"on": True}), ("mute", {"mic": True}), ("hush", {}), ("voice", {"on": False})):
             self.assertTrue((await self.do(op, **fields))["ok"], op)
         await self.service.close()

@@ -230,6 +230,8 @@ class InTheCloud(Talking, Cloud):
         await self.quiet()
         self.assertEqual((self.pc.calls, self.hub_.get("desktop")), ([], OFF))
         Link.launch_helper(self.link)                   # it comes after all
+        await self.quiet()
+        await self.hold()                               # and even then only while GPT-Live listens
         await self.shows(EDITOR)
 
     async def test_it_ends_with_the_popup_and_comes_back_with_it(self):
@@ -240,18 +242,18 @@ class InTheCloud(Talking, Cloud):
         await self.quiet()
         self.pc.front = BROWSER
         Link.launch_helper(self.link)
+        await self.hold()
         await self.shows(BROWSER)
 
     async def test_resting_reads_nothing_until_the_talk_key(self):
         peer = await self.go()
         await self.shows(EDITOR)
-        self.clock.ahead += self.prefs.get()["idleMinutes"] * 60 + 1
+        self.clock.ahead += self.prefs.get()["idleSeconds"] + 1
         await self.until(lambda: not peer.open, "the rest")
         self.assertEqual(self.hub_.get("desktop"), OFF)
         await self.quiet()
         self.pc.front = BROWSER
-        self.link.session.key(True)
-        self.link.session.key(False)
+        await self.hold()
         await self.shows(BROWSER)
 
     async def test_the_daily_limit_ends_it(self):
@@ -276,6 +278,7 @@ class InTheCloud(Talking, Cloud):
         self.assertEqual(self.hub_.get("desktop"), OFF)
         self.pc.front = BROWSER
         self.assertIsNone(await self.voice.start("cloud"))
+        await self.hold()
         await self.shows(BROWSER)
 
     async def test_off_counts_at_once_while_something_still_holds_the_switch(self):

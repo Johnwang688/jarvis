@@ -469,34 +469,64 @@ def voice_on(args) -> int:
     return _do("voice", wait=SLOW_WAIT_S, on=True, **({"engine": args.engine} if args.engine else {}))
 
 
+def voice_local(_args) -> int:
+    return _do("voice", wait=SLOW_WAIT_S, on=True, engine="local")
+
+
+def voice_gpt_live(_args) -> int:
+    """GPT-Live, now and from now on. The first time it says what leaves the PC, and asks."""
+    event = _command("state")
+    if event is None:
+        return 1
+    if not (event.get("state", {}).get("settings") or {}).get("cloudAllowed") and not _allow():
+        return 1
+    return _do("voice", wait=SLOW_WAIT_S, on=True, engine="cloud")
+
+
 def voice_off(_args) -> int:
     return _do("voice", wait=SLOW_WAIT_S, on=False)
 
 
-CLOUD_NOTICE = """Cloud voice uses GPT-Live. While voice is on:
-  microphone audio, unless muted             goes to OpenAI
-  the words you and Jarvis say               go to OpenAI and Anthropic (OpenAI again with a Codex manager)
-  the front app and window title, when you ask something    go to the same as the words
-  a picture of the screen, when Jarvis takes one            goes to Anthropic
-Price: $0.05 for each minute of audio, billed to your OpenAI key. Claude and Codex run on their own plans.
-Cloud voice stops at the daily limit ($2 unless you change it with `jarvis v4 voice limit USD`)."""
+CLOUD_NOTICE = """GPT-Live is OpenAI's voice. What leaves this PC while you use it:
+  To OpenAI:
+  - {mic}
+  - the words you and Jarvis said with GPT-Live, now and at the next connections
+  - Jarvis's answers and reports, which can repeat what is on your screen, in a file or in a memory
+  - your running tasks and threads: titles, project names, states and what they ask
+  To Claude, as with the local voice (and to OpenAI too, if Codex is the manager):
+  - your words and the front window's title
+  - to Claude only: pictures of the screen
+OpenAI is asked to store nothing for the app. It may keep its own safety logs for up to 30 days.
+Price: $0.05 a minute while it is open, at least 15 seconds each time, billed to your OpenAI key.
+It opens when you hold the talk key, or to speak an answer you asked it for. It closes after {idle} quiet seconds
+and stops at ${limit:.2f} a day."""
+MIC = {False: "your microphone while you hold the talk key, and 0.4 seconds from before it",
+       True: "your microphone ALL THE TIME while a connection is open, as you set `voice mic open`"}
 
 
 def voice_allow_cloud(args) -> int:
     if args.off:
         return _do("settings", cloudAllowed=False)
+    return 0 if _allow() else 1
+
+
+def _allow() -> bool:
     if not sys.stdin.isatty():
-        say_err("Run `jarvis v4 voice allow-cloud` in a terminal: it needs you to type yes.")
-        return 1
-    print(CLOUD_NOTICE)
+        say_err("Run this in a terminal: it needs you to type yes.")
+        return False
+    event = _command("state")
+    if event is None:
+        return False
+    now = event.get("state", {}).get("settings") or {}
+    print(CLOUD_NOTICE.format(mic=MIC[now.get("openMic") is True], idle=now.get("idleSeconds", 30), limit=now.get("usdLimit", 1.0)))
     try:
-        answer = input("Type yes to allow cloud voice: ")
+        answer = input("Type yes to allow GPT-Live: ")
     except EOFError:
         answer = ""
     if answer.strip().lower() != "yes":
         say_err("Not changed.")
-        return 1
-    return _do("settings", cloudAllowed=True)
+        return False
+    return _do("settings", cloudAllowed=True) == 0
 
 
 def voice_key(_args) -> int:
@@ -513,7 +543,7 @@ def voice_key(_args) -> int:
     except OSError:
         say_err("Couldn't save the key file.")
         return 1
-    print("Key saved. It is only used for voice.")
+    print("Key saved for your account only. It is only used for voice. Turn GPT-Live on with `jarvis v4 voice gpt-live`.")
     return 0
 
 
@@ -548,6 +578,70 @@ def voice_talk_key(args) -> int:
 
 def voice_limit(args) -> int:
     return _do("settings", usdLimit=args.usd)
+
+
+def voice_idle(args) -> int:
+    return _do("settings", idleSeconds=args.seconds)
+
+
+def voice_longest(args) -> int:
+    return _do("settings", maxMinutes=args.minutes)
+
+
+def voice_mic(args) -> int:
+    code = _do("settings", openMic=args.when == "open")
+    if code == 0:
+        print("It counts from the next time voice is turned on." + (
+            " GPT-Live will then hear the room, without the talk key, until it closes." if args.when == "open" else ""))
+    return code
+
+
+def voice_voices(args) -> int:
+    from jarvis.v4.prefs import VOICES
+
+    if args.name:
+        code = _do("settings", voice=args.name, voiceId="", voiceDescription="")
+        if code == 0:
+            print("It is used the next time GPT-Live connects.")
+        return code
+    event = _command("state")
+    if event is None:
+        return 1
+    now = event.get("state", {}).get("settings") or {}
+    for name, sound in VOICES.items():
+        print(f"{'*' if name == now.get('voice') and not now.get('voiceId') else ' '} {name}: {sound}")
+    if now.get("voiceId"):
+        print("* your own voice, from `jarvis v4 voice custom`")
+    print("Pick one with `jarvis v4 voice voices NAME`.")
+    return 0
+
+
+def voice_cost(_args) -> int:
+    event = _command("state")
+    if event is None:
+        return 1
+    now = event.get("state", {}).get("voice") or {}
+    usd = lambda name: f"${now.get(name) or 0:.3f}"
+    print(f"This session, or the last one: {usd('usdSession')} ({now.get('secondsSession') or 0} seconds)")
+    print(f"Today: {usd('usdToday')} of ${now.get('usdLimit') or 0:.2f} ({now.get('secondsToday') or 0} seconds)")
+    print("Counted here, at $0.05 a minute and at least 15 seconds a session. OpenAI's own bill is what counts.")
+    return 0
+
+
+def voice_times(_args) -> int:
+    from jarvis.v4.voice import timing
+
+    rows = timing.read(cfg.from_env().voice_times_file)
+    if not rows:
+        print("No GPT-Live answer was timed yet.")
+        return 0
+    for line in timing.summary(rows):
+        print(line)
+    for row in rows[-5:]:
+        connected = "" if row["connected"] is None else f", connected after {row['connected']:.2f} s"
+        print(f"  {row['at']}: first sound {row['sound']:.2f} s after the press, {row['answer']:.2f} s after the release"
+              + connected)
+    return 0
 
 
 def hud(_args) -> int:
@@ -666,6 +760,22 @@ def _more_commands(sub) -> None:
     engine.add_argument("--local", dest="engine", action="store_const", const="local")
     on.set_defaults(run=voice_on)
     parts.add_parser("off", help="stop listening").set_defaults(run=voice_off)
+    parts.add_parser("gpt-live", help="use OpenAI's GPT-Live voice from now on").set_defaults(run=voice_gpt_live)
+    parts.add_parser("local", help="use the voice on this PC from now on").set_defaults(run=voice_local)
+    parts.add_parser("cost", help="what GPT-Live cost this session and today").set_defaults(run=voice_cost)
+    parts.add_parser("times", help="how long GPT-Live took to answer").set_defaults(run=voice_times)
+    voices = parts.add_parser("voices", help="show GPT-Live's voices, or pick one")
+    voices.add_argument("name", nargs="?")
+    voices.set_defaults(run=voice_voices)
+    idle = parts.add_parser("idle", help="the quiet seconds after which GPT-Live closes")
+    idle.add_argument("seconds", type=int, metavar="SECONDS")
+    idle.set_defaults(run=voice_idle)
+    longest = parts.add_parser("longest", help="the longest single GPT-Live session")
+    longest.add_argument("minutes", type=int, metavar="MINUTES")
+    longest.set_defaults(run=voice_longest)
+    mic = parts.add_parser("mic", help="whether GPT-Live hears you only while you hold the talk key")
+    mic.add_argument("when", choices=("hold", "open"))
+    mic.set_defaults(run=voice_mic)
     allow = parts.add_parser("allow-cloud", help="see what cloud voice sends and costs, and allow it")
     allow.add_argument("--off", action="store_true", help="take the permission back")
     allow.set_defaults(run=voice_allow_cloud)
