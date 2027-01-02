@@ -117,7 +117,7 @@ class Turn:
         self.id, self.ask = id, ask         # the task's id and the owner's own words
         self.hand = None                    # the hand-over that jobs started in this turn belong to
         self.jobs = []                      # the jobs started in this turn
-        self.stopped = set()                # the jobs that he stopped himself during this turn
+        self.stopped = set()                # the jobs that he stopped himself since he asked for this
         self.lifts = 0                      # how often PC control had come back when this request began
         self.began = clock.started          # when it got its turn: its time limit counts from here
         self.started = False                # the client was told that it runs
@@ -156,6 +156,7 @@ class Turn:
         self.added.append(text)
         if self.on_note is None or not self.on_note(text):
             self.notes.append(text)
+        self.stopped.clear()                # he may be taking a stop back: his newest words count
         return True
 
     def take_notes(self) -> list[str]:
@@ -553,6 +554,9 @@ class Brain:
             parts.append("In the request below you already used: " + ", ".join(
                 f"{name} ({'ok' if ok else 'failed' if ok is False else 'may have run'})" for name, ok in turn.ran)
                 + ". Look at the screen before you continue, and don't repeat finished work.")
+            if turn.jobs:
+                parts.append("You started these jobs for it, so don't start them again: " + "; ".join(
+                    f"{job.id} {job.title} ({job.state})" for job in turn.jobs))
         new = turn.take_notes()
         if words := new if turn.seat == session.number else turn.added:
             text += "\n\nHe has added since:\n" + "\n".join(words)

@@ -298,8 +298,9 @@ class Office:
     async def stop(self, id: str) -> str | None:
         """Stop one request to the manager, or one job. A sentence for him, or None when there is no such id."""
         if id in self.book.jobs:
-            if self._running is not None:
-                self._running.stopped.add(id)
+            asked = [hand.turn for hand in self._hands_open.values() if hand.answering]
+            for turn in filter(None, (self._running, *asked)):
+                turn.stopped.add(id)
             said = await self.jobs.stop(id)
             self._asides.append(f"He stopped {id} himself.")
             return said
@@ -671,7 +672,8 @@ class Office:
             self._attach(job, turn.hand)
 
         job = await self.jobs.start(
-            title=title, brief=words(arguments, "brief", 18000), project=project, after=words(arguments, "after", 20, required=False) or None, manager=manager,
+            title=title, brief=words(arguments, "brief", 18000), project=project, manager=manager,
+            after=words(arguments, "after", 20, required=False) or None,
             options={key: value for key, value in options.items() if value},
             made=made, wanted=lambda: not turn.interrupt.is_set())
         return self._row(job)

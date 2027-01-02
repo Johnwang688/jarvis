@@ -7,7 +7,7 @@ import json
 from threading import Event
 import unittest
 
-from fake_claude import FakeClaude, crash, hang, result, say, use
+from fake_claude import FakeClaude, crash, frame, hang, result, say, use
 from fake_connector import done, held, text
 from jarvis.v4.service import Service
 from service_check import CLICK, USAGE, Case as ServiceCase, QUIET
@@ -320,6 +320,31 @@ class Jobs(Case):
         self.service.office.hand("Let J1 go on.")       # he may still take it back himself
         await self.until(lambda: self.row("jobs", "J1")["stopAsked"] is False, "his own request")
 
+    async def test_a_stop_also_holds_for_a_request_that_still_waits_until_he_says_more(self):
+        gate, told = asyncio.Event(), []
+
+        async def thinks(client, _prompt):
+            await gate.wait()
+            yield result("Noted.")
+
+        async def writes(client, _prompt):
+            told.append(await client.call("message_job", {"job": "J1", "message": "Add a legend."}))
+            self.assertTrue(await self.service.office.steer(self.waiting, "No wait, let J1 go on."))
+            yield frame("message_start", message={"id": "msg_next", "usage": {}})       # its next step
+            told.append(await client.call("message_job", {"job": "J1", "message": "Add a legend."}))
+            yield result("Done.")
+
+        await self.running_job(manager=[thinks, writes])
+        self.service.office.hand("Which model are you?")
+        await self.until(lambda: len(self.manager.queries) == 2, "the first request")
+        self.waiting = self.service.office.hand("Tell J1 to add a legend.")
+        self.assertTrue((await self.do("stop", id="J1"))["ok"])
+        gate.set()
+        await self.until(lambda: len(told) == 2, "both messages")
+        self.assertIn("nothing was sent", json.dumps(told[0]))
+        self.assertIn("J1 has that", json.dumps(told[1]))
+        await self.until(lambda: self.row("jobs", "J1")["stopAsked"] is False, "the stop taken back")
+
     async def test_a_session_that_dies_after_a_start_does_not_start_it_twice(self):
         await self.boot([[use(("hand_to_manager", {"request": "Fix the labels."})), say("On it.")]],
                         [[use(("start_job", JOB)), crash()], [use(("start_job", JOB)), say("I started the labels.")]])
@@ -327,6 +352,7 @@ class Jobs(Case):
         await self.seen("reports", lambda row: "started" in row["text"], "the answer")
         self.assertEqual((len(self.fake.named("start_thread")), [row["id"] for row in self.hub.get("jobs")]), (1, ["J1"]))
         self.assertIn("already in this request", json.dumps([client.results for client in self.manager.clients]))
+        self.assertIn("don't start them again: J1 Chart labels (running)", self.manager.queries[-1])
 
     async def test_a_jobs_own_words_stay_on_one_line_in_a_plain_report(self):
         await self.running_job(manager=[[crash()], [crash()]])

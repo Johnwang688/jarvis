@@ -700,13 +700,13 @@ class TestKey(unittest.TestCase):
         self.assertEqual(heard[3:], ["settled", True])
 
     def test_a_program_that_lets_go_of_ctrl_does_not_end_what_he_says(self):
-        for repeats in (False, True):
+        for repeats, sent in ((False, key.LEFT_CTRL), (True, key.LEFT_CTRL), (False, 0x11)):
             for last in (key.LEFT_ALT, key.LEFT_CTRL):
-                with self.subTest(repeats=repeats, last=last):
+                with self.subTest(repeats=repeats, sent=sent, last=last):
                     heard, press, let_go, wait, down = self.chord()
                     press(key.LEFT_CTRL), press(key.LEFT_ALT), wait(1)
                     for message in (0x100, 0x101):      # Jarvis presses a Ctrl shortcut in the meantime
-                        heard.talk.enqueue(key.LEFT_CTRL, 0x10, message)
+                        heard.talk.enqueue(sent, 0x10, message)
                     down.discard(key.LEFT_CTRL)
                     wait(0.02)
                     if repeats:

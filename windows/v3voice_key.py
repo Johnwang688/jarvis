@@ -8,6 +8,7 @@ import time
 
 LEFT_CTRL, RIGHT_CTRL, LEFT_ALT, RIGHT_ALT = 0xA2, 0xA3, 0xA4, 0xA5
 LEFT_BOTH = frozenset({LEFT_CTRL, LEFT_ALT})
+_SIDELESS = {0x11: LEFT_CTRL, 0x12: LEFT_ALT}     # a program may send Ctrl or Alt without a side: that is the left one
 KEYS = {"right-ctrl": (RIGHT_CTRL, "Right Ctrl"), "right-alt": (RIGHT_ALT, "Right Alt"),
         "left-ctrl-alt": (LEFT_BOTH, "left Ctrl+Alt")}
 # Apps open their menu when Alt is pressed and let go by itself, so they never get to see it.
@@ -250,7 +251,7 @@ class TalkKey:
             if event is not None:
                 self._hold.event(*event, self._clock())
             elif message in _UP and isinstance(self._hold, Chord):
-                self._hold.unsure(key)
+                self._hold.unsure(_SIDELESS.get(key, key))
         self._hold.tick(self._clock())
 
     def start(self):
