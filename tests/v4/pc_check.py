@@ -6,7 +6,7 @@ from threading import Event
 import time
 import unittest
 
-from fake_claude import say, use
+from fake_claude import result, say, use
 from fake_connector import done, text
 from jarvis.v4 import awareness
 from service_check import Case
@@ -212,12 +212,19 @@ class Shown(Pc):
         self.assertIn("<picture>", last)
         self.assertIn('- Notepad, "The system cannot find the path specified" (in front)', last)
         self.assertIn('- Notepad, "Untitled - Notepad"', last)
-        self.assertEqual(self.count(), 1)
+        self.assertEqual(self.count(), 2, "after the step, and right before the answer")
+
+    async def test_a_look_of_its_own_in_the_same_step_changes_nothing(self):
+        await self.start([use(BLIND, ("list_windows", {})), say("Done.")])
+        await self.say()
+        self.assertIn("<picture>", self.results()[0])
+        self.assertIn('"Untitled - Notepad"', self.results()[0])
+        self.assertEqual(self.count(), 3, "after the action, its own, and right before the answer")
 
     async def test_each_step_is_looked_at(self):
         await self.start([use(BLIND), use(BLIND), say("Done.")])
         await self.say()
-        self.assertEqual(self.count(), 2)
+        self.assertEqual(self.count(), 3)
         self.assertTrue(all("<picture>" in result and "Untitled" in result for result in self.results()))
 
     async def test_an_action_that_failed_shows_the_windows_too(self):
@@ -259,6 +266,39 @@ class Shown(Pc):
         await self.say()
         self.assertLess(time.monotonic() - began, 5)
         self.assertIn("couldn't be checked", self.results()[0])
+
+    async def test_a_window_that_opens_late_is_seen_before_he_hears_the_answer(self):
+        self.rows = [POPUP]
+
+        async def opens(client, _prompt):
+            await client.call(*ENTER)
+            self.rows = [POPUP, NOTEPAD]        # a second later than the look that followed the action
+            yield result("Notepad didn't open.")
+
+        await self.start(opens, [say("Notepad is open, next to an error about another file.")], [say("Hello.")])
+        events = await self.say("open Notepad")
+        self.assertEqual(self.one(events, "reply")["text"], "Notepad is open, next to an error about another file.")
+        self.assertIn('"Untitled - Notepad"', self.claude.queries[1])
+        self.assertIn("He hasn't heard that answer yet", self.claude.queries[1])
+        self.assertEqual([row[2:] for row in self.service.brain.history],
+                         [("open Notepad", "Notepad is open, next to an error about another file.")])
+        await self.say("hello")
+        self.assertEqual((len(self.claude.queries), self.count()), (3, 3), "nothing more to check")
+
+    async def test_windows_that_never_stop_changing_do_not_hold_an_answer_up(self):
+        ticks = iter(range(1000))
+        self.fake.replies["list_windows"] = lambda _args: windows({**NOTEPAD, "title": f"{next(ticks)} seconds left"})
+        await self.start([use(ENTER), say("One.")], [say("Two.")], [say("Three.")], [say("Four.")])
+        self.assertEqual(self.one(await self.say(), "reply")["text"], "Three.")
+
+    async def test_an_answer_stands_when_the_last_check_fails(self):
+        async def then_stuck(client, _prompt):
+            await client.call(*ENTER)
+            self.fake.replies["list_windows"] = Event()
+            yield result("Done.")
+
+        await self.start(then_stuck)
+        self.assertEqual(self.one(await self.say(), "reply")["text"], "Done.")
 
     async def test_looking_dictating_and_chatting_read_no_windows(self):
         await self.start([use(("screenshot", {}), ("dictate", {"text": "hello"})), say("Typed.")], [say("Hi.")])

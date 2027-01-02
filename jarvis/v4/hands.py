@@ -30,6 +30,7 @@ PC_TOOLS = frozenset({"screenshot", "get_screen_info", "list_windows", "inspect_
 # After these a window may have come or gone, so the last one of a step comes back with the list of them.
 CHANGES = frozenset({"click", "type_text", "press_keys", "focus_window", "run_actions", "wait"})
 CHECK_S = 3.0       # how long an answer may wait for that list
+RECHECK_S = 1.5     # and for the one right before he hears how it went
 # v4 waits for approvals and threads itself; the logs are for the owner's `timings`.
 HIDDEN = frozenset({"await_approval", "cancel_approval", "wait_for_threads", "search_logs", "get_logs"})
 BENCHMARK = ("quiz", "quizRun")
@@ -258,8 +259,22 @@ class Hands:
     async def _with_windows(self, turn, over, raw) -> dict:
         with turn.clock.stage("actions"):
             rows = await self.pc.fresh(over, timeout=CHECK_S, task=turn.clock.id)
+        turn.shown = None if rows is None else listed(rows)
         said = UNCHECKED if rows is None else WINDOWS.format(listed(rows))
         return {**raw, "content": [*(raw.get("content") or ()), {"type": "text", "text": said}]}
+
+    async def changed(self, turn) -> str:
+        """The open windows, when they are no longer what the model saw after its last action. Otherwise ""."""
+        if turn.shown is None or self.pc.off:
+            return ""
+        seen, turn.shown = turn.shown, None
+        with turn.clock.stage("actions"):
+            rows = await self.pc.fresh(turn.interrupt, timeout=RECHECK_S, task=turn.clock.id)
+        now = "" if rows is None or turn.interrupt.is_set() else listed(rows)
+        if now in ("", seen):
+            return ""
+        turn.shown = now
+        return now
 
     async def _own(self, turn, name, arguments) -> tuple[dict, bool | None]:
         """One of Jarvis's own tools, with the same answer as `_act`."""
