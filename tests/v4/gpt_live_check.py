@@ -559,11 +559,129 @@ class Falling(Open):
         peer = await self.ready(2)
         await self.until(lambda: self.notes_to(peer), "the answer again")
         self.assertEqual(self.notes_to(peer), ["The form is filled in."])
-        await self.until(lambda: not self.voice._engine._sent, "the receipt")
-        peer.drop()
-        peer = await self.ready(3)
         await asyncio.sleep(0.1)
-        self.assertEqual([note for note in self.notes_to(peer) if note != DROPPED], [])     # confirmed, so not twice
+        peer.drop()                             # OpenAI has it now, but nobody has said it
+        peer = await self.ready(3)
+        await self.until(lambda: self.notes_to(peer), "the answer once more")
+        self.assertEqual(self.notes_to(peer), ["The form is filled in."])
+        await asyncio.sleep(0.1)
+        peer.says("It is filled in.", start=5000)
+        await self.until(lambda: not self.voice._engine._sent, "the end of it")
+        await self.voice.start("local")
+        self.assertEqual(self.homes[-1].said, [])           # heard, so not twice
+
+    async def test_an_answer_that_was_not_said_yet_survives_a_switch_by_hand(self):
+        await self.on()
+        peer = await self.open()
+        task = await self.ask(peer, "Fill in the form.")
+        peer.says("On it.", start=3000)
+        await self.until(lambda: self.link.audio and self.voice._engine.player.over, "the end of the speech")
+        task.done.set_result(Result("done", "The form is filled in."))
+        await self.until(lambda: self.notes_to(peer), "the answer")
+        await asyncio.sleep(0.05)
+        self.assertIsNone(await self.voice.start("local"))
+        self.assertEqual(self.homes[-1].said, ["The form is filled in."])
+
+    async def test_an_answer_that_is_never_said_is_on_the_page(self):
+        await self.on()
+        peer = await self.open()
+        task = await self.ask(peer, "Fill in the form.")
+        task.done.set_result(Result("done", "The form is filled in."))
+        await self.until(lambda: self.notes_to(peer), "the answer")
+        await asyncio.sleep(0.1)
+        self.clock.ahead += 9
+        await asyncio.sleep(0.15)
+        self.assertNotIn("The form is filled in.", str(self.service.hub.get("transcript")))
+        self.clock.ahead += 7
+        await self.until(lambda: self.page() == "The form is filled in.", "the page")
+        self.assertEqual(self.voice._engine._sent, {})
+
+    async def test_a_hold_that_loses_its_line_is_heard_whole_by_the_next(self):
+        await self.on()
+        self.link.session.key(True)
+        peer = await self.ready()
+        self.feed(*range(100, 150))
+        await self.until(lambda: len(self.heard(peer)) >= 50, "the first half")
+        peer.drop()
+        self.feed(*range(150, 160))
+        peer = await self.ready(2)
+        self.feed(*range(160, 200))
+        self.link.session.key(False)
+        await self.until(lambda: len(self.heard(peer)) >= 100, "all of it")
+        self.assertEqual(self.heard(peer)[:100], list(range(100, 200)))
+        self.assertEqual(self.notes_to(peer), [])
+
+    async def test_a_request_that_runs_is_not_heard_again_after_a_lost_line(self):
+        await self.on()
+        self.link.session.key(True)
+        peer = await self.ready()
+        self.feed(*range(100, 150))
+        await self.ask(peer, "Delete the draft.")       # he still holds the key
+        self.feed(*range(150, 160))
+        await self.until(lambda: len(self.heard(peer)) >= 60, "the sound")
+        peer.drop()
+        peer = await self.ready(2)
+        self.feed(200)
+        await self.until(lambda: 200 in self.heard(peer), "the sound")
+        self.assertEqual(self.heard(peer), [*range(150, 160), 200])
+        self.assertEqual(len(self.service.desk.asked), 1)
+
+    async def test_a_press_without_words_is_no_reason_for_another_connection(self):
+        await self.on()
+        await self.open()
+        self.clock.ahead += 8
+        await asyncio.sleep(0.15)
+        self.live.peer.drop()
+        await asyncio.sleep(1)
+        self.assertEqual(len(self.live.peers), 1)
+
+    async def test_one_lost_question_opens_one_connection_and_no_chain_of_them(self):
+        await self.on(idleSeconds=120)
+        peer = await self.open()
+        peer.heard("What is on my screen?")
+        await self.until(lambda: self.service.hub.get("transcript"), "the words")
+        await asyncio.sleep(0.05)
+        self.clock.ahead += 20
+        await asyncio.sleep(0.15)
+        peer.drop()
+        peer = await self.ready(2)
+        await self.until(lambda: self.notes_to(peer), "the note")
+        self.clock.ahead += 8
+        await asyncio.sleep(0.15)
+        peer.drop()
+        await asyncio.sleep(1.2)
+        self.assertEqual(len(self.live.peers), 2)
+
+    async def test_a_question_is_asked_for_again_while_another_request_runs(self):
+        await self.on()
+        peer = await self.open()
+        await self.ask(peer, "Fill in the form.")
+        peer.heard("And what is on my screen?", start=9000)
+        await self.until(lambda: "screen" in str(self.service.hub.get("transcript")), "the words")
+        peer.drop()
+        peer = await self.ready(2)
+        await self.until(lambda: self.notes_to(peer), "the note")
+        self.assertEqual(self.notes_to(peer), [DROPPED])
+
+    async def test_his_permission_taken_back_ends_it_also_while_it_is_closed(self):
+        await self.on()
+        await self.rest(await self.open())
+        self.prefs.update(cloudAllowed=False)
+        await self.until(lambda: self.engine() == "local", "the local voice")
+        self.assertIn("needs your yes", self.page())
+
+    async def test_a_server_that_takes_the_call_and_says_nothing(self):
+        await self.on()
+        self.live.dumb = True
+        with patch.object(engine_module, "STARTED_S", 0.3):        # it is 8 s, which the clock here adds
+            self.link.session.key(True)
+            await self.until(lambda: self.live.peers, "a connection")
+            self.link.session.key(False)
+            for count in (1, 2):
+                await self.until(lambda: len(self.live.peers) == count, "a try")
+                self.clock.ahead += 8
+            await self.until(lambda: self.engine() == "local", "the local voice")
+        self.assertEqual(len(self.live.peers), 2)
 
     async def test_half_a_hand_over_is_told_to_him_and_not_to_a_model(self):
         await self.on()

@@ -261,7 +261,10 @@ class Local:
 
     def unfinished(self) -> tuple[list[str], list]:
         """Answers that were never told, and the requests whose answers are still to come."""
-        return [], [task for task in self._brain._running.values() if task]
+        from jarvis.v4.voice.live import SAY_AGAIN
+
+        tasks = list(self._brain._running.values())
+        return [SAY_AGAIN] if None in tasks else [], [task for task in tasks if task]
 
     def silence(self) -> None:
         self._brain.closed = True

@@ -76,6 +76,7 @@ class Task:
     def __init__(self, id: str, text: str, via: str, turn, context: str, emit):
         self.id, self.text, self.via, self.turn, self.context, self.emit = id, text, via, turn, context, emit
         self.done = asyncio.get_running_loop().create_future()      # -> brain.Result, never an exception
+        self.cloud = False              # asked of GPT-Live, which may open a connection to answer
         self.hands = []                 # what it handed over: office.Hand
         self.feed = asyncio.Queue()     # what comes of those: (event, fields), and None as each one ends
 

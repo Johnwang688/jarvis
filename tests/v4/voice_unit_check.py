@@ -1711,7 +1711,7 @@ class RealLink(Cloud):
 
         self.service.hub.set("jobs", [{"id": "J1", "title": "Chart labels", "state": "running"}])
         await self.until(lambda: any(row["jobs"] for row in self.of("panel")), "the rows")
-        self.assertEqual(self.of("panel")[-1]["hint"], "GPT-Live is open. Hold left Ctrl+Alt to talk")
+        self.assertEqual(self.of("panel")[-1]["hint"], "Live. Hold left Ctrl+Alt to talk")
         helper.send(wire.ACTION, {"do": "stop", "id": "J1"})
         await self.until(lambda: self.commands == [("stop", {"id": "J1"})], "the button")
 

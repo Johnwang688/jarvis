@@ -37,7 +37,10 @@ STEADY_S = 60               # a connection that held this long clears the count 
 MIC_FRAMES = 1500           # 30 s of 20 ms frames: what is said while a connection opens is kept
 SEND_FRAMES = 10
 BEFORE_FRAMES = 20          # 0.4 s from before the key counted as held, so that his first word is whole
-UNSURE_S = 15.0             # an answer OpenAI never confirmed is sent again if it is younger: a dead line takes 10 s to notice
+UNSAID_S = 15.0             # an answer that GPT-Live didn't begin to say by then goes on the page. A dead line shows in 10 s
+ASKED_S = 30.0              # words without an answer for this long are no reason for a new connection
+SPOKE_S = 1.0               # a hold this long had words, even if none of them came back
+GIVE_UP_S = 12.0            # no new try after this long without a connection
 FRESH_S = 1.0               # older than this, the microphone had stopped in between
 TAIL_FRAMES = 50            # silence kept after his words while a connection opens: it tells where they ended
 
@@ -101,6 +104,7 @@ class Outlet:
     def __init__(self, *, open_mic: bool = False):
         self._open_mic = open_mic
         self._before = deque(maxlen=BEFORE_FRAMES)      # stays here unless he holds the key
+        self._hold = deque(maxlen=MIC_FRAMES)           # this hold so far, for when the line drops under it
         self._flowing = False       # the connection takes sound as it comes
         self._tail = 0              # frames of silence since his last words
         self._changed = Condition()
@@ -122,6 +126,8 @@ class Outlet:
                 if self._wanted:
                     self._tail = 0
                     self._add(pcm)
+                    if self._held and not self._open_mic:
+                        self._hold.append(pcm)
             elif not self._open_mic:
                 if not self._muted:
                     self._before.append((time.monotonic(), pcm))
@@ -132,6 +138,7 @@ class Outlet:
         with self._changed:
             was, self._muted = self._open(), muted
             self._before.clear()
+            self._hold.clear()
             if was and not self._open():
                 self._forget()      # said before the mute, but not sent yet: it stays here
             self._tell_microphone(was)
@@ -144,15 +151,32 @@ class Outlet:
             self._tell_microphone(was)
             if self._open_mic or down == was_held:
                 return
+            self._hold.clear()
             if down:
                 self._tail = 0
                 while self._before:
                     at, pcm = self._before.popleft()
                     if time.monotonic() - at < FRESH_S:
                         self._add(pcm)
+                        self._hold.append(pcm)
             elif self._muted and self._wanted:      # a muted pop-up sends nothing from here on, not even silence
                 for _ in range(TAIL_FRAMES):
                     self._silence(2 * RATE // 50)
+
+    def again(self) -> bool:
+        """The line dropped while he held the key: the next connection gets this hold from its start."""
+        with self._changed:
+            if not self._hold:
+                return False
+            self._forget()
+            for pcm in self._hold:
+                self._add(pcm)
+            return True
+
+    def handled(self) -> None:
+        """What he said so far is a request that runs. It must not be heard a second time."""
+        with self._changed:
+            self._hold.clear()
 
     def send(self, owner, kind: str, **fields) -> str | None:
         """The event's id, or None when that connection is gone."""
@@ -184,6 +208,7 @@ class Outlet:
             self._wanted = False
             self._forget()
             self._before.clear()
+            self._hold.clear()
 
     def take(self, owner, stale=lambda: False) -> dict | None:
         """The next event for this connection. Waits for one; None once the connection is over, or `stale`."""
@@ -614,6 +639,14 @@ class _Line:
 
 
 @dataclass(eq=False)
+class _Answer:
+    text: str
+    at: float
+    after: int | None = None    # where Jarvis's speech had got to when GPT-Live took this in
+    begun: bool = False         # and he has spoken since
+
+
+@dataclass(eq=False)
 class _Telling:
     at: float
     done: asyncio.Future        # heard, cut or lost
@@ -650,7 +683,8 @@ class Live:
         self._handing = None        # the connection whose words are being handed over
         self._following = {}        # desk tasks whose answers are still to come
         self._owed = deque(maxlen=5)
-        self._sent = {}             # answers that OpenAI didn't confirm yet: event id -> text, time
+        self._sent = {}             # answers that he hasn't heard to the end: event id -> _Answer
+        self._asked_at = self._pressed_at = self._trying_since = float("-inf")     # words that nobody took on yet, ...
         self._dropped = False       # the last connection was lost in the middle of something
         self._telling = None
         self._news, self._news_at = "", float("-inf")
@@ -666,7 +700,7 @@ class Live:
     @property
     def hint(self) -> str:
         """The pop-up's resting line. There is no wake word, and an open connection costs money, so it shows."""
-        return f"{'GPT-Live is open. ' if self._up() else ''}Hold {self.host.talk_key} to talk"
+        return f"{'Live. ' if self._up() else ''}Hold {self.host.talk_key} to talk"
 
     # --- called from any thread ----------------------------------------------------------------------------------
 
@@ -738,9 +772,14 @@ class Live:
 
     def unfinished(self) -> tuple[list[str], list]:
         """Answers that were never told, and the requests whose answers are still to come."""
-        lost = self._handing is not None or ASK_AGAIN in self._owed     # that one is a note for a model, not for him
-        owed = [text for text in self._owed if text != ASK_AGAIN] + ([SAY_AGAIN] if lost else [])
+        owed = [*(answer.text for answer in self._sent.values()), *self._owed]
+        # ASK_AGAIN is a note for a model, not for him.
+        lost = self._handing is not None or ASK_AGAIN in owed or self._unanswered()
+        owed = [text for text in owed if text != ASK_AGAIN] + ([SAY_AGAIN] if lost else [])
         return owed, list(self._following.values())
+
+    def _unanswered(self) -> bool:
+        return self._asked_at > self._spoke_at and self.clock() - self._asked_at < ASKED_S
 
     def silence(self) -> None:
         """The first half of closing, at once: nothing is heard, said or started from here on."""
@@ -789,6 +828,8 @@ class Live:
                       self.outlet, connect=self._connect, on_event=self._event,
                       on_end=lambda sock, reason: self.host.post(self._gone, sock, reason))
         sock.opened_at = self.clock()
+        if not self._tries:
+            self._trying_since = sock.opened_at
         if problem := self.host.cloud_problem(sock, START_S, self._others(sock)):
             self.host.settle(sock)
             self._end("limit", problem)
@@ -829,12 +870,18 @@ class Live:
         self.host.settle(sock)
         if sock is not self._sock:
             return
-        # He said something that nobody answered or took on, or the answer wasn't whole.
-        unanswered = not self._following and (self._spoke_at < max(self._key_at, self._words_at) or self.player.active)
-        idle = (sock.started_at is not None and not unanswered and not self.outlet.held and not self._handing
-                and not self._telling and self.clock() - self._active_at >= MID_S)
-        self._dropped = self._dropped or (sock.started_at is not None and unanswered and not self.outlet.held
-                                          and not self._handing)        # that one asks him itself
+        now, speaking = self.clock(), self.player.active
+        unanswered = self._unanswered()
+        idle = (sock.started_at is not None and not unanswered and not speaking and not self.outlet.held
+                and not self._handing and not self._telling and now - self._active_at >= MID_S)
+        if sock.started_at is not None:
+            self._trying_since = now
+            if self.outlet.held and self.outlet.again():
+                unanswered = unanswered and self._asked_at < self._pressed_at
+            if self._handing:       # that one asks him itself
+                self._asked_at = float("-inf")
+            elif unanswered or (speaking and not self._sent):
+                self._dropped = True
         self._sock = None
         self._part()
         if self._over or self._ended:
@@ -842,7 +889,7 @@ class Live:
         if reason == "lost" and idle and not self._owed:
             self._rest()            # nobody was talking: the next hold opens a new one
             return
-        if reason != "lost" or self._tries == len(RETRY_S):
+        if reason != "lost" or self._tries == len(RETRY_S) or now - self._trying_since >= GIVE_UP_S:
             self._end("refused" if reason != "lost" else "lost", NOTES[reason])
             return
         delay, self._tries = RETRY_S[self._tries], self._tries + 1
@@ -855,14 +902,17 @@ class Live:
 
     def _end(self, why: str, note: str) -> None:
         """No GPT-Live until the owner does something about it."""
+        lost = why != "lost" and self._unanswered()     # the other note says so itself
         self._ended = why
         self._rest()
-        self.event("notice", title="Stopped", text=note)
+        if lost:
+            self._owed.append(ASK_AGAIN)
+        self.event("notice", title="Stopped", text=getattr(note, "short", note))
         self._leaving = self.host.ended(self, note)
 
     def _rest(self) -> None:
         self.outlet.rest()
-        self._dropped = False
+        self._dropped, self._asked_at = False, float("-inf")
         if self._retry is not None:
             self._retry.cancel()
             self._retry = None
@@ -874,9 +924,13 @@ class Live:
 
     def _part(self) -> None:
         """The connection is gone, and its exchange with it. Half of what he said is no request, and no stop either."""
-        now = self.clock()
-        self._owed.extendleft(text for text, at in reversed(self._sent.values()) if now - at < UNSURE_S)
+        unheard = [answer.text for answer in self._sent.values()]
         self._sent.clear()
+        if self._muted:             # nobody would hear them, so they aren't worth a connection
+            for text in unheard:
+                self._write(text)
+        else:
+            self._owed.extendleft(reversed(unheard))
         self._fresh.clear()
         self._replies.clear()
         self._spoken_to = -1
@@ -901,13 +955,13 @@ class Live:
         if kind == "session.started":
             sock.started_at = self._active_at = self.clock()
             self.host.timing.connected(sock.started_at)
-            if self._dropped and not self._owed:
-                self._append("commentary", DROPPED)
-            self._dropped = False
             while self._owed:
                 self._answer(self._owed.popleft())
+            if self._dropped:       # once for what he said, or every drop would be a reason for one more connection
+                self._append("commentary", DROPPED)
+                self._dropped, self._asked_at = False, float("-inf")
         elif kind == "session.commentary.appended":
-            self._sent.pop(event.get("client_event_id"), None)
+            self._confirmed(event.get("client_event_id"))
         elif kind == "session.input_transcript.delta":
             self._said("you", event["delta"], event["start_ms"], event["end_ms"])
         elif kind == "session.output_transcript.delta":
@@ -943,11 +997,13 @@ class Live:
             if now - self._words_at >= LINE_S:
                 self._service.awareness.look()
             self._lapse(now)
-            self._words_at = now
+            self._words_at = self._asked_at = now
             self._fresh.append((start, end, delta))
         else:
             self._spoke_at = self._answered_at = now
             if delta.strip():
+                for answer in self._sent.values():
+                    answer.begun = answer.begun or (answer.after is not None and start > answer.after)
                 if start > self._spoken_to:
                     self._replies.append(start)
                 self._spoken_to = max(self._spoken_to, end)
@@ -983,6 +1039,8 @@ class Live:
                 how = self.host.stop_one(coming=coming)
                 if how is not None:
                     self._fresh.clear()
+                    self._asked_at = float("-inf")
+                    self.outlet.handled()
                 if how == "which":
                     self._ask(line.text, self._sock, None, "", SEVERAL)
 
@@ -1035,7 +1093,10 @@ class Live:
             if self._no_hold() or (self._sock is None and self._retry is None):
                 self.host.timing.forget()
                 self.outlet.rest()      # too short to be a hold, or nothing will open: what it heard stays here
+            elif now - self._pressed_at >= SPOKE_S and self._words_at < self._pressed_at:
+                self._asked_at = now    # on a dead line his words don't come back
             return
+        self._pressed_at = now
         self._asleep = False
         self._was_cut(cut)
         if self._ended in ("lost", "limit") and not self._leaving:
@@ -1064,6 +1125,7 @@ class Live:
 
     def _was_cut(self, cut: bool) -> None:
         if cut:
+            self._sent = {ident: answer for ident, answer in self._sent.items() if not answer.begun}
             self._told("cut")
             self._append("instructions", CUT)
 
@@ -1092,12 +1154,16 @@ class Live:
         finally:
             if self._handing is sock:
                 self._handing = None
+        if self._over:
+            return
+        self._asked_at = float("-inf")
         if sock is not self._sock:      # it took the end of the sentence with it
             self._tell(ASK_AGAIN, sock, ident)
             return
         # No await from here to the submit: these words are handed over once.
         words = self._request(replies)[-WORDS_CHARS:]
         self._fresh.clear()
+        self.outlet.handled()
         how = None
         if _stop_word(words):
             how = self.host.stop_one()
@@ -1134,18 +1200,40 @@ class Live:
             self._answer(text, ident) if kind == "commentary" else self._append(kind, text, ident)
         elif kind == "commentary":
             if self._muted:         # nobody would hear it, so it isn't worth a connection
-                self._service.hub.line("jarvis", text)
+                self._write(text)
                 return
             self._owed.append(text)
             self._open()
 
     def _answer(self, text: str, ident: str | None = None) -> None:
-        """Kept until OpenAI confirms it. A line can be dead for some seconds before anyone knows."""
+        """Kept until he has heard it. A line can be dead for some seconds before anyone knows."""
         event = self._append("commentary", text, ident)
         if event is None:
             self._owed.append(text)
         else:
-            self._sent[event] = text, self.clock()
+            self._sent[event] = _Answer(text, self.clock())
+
+    def _confirmed(self, event: str | None) -> None:
+        """GPT-Live has this answer now, and what it says from here on can be that."""
+        waiting = [ident for ident, answer in self._sent.items() if answer.after is None]
+        if event is None and waiting:
+            event = waiting[0]
+        if event in waiting:
+            self._sent[event].after = self._spoken_to
+
+    def _heard(self, now: float) -> None:
+        over = self.player.over and now - self._spoke_at >= PAUSE_S
+        for ident, answer in list(self._sent.items()):
+            if answer.begun and over:
+                del self._sent[ident]
+            elif not answer.begun and now - answer.at >= UNSAID_S:
+                del self._sent[ident]
+                self._write(answer.text)
+
+    def _write(self, text: str) -> None:
+        """An answer that nobody will say is on the page at least."""
+        if text != ASK_AGAIN:
+            self._service.hub.line("jarvis", text)
 
     def _append(self, kind: str, text: str, ident: str | None = None) -> str | None:
         return self.outlet.send(self._sock, f"session.{kind}.append", delegation_id=ident, content=fit(text))
@@ -1201,6 +1289,7 @@ class Live:
         telling = self._telling
         if telling is not None and self.player.over and (telling.begun or now - telling.at >= SILENT_REPORT_S):
             self._told("heard" if telling.begun else "cut")     # all of it was played, or it was never said
+        self._heard(now)
         self._guard(now)
         if self._up():
             work = self._work()
@@ -1221,6 +1310,8 @@ class Live:
         self._wall_at = wall
         sock = self._sock
         if sock is None:
+            if not self._ended and not self._service.prefs.get()["cloudAllowed"]:
+                self._end("limit", self.host.cloud_problem())       # he took the permission back
             return
         sock.renew()
         if sock.started_at is not None:

@@ -21,6 +21,7 @@ class FakeLive:
         self.changed = Condition()
         self.peers, self.refused = [], 0
         self.start_error = None         # an `error` event to answer session.start with
+        self.dumb = False           # True: it takes session.start and never answers
         self.deaf = False           # True: nothing that is appended gets confirmed
         self.no = None                  # (HTTP status, error code) to refuse every connection with
         self.slow = 0.0                 # seconds until a connection is there
@@ -182,6 +183,8 @@ class _Handler(BaseHTTPRequestHandler):
                     return peer.send("error", error={"type": "invalid_request_error", "code": "bad_audio", "message": "x"})
                 peer.audio += raw
             peer.events.append(event)
+        if kind == "session.start" and self.live.dumb:
+            return
         if kind == "session.start":
             peer.send("session.started", session={"id": "live_fixture", "status": "active", "expires_at": 1893456000})
         elif kind in SPOKEN and not self.live.deaf:

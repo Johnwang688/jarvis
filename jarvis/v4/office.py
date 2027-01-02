@@ -111,7 +111,7 @@ class Reports:
     def __init__(self, hub, book: Book):
         self.hub, self.book = hub, book
         self._given, self._shown = set(), set()     # to a voice session; to a terminal
-        self._awaited = set()                       # the answers to what he asked by voice
+        self._awaited = set()                       # the answers to what he asked GPT-Live
         self._new = asyncio.Event()
 
     def publish(self) -> None:
@@ -565,7 +565,7 @@ class Office:
     def _report(self, job, kind: str, text: str, hand: Hand | None) -> None:
         row = self.book.report(job.id if job is not None else None, kind, text)
         self.book.keep()
-        if job is None and hand is not None and getattr(hand.origin, "via", None) == "voice":
+        if job is None and hand is not None and getattr(hand.origin, "cloud", False):
             self.reports.await_(row["id"])
         self.reports.publish()
         title = job.title if job is not None else "The manager"

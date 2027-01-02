@@ -356,7 +356,7 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.requests[2:], [{"op": "settings", "cloudAllowed": True}])
         code, out, _ = self.run_here("voice", "gpt-live", typed="yes")      # asks the first time
         self.assertEqual((code, self.requests[-1]), (0, {"op": "voice", "on": True, "engine": "cloud"}))
-        for words in ("To OpenAI:", "while you hold", "answers and reports", "tasks and threads", "Codex"):
+        for words in ("To OpenAI:", "while you hold", "answers and reports", "project names", "Codex"):
             self.assertIn(words, out)
         code, out, _ = self.run_here("voice", "gpt-live", typed=None)       # and never again
         self.assertEqual((code, out), (0, "On.\n"))

@@ -110,6 +110,7 @@ class VoiceMode:
             self._engine.silence()      # now, not when a start that holds the lock is done
             self.attend()
         async with self._changing:
+            self._notice = None
             if self._engine is not None:
                 await self._down()
             with self._mute_lock:       # only here: a switch of engine, or a fault, is no unmute
@@ -359,7 +360,7 @@ class VoiceMode:
             self._engine.announce("your request", "finished", text)
         elif self._engine is not None and self._joined:     # asked of the local voice, so OpenAI doesn't get it
             self._engine.event("notice", title="Finished", text=text)
-        else:
+        elif self._notice is None:      # the first one stays: it can say why the voice is another one now
             self._notice = "Finished", text
 
     def attend(self) -> None:
@@ -382,6 +383,7 @@ class VoiceMode:
     def ask(self, words: str, window: str = "", *more: str):
         """Hand his words to the desk. Raises when it takes none."""
         task = self.service.desk.submit(words, via="voice", context=self.context(window, *more))
+        task.cloud = self._engine is not None and self._engine.name == "cloud"
         self._asked = [other for other in self._asked if not other.done.done()] + [task]
         if SEVERAL not in more:         # a stop after this one is a new stop
             self._stopped_at = float("-inf")

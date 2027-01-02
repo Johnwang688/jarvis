@@ -930,11 +930,11 @@ class Telling(Case):
         """GPT-Live opens, and costs money, for these."""
         await self.boot()
         office = self.service.office
-        said = lambda via: SimpleNamespace(tell=lambda *_args, **_fields: None, origin=SimpleNamespace(via=via))
-        office._report(None, "answer", "Typed.", said("terminal"))
+        said = lambda cloud: SimpleNamespace(tell=lambda *_args, **_fields: None, origin=SimpleNamespace(cloud=cloud))
+        office._report(None, "answer", "Typed.", said(False))
         office._report(None, "answer", "Nobody asked for it.", None)
         self.assertFalse(office.reports.awaited())
-        office._report(None, "answer", "Spoken.", said("voice"))
+        office._report(None, "answer", "Spoken.", said(True))
         self.assertTrue(office.reports.awaited())
         office.reports.heard(office.reports.unread()[-1]["id"])
         self.assertFalse(office.reports.awaited())

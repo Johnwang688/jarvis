@@ -492,13 +492,13 @@ CLOUD_NOTICE = """GPT-Live is OpenAI's voice. What leaves this PC while you use 
   - {mic}
   - the words you and Jarvis said with GPT-Live, now and at the next connections
   - Jarvis's answers and reports, which can repeat what is on your screen, in a file or in a memory
-  - your running tasks and threads: titles, states and what they ask
+  - your running tasks and threads: titles, project names, states and what they ask
   To Claude, as with the local voice (and to OpenAI too, if Codex is the manager):
   - your words and the front window's title
   - to Claude only: pictures of the screen
 OpenAI is asked to store nothing for the app. It may keep its own safety logs for up to 30 days.
 Price: $0.05 a minute while it is open, at least 15 seconds each time, billed to your OpenAI key.
-It opens when you hold the talk key, or to speak an answer you asked for by voice. It closes after {idle} quiet seconds
+It opens when you hold the talk key, or to speak an answer you asked it for. It closes after {idle} quiet seconds
 and stops at ${limit:.2f} a day."""
 MIC = {False: "your microphone while you hold the talk key, and 0.4 seconds from before it",
        True: "your microphone ALL THE TIME while a connection is open, as you set `voice mic open`"}
