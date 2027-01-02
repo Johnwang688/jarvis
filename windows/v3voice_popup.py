@@ -28,6 +28,8 @@ WM_SETCURSOR = 0x0020
 WM_NCLBUTTONDOWN = 0x00A1
 WM_ENTERSIZEMOVE = 0x0231
 WM_EXITSIZEMOVE = 0x0232
+WM_POWERBROADCAST, PBT_APMSUSPEND = 0x0218, 4
+WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK = 0x02B1, 7
 HTCLIENT = 1
 HTCAPTION = 2
 IDC_ARROW = 32512
@@ -139,6 +141,8 @@ class _Win32:
         self._hook_messages = None
         self._rehook_due = self._rehooked = False
         self._rehooks = deque()
+        self._away = False
+        self._sessions = None
 
     def open(self, mouse_handler, button_at, on_unmatched_mouse):
         u = self.user = ctypes.WinDLL("user32", use_last_error=True)
@@ -204,6 +208,8 @@ class _Win32:
         def window_event(hwnd, message, wparam, lparam):
             if message == 0x0021:  # WM_MOUSEACTIVATE
                 return 3  # MA_NOACTIVATE
+            if (message, wparam) in ((WM_POWERBROADCAST, PBT_APMSUSPEND), (WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK)):
+                self._away = True
             if hwnd == self.hwnd:
                 if message == WM_NCHITTEST:
                     x = ctypes.c_short(lparam & 0xFFFF).value
@@ -318,6 +324,21 @@ class _Win32:
         rect = w.RECT()
         if self.user.GetWindowRect(self.hwnd, ctypes.byref(rect)):
             return rect.left, rect.top, rect.right, rect.bottom
+
+    def watch_away(self):
+        """Windows tells every window about sleep, but about a lock only those that asked."""
+        try:
+            sessions = ctypes.WinDLL("wtsapi32", use_last_error=True)
+            sessions.WTSRegisterSessionNotification.argtypes = (w.HWND, w.DWORD)
+            sessions.WTSUnRegisterSessionNotification.argtypes = (w.HWND,)
+            if sessions.WTSRegisterSessionNotification(self.hwnd, 0):  # NOTIFY_FOR_THIS_SESSION
+                self._sessions = sessions
+        except OSError:
+            pass  # GPT-Live still closes by itself when nobody talks.
+
+    def take_away(self):
+        away, self._away = self._away, False
+        return away
 
     def set_draggable(self, enabled):
         self._draggable = enabled
@@ -435,6 +456,8 @@ class _Win32:
         if self.dc:
             self._free_bitmap()
             self.gdi.DeleteDC(self.dc)
+        if self._sessions is not None:
+            self._sessions.WTSUnRegisterSessionNotification(self.hwnd)
         if self.hwnd:
             self.user.DestroyWindow(self.hwnd)
         if self.registered:
@@ -453,10 +476,11 @@ class Popup:
     """
 
     def __init__(self, on_click=None, *, on_mute=None, on_drop=None, anchor=None, on_anchor_change=None,
-                 win32=None, font_paths=()):
+                 on_away=None, win32=None, font_paths=()):
         self._on_click = on_click
         self._on_mute = on_mute
         self.on_action = None  # Receives do and id for a panel row's button.
+        self._on_away = on_away  # The PC is being locked or put to sleep.
         self._on_drop = on_drop
         self._anchor, self._on_anchor_change = anchor, on_anchor_change
         self._fonts = tuple(font_paths)
@@ -615,6 +639,8 @@ class Popup:
     def _run(self, api):
         try:
             api.open(self._mouse, self._button_at, self._unmatched_mouse)
+            if self._on_away is not None:
+                api.watch_away()
             with self._lock:
                 self._active = api
             start = monotonic()
@@ -732,6 +758,8 @@ class Popup:
                 self._drop_reasons.clear()
                 if not api.wait(timeout):
                     break
+                if self._on_away is not None and api.take_away():
+                    self._on_away()
                 if getattr(api, "take_rehooked", lambda: False)():
                     self._pressed = None  # A press seen before the reinstall cannot pair with a release after it.
         except (OSError, ctypes.ArgumentError) as error:
