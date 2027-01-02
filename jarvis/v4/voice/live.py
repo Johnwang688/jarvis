@@ -687,7 +687,7 @@ class Live:
         self._owed = deque(maxlen=5)
         self._sent = {}             # answers that he hasn't heard to the end: event id -> _Answer
         self._replayed = None       # the connection that dropped during a hold, which the next one hears whole
-        self._asked_at = self._pressed_at = self._trying_since = float("-inf")     # words that nobody took on yet, ...
+        self._fresh_at = self._asked_at = self._pressed_at = self._trying_since = float("-inf")     # words that nobody took on yet, ...
         self._dropped = False       # the last connection was lost in the middle of something
         self._telling = None
         self._news, self._news_at = "", float("-inf")
@@ -882,7 +882,8 @@ class Live:
         if sock.started_at is not None:
             self._trying_since = now
             if self.outlet.held and self.outlet.again():
-                self._replayed = sock
+                if self._fresh_at >= self._pressed_at:      # the words being handed over are of this hold
+                    self._replayed = sock
                 unanswered = unanswered and self._asked_at < self._pressed_at
             if self._handing:       # that one asks him itself
                 self._asked_at = float("-inf")
@@ -893,6 +894,8 @@ class Live:
         if self._over or self._ended:
             return
         if reason == "lost" and (idle or self._muted and not self.outlet.held) and not self._owed:
+            if unanswered:          # the speaker is off, so the page says it
+                self._write(ASK_AGAIN)
             self._rest()            # nobody was talking: the next hold opens a new one
             return
         if reason != "lost" or self._tries == len(RETRY_S) or now - self._trying_since >= GIVE_UP_S:
@@ -1006,6 +1009,8 @@ class Live:
                 self._service.awareness.look()
             self._lapse(now)
             self._words_at = self._asked_at = now
+            if not self._fresh:
+                self._fresh_at = now
             self._fresh.append((start, end, delta))
         else:
             self._spoke_at = self._answered_at = now

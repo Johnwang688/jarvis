@@ -14,7 +14,7 @@ from jarvis.v4 import prefs, service
 from jarvis.v4.brain import Result
 from jarvis.v4.prefs import write_key
 from jarvis.v4.voice import live as engine_module, timing
-from jarvis.v4.voice.live import (BEFORE_FRAMES, DROPPED, FRESH_S, HOLD_S, RUNNING, SAY_AGAIN, SLEPT_S, SPOKE_S, START_S,
+from jarvis.v4.voice.live import (ASK_AGAIN, BEFORE_FRAMES, DROPPED, FRESH_S, HOLD_S, RUNNING, SAY_AGAIN, SLEPT_S, SPOKE_S, START_S,
                                   STILL_RUNS, TAIL_FRAMES, TOO_LONG)
 from voice_unit_check import Cloud, Quiet
 
@@ -729,12 +729,37 @@ class Falling(Open):
         await asyncio.sleep(0.2)
         self.assertEqual((self.notes_to(peer), self.service.desk.asked), ([], []))
 
+    async def test_a_hand_over_from_the_hold_before_is_asked_for(self):
+        await self.on()
+        peer, gate, window = await self.open(), asyncio.Event(), self.voice.window
+
+        async def slow():
+            await gate.wait()
+            return await window()
+
+        with patch.object(self.voice, "window", slow):
+            peer.heard("Send the mail.")
+            peer.delegate("item_1")
+            await self.until(lambda: self.voice._engine._handing, "the hand-over")
+            await asyncio.sleep(HOLD_S + 0.05)
+            self.link.session.key(True)         # a new hold, and only this one is sent again
+            self.feed(*range(100, 110))
+            await self.until(lambda: 109 in self.heard(peer), "the sound")
+            peer.drop()
+            peer = await self.ready(2)
+            gate.set()
+            await self.until(lambda: self.notes_to(peer) == [ASK_AGAIN], "the question")
+        self.assertEqual(self.service.desk.asked, [])
+
     async def test_with_the_speaker_off_a_lost_line_opens_nothing(self):
         await self.on()
         peer = await self.open()
         await asyncio.to_thread(self.link.session.set_mute, False, True)
+        peer.heard("What is on my screen?")
+        await self.until(lambda: self.service.hub.get("transcript"), "the words")
         await asyncio.sleep(0.05)
         peer.drop()
+        await self.until(lambda: self.page() == SAY_AGAIN, "the page")
         await asyncio.sleep(0.9)
         self.assertEqual(len(self.live.peers), 1)
 
