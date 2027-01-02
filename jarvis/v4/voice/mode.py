@@ -112,7 +112,11 @@ class VoiceMode:
         async with self._changing:
             self._notice = None
             if self._engine is not None:
+                from jarvis.v4.voice.live import SAY_AGAIN, STILL_RUNS
+
+                owed, following = self._engine.unfinished()
                 await self._down()
+                self._carry([text for text in owed if text not in (SAY_AGAIN, STILL_RUNS)], following)    # to the page
             with self._mute_lock:       # only here: a switch of engine, or a fault, is no unmute
                 self._mine = self._popups = (False, False)
             self._show_mutes()
@@ -360,7 +364,7 @@ class VoiceMode:
             self._engine.announce("your request", "finished", text)
         elif self._engine is not None and self._joined:     # asked of the local voice, so OpenAI doesn't get it
             self._engine.event("notice", title="Finished", text=text)
-        elif self._notice is None:      # the first one stays: it can say why the voice is another one now
+        elif self._engine is not None and self._notice is None:     # the first one stays: it can say why the voice is another one now
             self._notice = "Finished", text
 
     def attend(self) -> None:

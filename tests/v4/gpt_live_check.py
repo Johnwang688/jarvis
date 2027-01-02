@@ -14,7 +14,8 @@ from jarvis.v4 import prefs, service
 from jarvis.v4.brain import Result
 from jarvis.v4.prefs import write_key
 from jarvis.v4.voice import live as engine_module, timing
-from jarvis.v4.voice.live import BEFORE_FRAMES, DROPPED, FRESH_S, HOLD_S, SAY_AGAIN, SLEPT_S, START_S, TAIL_FRAMES, TOO_LONG
+from jarvis.v4.voice.live import (BEFORE_FRAMES, DROPPED, FRESH_S, HOLD_S, RUNNING, SAY_AGAIN, SLEPT_S, SPOKE_S, START_S,
+                                  STILL_RUNS, TAIL_FRAMES, TOO_LONG)
 from voice_unit_check import Cloud, Quiet
 
 GPT = {"cloudAllowed": True, "talkKey": "left-ctrl-alt"}
@@ -582,17 +583,42 @@ class Falling(Open):
         self.assertIsNone(await self.voice.start("local"))
         self.assertEqual(self.homes[-1].said, ["The form is filled in."])
 
-    async def test_an_answer_that_is_never_said_is_on_the_page(self):
+    async def test_voice_off_leaves_the_answers_on_the_page(self):
         await self.on()
+        peer = await self.open()
+        first = await self.ask(peer, "Fill in the form.")
+        second = await self.ask(peer, "Open the chart.", "item_2", 9000)
+        first.done.set_result(Result("done", "The form is filled in."))
+        await self.until(lambda: self.notes_to(peer), "the answer")
+        await self.voice.stop()
+        second.done.set_result(Result("done", "The chart is open."))
+        await self.until(lambda: self.page() == "The chart is open.", "the page")
+        self.assertEqual(str(self.service.hub.get("transcript")).count("The form is filled in."), 1)
+
+    async def test_a_short_question_on_a_dead_line_is_noted(self):
+        await self.on()
+        self.link.session.key(True)
+        await self.ready()
+        await asyncio.sleep(SPOKE_S)
+        self.link.session.key(False)
+        await asyncio.sleep(0.02)
+        self.clock.ahead += 8
+        await asyncio.sleep(0.15)
+        self.live.peer.drop()
+        peer = await self.ready(2)
+        await self.until(lambda: self.notes_to(peer) == [DROPPED], "the note")
+
+    async def test_an_answer_that_is_never_said_is_on_the_page(self):
+        await self.on(idleSeconds=10)
         peer = await self.open()
         task = await self.ask(peer, "Fill in the form.")
         task.done.set_result(Result("done", "The form is filled in."))
         await self.until(lambda: self.notes_to(peer), "the answer")
         await asyncio.sleep(0.1)
-        self.clock.ahead += 9
+        self.clock.ahead += 12
         await asyncio.sleep(0.15)
         self.assertNotIn("The form is filled in.", str(self.service.hub.get("transcript")))
-        self.clock.ahead += 7
+        self.clock.ahead += 4
         await self.until(lambda: self.page() == "The form is filled in.", "the page")
         self.assertEqual(self.voice._engine._sent, {})
 
@@ -656,12 +682,76 @@ class Falling(Open):
         await self.on()
         peer = await self.open()
         await self.ask(peer, "Fill in the form.")
+        self.service.hub.set("tasks", [{"id": self.service.desk.asked[0].id, "state": "working", "text": "Fill in the form."}])
         peer.heard("And what is on my screen?", start=9000)
         await self.until(lambda: "screen" in str(self.service.hub.get("transcript")), "the words")
         peer.drop()
         peer = await self.ready(2)
         await self.until(lambda: self.notes_to(peer), "the note")
-        self.assertEqual(self.notes_to(peer), [DROPPED])
+        self.assertEqual(self.notes_to(peer), [f"{DROPPED} {RUNNING}"])
+        self.assertIn("Fill in the form.", self.notes_to(peer, "thinking")[0])      # so that it isn't asked for again
+
+    async def test_a_running_request_is_never_asked_for_again(self):
+        await self.on()
+        peer = await self.open()
+        await self.ask(peer, "Send the mail.")
+        self.service.hub.set("tasks", [{"id": self.service.desk.asked[0].id, "state": "working", "text": "Send the mail."}])
+        peer.says("On it.", samples=16000 * 2, start=3000)
+        await self.until(lambda: self.voice._engine.player.active, "speech")
+        peer.drop()
+        peer = await self.ready(2)
+        await self.until(lambda: self.notes_to(peer, "thinking"), "what runs")
+        self.assertIn("Send the mail.", self.notes_to(peer, "thinking")[0])
+        self.assertEqual(self.notes_to(peer), [])
+        peer.heard("Thanks.", start=9000)
+        await self.until(lambda: "Thanks" in str(self.service.hub.get("transcript")), "the word")
+        self.assertIsNone(await self.voice.start("local"))
+        self.assertEqual(self.homes[-1].said, [STILL_RUNS])
+
+    async def test_a_hand_over_that_is_heard_again_is_not_asked_for_too(self):
+        await self.on()
+        self.link.session.key(True)
+        peer, gate, window = await self.ready(), asyncio.Event(), self.voice.window
+
+        async def slow():
+            await gate.wait()
+            return await window()
+
+        with patch.object(self.voice, "window", slow):
+            self.feed(*range(100, 120))
+            peer.heard("Delete the")
+            peer.delegate("item_1")
+            await self.until(lambda: self.voice._engine._handing and len(self.heard(peer)) >= 20, "the hand-over")
+            peer.drop()
+            peer = await self.ready(2)
+            gate.set()
+            await self.until(lambda: len(self.heard(peer)) >= 20, "the sound")
+        await asyncio.sleep(0.2)
+        self.assertEqual((self.notes_to(peer), self.service.desk.asked), ([], []))
+
+    async def test_with_the_speaker_off_a_lost_line_opens_nothing(self):
+        await self.on()
+        peer = await self.open()
+        await asyncio.to_thread(self.link.session.set_mute, False, True)
+        await asyncio.sleep(0.05)
+        peer.drop()
+        await asyncio.sleep(0.9)
+        self.assertEqual(len(self.live.peers), 1)
+
+    async def test_an_old_loss_takes_no_try_from_the_next_talk(self):
+        await self.on()
+        peer = await self.open()
+        peer.drop()
+        peer = await self.ready(2)
+        await self.rest(peer)
+        self.clock.ahead += 3600
+        self.live.no = (503, "")
+        self.link.session.key(True)
+        await self.until(lambda: self.live.refused == 1, "a refusal")
+        self.live.no = None
+        await self.ready(3)
+        self.link.session.key(False)
+        self.assertEqual(self.engine(), "cloud")
 
     async def test_his_permission_taken_back_ends_it_also_while_it_is_closed(self):
         await self.on()

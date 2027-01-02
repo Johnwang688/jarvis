@@ -39,7 +39,7 @@ SEND_FRAMES = 10
 BEFORE_FRAMES = 20          # 0.4 s from before the key counted as held, so that his first word is whole
 UNSAID_S = 15.0             # an answer that GPT-Live didn't begin to say by then goes on the page. A dead line shows in 10 s
 ASKED_S = 30.0              # words without an answer for this long are no reason for a new connection
-SPOKE_S = 1.0               # a hold this long had words, even if none of them came back
+SPOKE_S = 0.6               # a hold this long had words, even if none of them came back
 GIVE_UP_S = 12.0            # no new try after this long without a connection
 FRESH_S = 1.0               # older than this, the microphone had stopped in between
 TAIL_FRAMES = 50            # silence kept after his words while a connection opens: it tells where they ended
@@ -85,6 +85,8 @@ NOTES = {
 }
 DROPPED = ("The line dropped for a moment just now. If the owner's last words have no whole answer yet, tell them in a few "
            "words that the line dropped and ask them to say it again. If nothing is open, say nothing.")
+RUNNING = "The requests listed as running now were taken on before that. Never ask for those again."
+STILL_RUNS = "Your last request is still running. If you said anything after it, please say that again."
 SAY_AGAIN = "I didn't get all of what you said last. Please say it again."
 JUST_TALK = "Just talk, or hold {}."
 RESTING = "GPT-Live is closed while nobody talks, which costs nothing. Hold the talk key to talk."
@@ -684,6 +686,7 @@ class Live:
         self._following = {}        # desk tasks whose answers are still to come
         self._owed = deque(maxlen=5)
         self._sent = {}             # answers that he hasn't heard to the end: event id -> _Answer
+        self._replayed = None       # the connection that dropped during a hold, which the next one hears whole
         self._asked_at = self._pressed_at = self._trying_since = float("-inf")     # words that nobody took on yet, ...
         self._dropped = False       # the last connection was lost in the middle of something
         self._telling = None
@@ -774,8 +777,10 @@ class Live:
         """Answers that were never told, and the requests whose answers are still to come."""
         owed = [*(answer.text for answer in self._sent.values()), *self._owed]
         # ASK_AGAIN is a note for a model, not for him.
-        lost = self._handing is not None or ASK_AGAIN in owed or self._unanswered()
-        owed = [text for text in owed if text != ASK_AGAIN] + ([SAY_AGAIN] if lost else [])
+        again = self._handing is not None or ASK_AGAIN in owed
+        owed = [text for text in owed if text != ASK_AGAIN]
+        if again or self._unanswered():     # a "thanks" after a request is no reason to have the request said twice
+            owed.append(STILL_RUNS if self._following and not again else SAY_AGAIN)
         return owed, list(self._following.values())
 
     def _unanswered(self) -> bool:
@@ -877,16 +882,17 @@ class Live:
         if sock.started_at is not None:
             self._trying_since = now
             if self.outlet.held and self.outlet.again():
+                self._replayed = sock
                 unanswered = unanswered and self._asked_at < self._pressed_at
             if self._handing:       # that one asks him itself
                 self._asked_at = float("-inf")
-            elif unanswered or (speaking and not self._sent):
+            elif unanswered or (speaking and not self._sent and not self._following):
                 self._dropped = True
         self._sock = None
         self._part()
         if self._over or self._ended:
             return
-        if reason == "lost" and idle and not self._owed:
+        if reason == "lost" and (idle or self._muted and not self.outlet.held) and not self._owed:
             self._rest()            # nobody was talking: the next hold opens a new one
             return
         if reason != "lost" or self._tries == len(RETRY_S) or now - self._trying_since >= GIVE_UP_S:
@@ -906,13 +912,13 @@ class Live:
         self._ended = why
         self._rest()
         if lost:
-            self._owed.append(ASK_AGAIN)
+            self._owed.append(STILL_RUNS if self._following else ASK_AGAIN)
         self.event("notice", title="Stopped", text=getattr(note, "short", note))
         self._leaving = self.host.ended(self, note)
 
     def _rest(self) -> None:
         self.outlet.rest()
-        self._dropped, self._asked_at = False, float("-inf")
+        self._dropped, self._asked_at, self._tries = False, float("-inf"), 0
         if self._retry is not None:
             self._retry.cancel()
             self._retry = None
@@ -957,8 +963,10 @@ class Live:
             self.host.timing.connected(sock.started_at)
             while self._owed:
                 self._answer(self._owed.popleft())
+            if self._following:
+                self._append("thinking", self._news)
             if self._dropped:       # once for what he said, or every drop would be a reason for one more connection
-                self._append("commentary", DROPPED)
+                self._append("commentary", f"{DROPPED} {RUNNING}" if self._following else DROPPED)
                 self._dropped, self._asked_at = False, float("-inf")
         elif kind == "session.commentary.appended":
             self._confirmed(event.get("client_event_id"))
@@ -1096,13 +1104,13 @@ class Live:
             elif now - self._pressed_at >= SPOKE_S and self._words_at < self._pressed_at:
                 self._asked_at = now    # on a dead line his words don't come back
             return
-        self._pressed_at = now
         self._asleep = False
         self._was_cut(cut)
         if self._ended in ("lost", "limit") and not self._leaving:
             self.wake()
         first = self.host.held_first
-        self.host.timing.pressed(now - (HOLD_S if first else 0), new=not self._up())
+        self._pressed_at = now - (HOLD_S if first else 0)
+        self.host.timing.pressed(self._pressed_at, new=not self._up())
         if first or self._sock is not None:
             self._held()
         else:
@@ -1158,7 +1166,8 @@ class Live:
             return
         self._asked_at = float("-inf")
         if sock is not self._sock:      # it took the end of the sentence with it
-            self._tell(ASK_AGAIN, sock, ident)
+            if sock is not self._replayed:
+                self._tell(ASK_AGAIN, sock, ident)
             return
         # No await from here to the submit: these words are handed over once.
         words = self._request(replies)[-WORDS_CHARS:]
@@ -1232,8 +1241,7 @@ class Live:
 
     def _write(self, text: str) -> None:
         """An answer that nobody will say is on the page at least."""
-        if text != ASK_AGAIN:
-            self._service.hub.line("jarvis", text)
+        self._service.hub.line("jarvis", SAY_AGAIN if text == ASK_AGAIN else text)
 
     def _append(self, kind: str, text: str, ident: str | None = None) -> str | None:
         return self.outlet.send(self._sock, f"session.{kind}.append", delegation_id=ident, content=fit(text))
@@ -1297,7 +1305,7 @@ class Live:
                 self._news, self._news_at = work, now
                 self._append("thinking", work)
             # A task of the desk doesn't count: its answer opens a new connection when it is there.
-            if self.player.active or self.outlet.held or self._handing or self._telling:
+            if self.player.active or self.outlet.held or self._handing or self._telling or self._sent:
                 self._active_at = now
             elif now - self._active_at >= self._service.prefs.get()["idleSeconds"]:
                 self._rest()
