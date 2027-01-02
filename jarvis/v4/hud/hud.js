@@ -540,8 +540,7 @@ function renderSettings() {
     if (!dirty.has(id) && focused() !== $(id)) $(id).value = settings[id] ?? "";
   }
   const usd = (amount) => "$" + (amount || 0).toFixed(2);
-  const minutes = Math.round((voice.secondsToday || 0) / 60);
-  put($("spend"), `Today: ${usd(voice.usdToday)} of ${usd(settings.usdLimit)}, ${minutes} min of audio.`);
+  put($("spend"), `This session: ${usd(voice.usdSession)}. Today: ${usd(voice.usdToday)} of ${usd(settings.usdLimit)}.`);
   able($("voice-form").querySelector("button"), "usdLimit" in settings);
 }
 
