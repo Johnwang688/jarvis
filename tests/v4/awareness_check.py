@@ -106,8 +106,8 @@ class Alone(Watching, unittest.IsolatedAsyncioTestCase):
         count = len(self.pc.calls)
         self.pc.gate.set()
         self.pc.gate = None
-        await self.shows(BROWSER)
-        self.assertGreater(len(self.pc.calls), count)
+        await self.shows(BROWSER)       # maybe from a read that was already waiting at the gate
+        await self.until(lambda: len(self.pc.calls) > count, "another read")
 
     async def test_only_a_change_is_news_for_the_hud(self):
         self.eyes.start()

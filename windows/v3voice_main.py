@@ -121,6 +121,8 @@ def _save_anchor(path, anchor, logger):
 
 
 class Helper:
+    _v4 = False
+
     def __init__(self, host, port, key_path, *, logger, devices=None,
                  make_canceller=audio.Canceller.available, make_client=client.Client,
                  make_key=key.TalkKey, make_popup=None,
@@ -137,7 +139,7 @@ class Helper:
             make_popup = Popup
 
         self._logger, self._render = logger, render
-        self._codex_running, self._launch_codex = codex_running, launch_codex
+        self._codex_running, self._launch_codex, self._v4 = codex_running, launch_codex, v4
         self._lock = threading.RLock()
         self._click_lock = threading.Lock()
         self._notices, self._clicks = SimpleQueue(), deque()
@@ -178,7 +180,8 @@ class Helper:
     def run(self):
         self._logger.info("Voice helper started.")
         try:
-            if sys.platform == "win32":
+            # Only v3 hands screen tasks to the Codex app. For v4 it would open over what the owner is asking about.
+            if sys.platform == "win32" and not self._v4:
                 try:
                     threading.Thread(target=self._start_codex, name="voice-codex-app", daemon=True).start()
                 except RuntimeError:

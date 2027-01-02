@@ -447,6 +447,17 @@ class Leaving(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         self.assertEqual(devices.opened, devices.closed)
 
+    def test_only_v3_opens_the_codex_app(self):
+        for v4 in (False, True):
+            checked = threading.Event()
+            helper = main.Helper("127.0.0.1", 9, self.key, logger=Mock(), devices=FakeDevices(), make_canceller=lambda: None,
+                                 make_client=Mock(), make_key=Mock(), make_popup=lambda **_: SimpleNamespace(close=Mock()),
+                                 codex_running=lambda: checked.set() or True, v4=v4)
+            with self.subTest(v4=v4), patch.object(main.sys, "platform", "win32"):
+                helper._client.run.side_effect = lambda: checked.wait(.3 if v4 else 2)
+                helper.run()
+                self.assertEqual(checked.is_set(), not v4)
+
 
 class Draw(unittest.TestCase):
     STATES = {state.kind: state for state in popup._sample_states()}

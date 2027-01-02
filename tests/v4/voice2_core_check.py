@@ -44,11 +44,11 @@ class Case(ServiceCase):
         return text({"threadId": f"thread-{self.started}", "runId": f"run-{self.started}",
                      "link": f"{LINK}thread-{self.started}", "note": "Started."})
 
-    def _wait(self, _args):
+    def _wait(self, args):
         if self.answers:
             return self.answers.pop(0)
         gate = Event()
-        gate.result = QUIET
+        gate.result, gate.threads = QUIET, args["threadIds"]
         self.gates = [*getattr(self, "gates", []), gate]
         self.addCleanup(gate.set)
         return gate
@@ -294,6 +294,8 @@ class Jobs(Case):
         self.assertEqual([call["arguments"]["threadId"] for call in sent], ["thread-1"])
         self.assertTrue(self.row("jobs", "J1")["stopAsked"])
         self.assertFalse(self.row("jobs", "J2")["stopAsked"])
+        # The second thread restarted the wait. An answer to the one before it would reach nobody.
+        await self.until(lambda: self.gates[-1].threads == ["thread-1", "thread-2"], "the wait for both threads")
         self.feed(news())
         await self.seen("jobs", lambda row: row["id"] == "J1" and row["state"] == "stopped", "the stop to land")
 
