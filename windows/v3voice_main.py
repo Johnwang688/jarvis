@@ -43,6 +43,12 @@ _DEVICE_REOPEN_WINDOW_S = 60.0
 _DEVICE_WATCH_S = 3.0
 # A retried stream counts as recovered once it has stayed open this long.
 _DEVICE_RECOVERED_S = 0.5
+# Jobs in these states, or a held approval, keep the pop-up on screen while voice is connected.
+_LIVE_JOBS = ("waiting", "starting", "running", "needs-you")
+# How long v4's helper waits for the one before it: that one hears of its end when it next connects, or gives up.
+# Nobody owns the mutex, it only exists while a helper runs, so all there is to do is look again.
+_LEAVING_S = client.GIVE_UP_S + 5
+_LOOK_AGAIN_S = 0.1
 
 
 @contextmanager
@@ -115,10 +121,12 @@ def _save_anchor(path, anchor, logger):
 
 
 class Helper:
+    _v4 = False
+
     def __init__(self, host, port, key_path, *, logger, devices=None,
                  make_canceller=audio.Canceller.available, make_client=client.Client,
                  make_key=key.TalkKey, make_popup=None,
-                 codex_running=app_running, launch_codex=launch_app):
+                 codex_running=app_running, launch_codex=launch_app, v4=False, talk_key="right-ctrl"):
         if __package__:
             from . import v3voice_render as render
         else:
@@ -130,8 +138,10 @@ class Helper:
                 from v3voice_popup import Popup
             make_popup = Popup
 
+        talk, name = key.KEYS[talk_key]
+        render.name_talk_key(name)
         self._logger, self._render = logger, render
-        self._codex_running, self._launch_codex = codex_running, launch_codex
+        self._codex_running, self._launch_codex, self._v4 = codex_running, launch_codex, v4
         self._lock = threading.RLock()
         self._click_lock = threading.Lock()
         self._notices, self._clicks = SimpleQueue(), deque()
@@ -142,6 +152,8 @@ class Helper:
         self._interrupted = set()
         self._connected = self._key_down = self._playback_down = False
         self._mic_muted = self._speaker_muted = False
+        self._jobs = self._asks = ()  # The panel's rows, as the daemon last sent them.
+        self._hint = ""  # And its words for the resting pop-up, if v3's are wrong for it.
         # Speech indices increase for the life of one link. Drop late tails after unmuting.
         self._latest_sentence = self._skip_audio_through = -1
         self._pump = self._pump_stop = None
@@ -153,7 +165,7 @@ class Helper:
         self._client = make_client(
             host, port, key_path, canceller=self._capture.canceller,
             on_connect=self._connect, on_disconnect=self._disconnect, on_event=self._event,
-            on_audio=self._audio, on_state=self._state)
+            on_audio=self._audio, on_state=self._state, v4=v4)
         position_options = {}
         if key_path is not None:
             position_file = Path(key_path).with_name(_POSITION_FILE)
@@ -163,12 +175,16 @@ class Helper:
             }
         self._popup = make_popup(on_click=self._click, on_mute=lambda action: self._mute_clicks.put(action),
                                  on_drop=self._log_click_drop, **position_options)
-        self._key = make_key(self._on_key, on_error=self._device_error)
+        self._popup.on_action = self._action
+        self._key = make_key(self._on_key, on_error=self._device_error,
+                             on_double=lambda: self._action("open", "hud"), on_forget=self._forget_key,
+                             talk=talk)
 
     def run(self):
         self._logger.info("Voice helper started.")
         try:
-            if sys.platform == "win32":
+            # Only v3 hands screen tasks to the Codex app. For v4 it would open over what the owner is asking about.
+            if sys.platform == "win32" and not self._v4:
                 try:
                     threading.Thread(target=self._start_codex, name="voice-codex-app", daemon=True).start()
                 except RuntimeError:
@@ -195,10 +211,16 @@ class Helper:
         # Keep already queued clicks when the playback receipt refreshes the same card.
         if approval is not self._target:
             self._set_card(None)
+        shown = replace(state, jobs=self._jobs, asks=self._asks)
+        if shown.kind == "hidden" and self._connected and (
+                self._asks or any(job[2] in _LIVE_JOBS for job in self._jobs)):
+            shown = replace(shown, kind="resting", line=self._render.RESTING_TEXT)
+        if self._hint and shown.kind == "resting" and shown.line == self._render.RESTING_TEXT:
+            shown = replace(shown, line=self._hint)
         if click_expires is None:
-            self._popup.set(state, expires_in=expires)
+            self._popup.set(shown, expires_in=expires)
         else:
-            self._popup.set(state, expires_in=expires, click_expires_in=click_expires,
+            self._popup.set(shown, expires_in=expires, click_expires_in=click_expires,
                             refresh=approval is not None and approval is self._target)
         self._display = state
         self._set_card(approval)
@@ -232,6 +254,7 @@ class Helper:
             self._latest_sentence = self._skip_audio_through = -1
             self._sentences.clear()
             self._interrupted.clear()
+            self._jobs, self._asks, self._hint = (), (), ""
             self._publish(self._render.PopupState())
         self._pump_stop.set()
         self._capture.stop()
@@ -424,6 +447,13 @@ class Helper:
             elif kind == "mute_supported":
                 if self._mic_muted or self._speaker_muted:
                     self._send_mute()
+            elif kind == "panel":
+                self._jobs = tuple((row["id"], row["title"], row["state"]) for row in event["jobs"])
+                self._asks = tuple((row["id"], row["summary"]) for row in event["approvals"])
+                self._hint = event["hint"]
+                # A v3 approval card shows no rows, and republishing it would restart its countdown.
+                if self._display.kind not in self._render.APPROVALS:
+                    self._publish(self._display)
             elif kind == "notice":
                 notice = self._render.state_from_event(self._display, event)
                 if notice is not self._display:
@@ -485,6 +515,12 @@ class Helper:
                     self._interrupt_sentences()
                     self._playback.flush()
 
+    def _forget_key(self):
+        """He went on to a shortcut, so what the microphone took in meanwhile isn't meant for Jarvis."""
+        self._client.discard_capture()
+        self._action("forget", "key")
+        self._on_key(False)
+
     def _played(self, index):
         with self._lock:
             if index in self._sentences:
@@ -530,6 +566,10 @@ class Helper:
             if (self._connected and decision in ("approve", "deny")
                     and self._target is not None and self._target.accepts(ident, digest)):
                 self._clicks.append({"id": ident, "digest": digest, "decision": decision})
+
+    def _action(self, do, ident):
+        # The client refuses this unless the panel was negotiated on the current link.
+        self._client.send(client.wire.ACTION, {"do": do, "id": ident})
 
     def _log_click_drop(self, reason):
         self._logger.info("Voice pop-up click dropped (%s).", reason)
@@ -597,6 +637,8 @@ def main(argv=None, *, mutex=single_instance, make_helper=Helper):
     parser.add_argument("host", nargs="?")
     parser.add_argument("port", nargs="?", type=int)
     parser.add_argument("key_file", nargs="?", type=Path)
+    parser.add_argument("--v4", action="store_true")
+    parser.add_argument("--talk-key", choices=tuple(key.KEYS), default="right-ctrl")
     args = parser.parse_args(argv)
     warnings.filterwarnings("ignore", module=r"(soundcard|livekit)(\.|$)")
     if args.selftest:
@@ -608,11 +650,16 @@ def main(argv=None, *, mutex=single_instance, make_helper=Helper):
     if args.host != BIND_ADDRESS or args.port is None or not 0 < args.port <= 65535 or args.key_file is None:
         parser.error("Provide the loopback address, a port and a pairing file.")
     try:
-        with mutex(args.port) as acquired:
-            if not acquired:
+        until = time.monotonic() + (_LEAVING_S if args.v4 else 0)
+        while True:
+            with mutex(args.port) as acquired:
+                if acquired:
+                    with log_file(args.key_file.parent) as logger:
+                        return make_helper(args.host, args.port, args.key_file, logger=logger, v4=args.v4,
+                                           talk_key=args.talk_key).run()
+            if time.monotonic() >= until:
                 return 0
-            with log_file(args.key_file.parent) as logger:
-                return make_helper(args.host, args.port, args.key_file, logger=logger).run()
+            time.sleep(_LOOK_AGAIN_S)
     except KeyboardInterrupt:
         return 0
     except Exception:

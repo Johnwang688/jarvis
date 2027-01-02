@@ -1,165 +1,157 @@
-"""Watching the threads a request started, and ending its timing record when they end.
+"""Watching every open job with one shared call, and looking for the thread of a start whose answer was lost.
 
-One wait_for_threads call at a time covers every watched thread. Code makes the call, not the model, so a
-finished thread is noticed at once and the model's turns are spent on the owner.
+Code makes the calls, not a model, so a finished thread is noticed at once and the models' turns are spent on the owner.
+What a change means is decided in jobs.py. This only asks, and asks again from where it stopped.
 """
 
 import asyncio
-from collections import Counter
-from dataclasses import dataclass, field
+from itertools import count
 import time
 
 from jarvis.v4.connector import ConnectorError
-from jarvis.v4.hands import fields, web
+from jarvis.v4.hands import fields
 
-OUTCOMES = {"completed": "done", "failed": "failed"}
-TERMINAL = ("completed", "failed", "interrupted", "cancelled")     # a status-changed to one of these ends a thread
-GIVE_UP_AFTER = 3     # reads in a row that find a thread unreadable or gone
-
-
-@dataclass(eq=False)
-class Watch:
-    """The threads one request started. `clock` is None when that request's record was already written."""
-
-    clock: object
-    sink: object
-    titles: dict
-    deadline: float
-    open: set = field(default_factory=set)
-    waiting: set = field(default_factory=set)      # threads that need the owner
-    outcomes: list = field(default_factory=list)
+IDS = 20                  # the most wait_for_threads takes in one call
+ROTATE_S = 20             # how long one group may keep the others waiting, when there are more
+GIVE_UP_AFTER = 3         # reads in a row that find a thread unreadable or gone
+GIVE_UP_S = 600.0         # and for at least this long: T3 itself may only be restarting
+LOOK_S = 60.0             # between looks for a lost start, after a few quick ones
+LOOK_FOR_S = 24 * 3600.0
 
 
 class Watcher:
-    """`report(watch, item)` gets each thing worth saying, `ended(watch)` the end of a watch, `record(dict)` its record."""
+    """`jobs` is a jobs.Jobs: it says which jobs are open and is told what changed."""
 
-    def __init__(self, connector, settings, *, report, ended, record, clock=time.monotonic):
-        self.connector, self.s, self.clock = connector, settings, clock
-        self.report, self.ended, self.record = report, ended, record
-        self._by_id = {}
-        self._since = None
-        self._misses = Counter()
-        self._changed = asyncio.Event()     # a thread was added: restart the wait with it
+    def __init__(self, connector, settings, jobs, *, clock=time.monotonic, wall=time.time):
+        self.connector, self.s, self.jobs, self.clock, self.wall = connector, settings, jobs, clock, wall
+        self._new, self._look = asyncio.Event(), asyncio.Event()
+        self._known = set()                             # the threads this round of the wait is about
+        self._order, self._asked = count(1), {}         # thread -> when it was last in a call
+        self._misses = {}                               # thread -> (reads in a row that failed, since when)
+        self._quiet = 0                                 # answers in a row that said "changed" and held nothing new
+        self._due, self._tries = {}, {}                 # job id -> when to look (again), and how often it was looked at
 
     @property
     def count(self) -> int:
-        return len(self._by_id)
+        return len(self.jobs.watched())
 
-    def add(self, clock, sink, threads: list[dict]) -> None:
-        start = clock.started if clock is not None else self.clock()
-        watch = Watch(clock, sink, {thread["id"]: thread["title"] for thread in threads}, start + self.s.watch_limit_s,
-                      open={thread["id"] for thread in threads})
-        self._by_id.update(dict.fromkeys(watch.open, watch))
-        self._since = self._since or min(thread["at"] for thread in threads)
-        self._changed.set()
+    def poke(self) -> None:
+        """A job changed: restart the wait when it has a thread that is not in it, and look again at what is due."""
+        if any(job.thread not in self._known for job in self.jobs.watched()):
+            self._new.set()
+        self._look.set()
+
+    # --- the wait -----------------------------------------------------------------------------------------
 
     async def run(self) -> None:
         while True:
-            if not self._by_id:
-                self._since = None
-                self._changed.clear()
-                await self._changed.wait()
+            self._new.clear()
+            jobs = self.jobs.watched()
+            self._known = {job.thread for job in jobs}
+            if not jobs:
+                await self._new.wait()
                 continue
-            arguments = {"threadIds": sorted(self._by_id), "timeoutSeconds": self.s.wait_s}
-            if self._since:
-                arguments["since"] = self._since
-            self._changed.clear()
-            start = self.clock()
-            call = asyncio.ensure_future(self.connector.call("wait_for_threads", arguments, timeout=self.s.wait_s + 30))
-            woke = asyncio.ensure_future(self._changed.wait())
+            group = sorted(jobs, key=lambda job: self._asked.get(job.thread, 0))[:IDS]
+            self._asked = {job.thread: self._asked.get(job.thread, 0) for job in jobs}
+            self._asked.update((job.thread, next(self._order)) for job in group)
+            wait_s = self.s.wait_s if len(group) == len(jobs) else min(ROTATE_S, self.s.wait_s)
+            arguments = {"threadIds": sorted(job.thread for job in group), "timeoutSeconds": wait_s,
+                         "since": min(job.since for job in group)}
+            call = asyncio.ensure_future(self.connector.call("wait_for_threads", arguments, timeout=wait_s + 30))
+            new = asyncio.ensure_future(self._new.wait())
             try:
-                done, _ = await asyncio.wait({call, woke}, timeout=self._left(), return_when=asyncio.FIRST_COMPLETED)
+                await asyncio.wait({call, new}, return_when=asyncio.FIRST_COMPLETED)
+                answered = call.done()
             finally:
                 call.cancel()
-                woke.cancel()
-                await asyncio.gather(call, woke, return_exceptions=True)
-            self._span(start, self.clock())
-            self._expire()
-            if call in done:
-                await self._answered(call)
+                new.cancel()
+                await asyncio.gather(call, new, return_exceptions=True)
+            if answered:
+                await self._answered(call, group)
 
-    async def stop(self) -> None:
-        for watch in set(self._by_id.values()):
-            self._finish(watch, "stopped")
-
-    async def _answered(self, call) -> None:
+    async def _answered(self, call, group) -> None:
         try:
             answer = call.result()
         except ConnectorError:
             answer = {"isError": True}
         data = fields(answer)
-        if answer.get("isError") or not isinstance(data.get("changed"), list):
-            await asyncio.sleep(self.s.wait_retry_s)
+        changes = data.get("changed")
+        if answer.get("isError") or not isinstance(changes, list):
+            await self._pause()
             return
-        self._since = data.get("checkedAt") or self._since
-        unreadable = set()
-        for change in data["changed"]:
-            self._change(change, unreadable)
-        for thread in set(self._misses) - unreadable:
-            del self._misses[thread]
-        if unreadable:
-            await asyncio.sleep(self.s.wait_retry_s)     # don't hammer a thread that may only be slow to read
-
-    def _change(self, change: dict, unreadable: set) -> None:
-        thread, reason = change.get("threadId"), change.get("reason")
-        watch = self._by_id.get(thread)
-        if watch is None:
-            return
-        if reason in ("finished", "failed"):
-            self._end(watch, thread, change, OUTCOMES.get(change.get("status"), "stopped"))
-        elif reason == "status-changed" and change.get("status") in TERMINAL:     # it may skip the active scan
-            status = change["status"]
-            self._end(watch, thread, {**change, "reason": "finished" if status == "completed" else "failed"},
-                      OUTCOMES.get(status, "stopped"))
-        elif reason == "needs-you":
-            watch.waiting.add(thread)
-            self.report(watch, self._item(watch, thread, change))
-        elif reason in ("unreadable", "gone"):
-            unreadable.add(thread)
-            self._misses[thread] += 1
-            if self._misses[thread] >= GIVE_UP_AFTER:
-                self._end(watch, thread, change, "failed")
-
-    def _end(self, watch, thread: str, change: dict, outcome: str) -> None:
-        del self._by_id[thread]
-        self._misses.pop(thread, None)
-        watch.open.discard(thread)
-        watch.waiting.discard(thread)
-        watch.outcomes.append(outcome)
-        self.report(watch, self._item(watch, thread, change))
-        if not watch.open:
-            self._finish(watch, None)
-
-    def _finish(self, watch, outcome: str | None) -> None:
-        """The last thread ended (outcome None), or the watch was cut short."""
-        for thread in watch.open:
-            self._by_id.pop(thread, None)
+        unreadable, counted = set(), False
+        for change in changes:
+            if not isinstance(change, dict):
+                continue
+            if change.get("reason") in ("unreadable", "gone"):
+                unreadable.add(change.get("threadId"))
+                counted = self._missed(change) or counted
+            else:
+                counted = self.jobs.change(change) or counted
+        for thread in {job.thread for job in group} - unreadable:
             self._misses.pop(thread, None)
-        watch.open.clear()
-        if watch.clock is not None:
-            if outcome is None:
-                outcome = "done" if set(watch.outcomes) == {"done"} else "failed" if "failed" in watch.outcomes else "stopped"
-            self.record(watch.clock.finish(kind="thread", outcome=outcome, at=self.clock()))
-        self.ended(watch)
+        self.jobs.seen(group, data.get("checkedAt"))      # last: until it is saved, the same changes come again
+        self._quiet = self._quiet + 1 if changes and not counted else 0
+        if unreadable or self._quiet > 1:       # don't hammer a thread that may only be slow to read, or old news
+            await self._pause()
 
-    def _expire(self) -> None:
-        now = self.clock()
-        for watch in {watch for watch in self._by_id.values() if watch.deadline <= now}:
-            self._finish(watch, "timeout")
+    def _missed(self, change: dict) -> bool:
+        thread = change.get("threadId")
+        reads, since = self._misses.get(thread, (0, self.clock()))
+        self._misses[thread] = reads + 1, since
+        if reads + 1 < GIVE_UP_AFTER or self.clock() - since < GIVE_UP_S:
+            return False
+        del self._misses[thread]
+        return self.jobs.change(change)
 
-    def _left(self) -> float | None:
-        if not self._by_id:
-            return None
-        return max(0.0, min(watch.deadline for watch in self._by_id.values()) - self.clock())
+    async def _pause(self) -> None:
+        await asyncio.sleep(self.s.wait_retry_s)
 
-    def _span(self, start: float, end: float) -> None:
-        """The wait is the thread's own work, or the owner's time once one of them needs him."""
-        for watch in set(self._by_id.values()):
-            if watch.clock is not None:
-                watch.clock.span("approval" if watch.waiting else "actions", start, end)
+    # --- looking ------------------------------------------------------------------------------------------
 
-    @staticmethod
-    def _item(watch, thread: str, change: dict) -> dict:
-        link = change.get("link")
-        return {"threadId": thread, "reason": change.get("reason"), "text": change.get("lastAssistantMessage") or "",
-                "title": change.get("title") or watch.titles.get(thread) or "", "link": link if web(link) else None}
+    async def look(self) -> None:
+        """Find lost starts by their title, and notice when he answered a thread's question in T3 itself: the wait
+        doesn't report that."""
+        while True:
+            self._look.clear()
+            jobs = {job.id: job for job in (*self.jobs.missing(), *self.jobs.asking())}
+            self._due = {id: due for id, due in self._due.items() if id in jobs}
+            self._tries = {id: tries for id, tries in self._tries.items() if id in jobs}
+            for id, job in jobs.items():
+                if job.state == "needs-you":
+                    if self._due.setdefault(id, self.clock() + LOOK_S) <= self.clock():
+                        self._due[id] = self.clock() + LOOK_S
+                        await self._still_asking(job)
+                elif self._due.get(id, 0) <= self.clock():
+                    tries = self._tries[id] = self._tries.get(id, 0) + 1
+                    self._due[id] = self.clock() + min(LOOK_S, self.s.wait_retry_s * 2 ** min(tries, 10))
+                    await self._search(job)
+            left = min(self._due.values(), default=None)
+            try:
+                async with asyncio.timeout(None if left is None else max(0.0, left - self.clock())):
+                    await self._look.wait()
+            except TimeoutError:
+                pass
+
+    async def _search(self, job) -> None:
+        if self.wall() - self.jobs.started_at(job) > LOOK_FOR_S:
+            self.jobs.give_up(job, f"I never found out whether {job.title} started. Look in T3 before you start it "
+                                   "again.")
+            return
+        rows = []
+        if job.before is not None:      # otherwise its thread can't be told from an older one, so why look
+            rows = await self.jobs.listed("" if job.manager else job.project, timeout=self.s.call_timeout)
+        if rows is not None:
+            await self.jobs.found(job, rows)
+
+    async def _still_asking(self, job) -> None:
+        known = job.moved, job.newest, job.question
+        try:
+            answer = await self.connector.call("get_thread_status", {"threadId": job.thread, "messages": 0},
+                                               timeout=self.s.call_timeout)
+        except ConnectorError:
+            return
+        if known != (job.moved, job.newest, job.question):      # something newer came in while this answer was away
+            return
+        if not answer.get("isError") and fields(answer).get("needsYou") is False:
+            self.jobs.resumed(job, fields(answer).get("status"))

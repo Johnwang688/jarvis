@@ -144,7 +144,7 @@
  {
   "name": "message_thread",
   "title": "Message a thread",
-  "description": "Send a message to a thread. A busy thread gets it as its next turn; nothing is interrupted. Use it to answer a thread that needs the owner, or to steer one.",
+  "description": "Send a message to a thread. By default it steers: a busy thread gets it in its running turn. mode queue makes it the next turn.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -162,6 +162,14 @@
      "default": false,
      "description": "Set true only when this call starts the owner's 20-question quiz benchmark (first pass, then retries until 20 of 20). Timing starts when this call arrives an...",
      "type": "boolean"
+    },
+    "mode": {
+     "type": "string",
+     "enum": [
+      "steer",
+      "queue"
+     ],
+     "default": "steer"
     }
    },
    "required": [

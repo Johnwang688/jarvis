@@ -413,6 +413,15 @@ class VoiceSession:
                 self._queue(self._generation, "key", down)
                 self._hearing.key(down, context=self._capture_mode(now, self._echo_at(now)))
 
+    def forget(self):
+        """Drop what the talk key is taking in, as if it had not been held."""
+        with self._changed:
+            if self._active and self._input_key_down:
+                self._input_key_down = False
+                self._capture_epoch += 1        # a decode that is on its way must not answer it
+                self._hearing.reset()
+                self._queue(self._generation, "forget")
+
     def set_mute(self, mic, speaker):
         with self._changed:
             if not self._active or (mic, speaker) == (self._mic_muted, self._sound_off):
@@ -643,6 +652,10 @@ class VoiceSession:
                     self._barge("key")
                 else:
                     self._end_conversation()
+            self._publish_state()
+        elif action == "forget":
+            self._key_down, self._capture = False, None
+            self._woken.clear()
             self._publish_state()
         elif action == "mute":
             self._handle_mute(*args)

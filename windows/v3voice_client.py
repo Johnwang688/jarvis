@@ -4,6 +4,7 @@ from collections import deque
 from copy import copy
 from dataclasses import dataclass
 import importlib.util
+import math
 from pathlib import Path
 import secrets
 import select
@@ -24,6 +25,10 @@ MAX_BACKOFF = 10
 QUICK_DISCONNECT_S = 5
 STABLE_SESSION_S = 30
 VERSION = "3"
+# v4 starts a helper for each voice session and closes the microphone by ending it. So a helper of v4's, which it is
+# told when it starts or knows by the panel, leaves when it finds no link for this long. v3's stays and keeps trying.
+GIVE_UP_S = 15
+_BEGAN = time.monotonic()
 WRONG_PEER = "That wasn't Jarvis"
 
 
@@ -142,25 +147,31 @@ def _send(sock, data, deadline):
 
 class Client:
     def __init__(self, host, port, key_path, *, canceller, on_connect, on_disconnect,
-                 on_event, on_audio, on_state):
+                 on_event, on_audio, on_state, v4=False):
         if host != "127.0.0.1":
             raise ValueError("Voice requires the loopback address.")
         self._address = (host, port)
         with Path(key_path).open("rb") as stream:
             self._key = wire.derive_k3(wire.parse_key(stream.read(66)))
-        self._hello = wire.encode_payload(wire.HELLO, {
-            "features": ["audio", "playback", "talk_key", "popup", "level", "mute"],
-            "canceller": bool(canceller), "version": VERSION,
-        })
+        self._canceller = bool(canceller)
+        self._leaves = v4
+        self._run, self._born = secrets.token_hex(8), _BEGAN
         self._connect, self._disconnect = on_connect, on_disconnect
         self._event, self._audio, self._state = on_event, on_audio, on_state
         self._changed = threading.Condition()
         self._stop = threading.Event()
         self._sock = self._outbox = None
         self._card = None
-        self._mute_supported = False
+        self._mute_supported = self._panel_supported = False
         self._live = 0.0
         self._pings = {}
+
+    def _hello(self):
+        value = {"features": ["audio", "playback", "talk_key", "popup", "level", "mute", "panel"],
+                 "canceller": self._canceller, "version": VERSION}
+        if self._leaves:    # which helper this is and how old, so that a link can tell one from an earlier session
+            value.update(run=self._run, age=time.monotonic() - self._born)
+        return wire.encode_payload(wire.HELLO, value)
 
     def close(self):
         self._stop.set()
@@ -172,7 +183,8 @@ class Client:
     def send(self, kind, value):
         with self._changed:
             if (self._outbox is None or self._stop.is_set()
-                    or (kind == wire.MUTE and not self._mute_supported)):
+                    or (kind == wire.MUTE and not self._mute_supported)
+                    or (kind == wire.ACTION and not self._panel_supported)):
                 return False
             payload = wire.encode_payload(kind, value)
             if kind == wire.CLICK and (
@@ -315,6 +327,14 @@ class Client:
                             continue
                         self._mute_supported = True
                     value = {"kind": "mute_supported"}
+                elif value == wire.PANEL_SUPPORT:
+                    with self._changed:
+                        if self._panel_supported:
+                            continue
+                        self._panel_supported = self._leaves = True
+                    value = {"kind": "panel_supported"}
+                elif value["kind"] == "panel" and not self._panel_supported:
+                    raise wire.ProtocolError("Voice link panel was not negotiated.")
                 elif value == {"kind": "notice", "title": "", "text": "", "helper_action": "quit"}:
                     value = {"kind": "quit"}
                 self._event(value)
@@ -326,13 +346,13 @@ class Client:
         ks = self._handshake(sock, reader)
         authenticated_at = time.monotonic()
         writer = wire.FrameWriter(ks, wire.UP)
-        _send(sock, writer.encode(wire.HELLO, self._hello), deadline)
+        _send(sock, writer.encode(wire.HELLO, self._hello()), deadline)
         outbox = _Outbox()
         with self._changed:
             if self._stop.is_set():
                 return 0
             self._outbox = outbox
-            self._mute_supported = False
+            self._mute_supported = self._panel_supported = False
             self._live = reader.deadline = time.monotonic() + wire.LIVENESS_S
             self._pings.clear()
         thread = threading.Thread(target=self._write, args=(sock, writer, outbox), daemon=True)
@@ -357,11 +377,16 @@ class Client:
 
     def run(self):
         delay = MIN_BACKOFF
+        linked_at = time.monotonic()
         while not self._stop.is_set():
             duration = 0
-            deadline = time.monotonic() + wire.HANDSHAKE_TIMEOUT_S
+            patience = linked_at + GIVE_UP_S - time.monotonic() if self._leaves else math.inf
+            if patience <= 0:
+                return
+            timeout = min(wire.HANDSHAKE_TIMEOUT_S, patience)
+            deadline = time.monotonic() + timeout
             try:
-                with socket.create_connection(self._address, wire.HANDSHAKE_TIMEOUT_S) as sock:
+                with socket.create_connection(self._address, timeout) as sock:
                     with self._changed:
                         self._sock = sock
                         if self._stop.is_set():
@@ -369,6 +394,7 @@ class Client:
                     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                     sock.setblocking(False)
                     duration = self._session(sock, deadline)
+                    linked_at = time.monotonic()
             except WrongPeer:
                 self._state(WRONG_PEER)
                 return
@@ -379,7 +405,8 @@ class Client:
                     self._sock = None
             if duration >= STABLE_SESSION_S:
                 delay = MIN_BACKOFF
-            if self._stop.wait(delay):
+            left = linked_at + GIVE_UP_S - time.monotonic() if self._leaves else math.inf
+            if self._stop.wait(max(0, min(delay, left))):
                 return
             if duration <= QUICK_DISCONNECT_S:
                 delay = min(2 * delay, MAX_BACKOFF)

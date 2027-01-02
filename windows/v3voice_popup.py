@@ -456,6 +456,7 @@ class Popup:
                  win32=None, font_paths=()):
         self._on_click = on_click
         self._on_mute = on_mute
+        self.on_action = None  # Receives do and id for a panel row's button.
         self._on_drop = on_drop
         self._anchor, self._on_anchor_change = anchor, on_anchor_change
         self._fonts = tuple(font_paths)
@@ -494,7 +495,8 @@ class Popup:
             if state.kind in _STATIC:
                 state = drawing.PopupState(kind=state.kind, t=state.t, label=drawing._clean(state.label),
                                            line=drawing._clean(state.line), sub=drawing._clean(state.sub),
-                                           mic_muted=state.mic_muted, speaker_muted=state.speaker_muted)
+                                           mic_muted=state.mic_muted, speaker_muted=state.speaker_muted,
+                                           jobs=state.jobs, asks=state.asks)
                 if state == self._state:
                     return
             previous = self._state
@@ -714,6 +716,9 @@ class Popup:
                             elif action in drawing.MUTE_ACTIONS and shown_state.kind not in drawing.APPROVALS:
                                 if self._on_mute is not None:
                                     self._on_mute(action)
+                            elif type(action) is tuple:
+                                if self.on_action is not None:
+                                    self.on_action(*action)
                             elif revision == answered:
                                 self._drop("already answered")
                             elif action in ("approve", "deny") and self._on_click is not None:

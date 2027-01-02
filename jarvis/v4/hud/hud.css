@@ -1,0 +1,224 @@
+/* The existing HUD's aurora glass (tokens from hud/src/theme.css): cyan accent, amber needs you, red error. */
+:root {
+  --base: #0a1116;
+  --pane: rgba(11, 19, 25, .62);
+  --sheen: linear-gradient(160deg, rgba(255, 255, 255, .09), rgba(255, 255, 255, .02) 40%, transparent);
+  --rim: rgba(255, 255, 255, .15);
+  --edge: #3a4a56;
+  --raise: rgba(255, 255, 255, .05);
+  --hover: rgba(255, 255, 255, .09);
+  --text: #eaf2f6;
+  --muted: #b0bfc8;
+  --accent: #6fc3df;
+  --accent-hi: #9ad6ea;
+  --accent-soft: rgba(111, 195, 223, .14);
+  --accent-line: rgba(111, 195, 223, .45);
+  --amber: #fbbf24;
+  --amber-soft: rgba(251, 191, 36, .1);
+  --amber-line: rgba(251, 191, 36, .55);
+  --red: #f87171;
+  --red-line: rgba(248, 113, 113, .5);
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-padding-top: 52px; } /* a focused field never lands under the short bar */
+[hidden] { display: none !important; }
+/* Smooth corners where the browser has them. The orb's rings stay circles. */
+@supports (corner-shape: squircle) { :not(.orb i) { corner-shape: squircle; } }
+
+body {
+  font: 14px/1.45 "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif;
+  word-spacing: .1em;
+  background: var(--base);
+  color: var(--text);
+  padding: clamp(8px, 1.5vw, 16px);
+  overflow-wrap: anywhere;
+}
+
+.wash {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background:
+    radial-gradient(75% 65% at 10% 6%, rgba(42, 143, 160, .34), transparent 70%),
+    radial-gradient(65% 60% at 92% 18%, rgba(52, 104, 196, .3), transparent 70%),
+    radial-gradient(80% 70% at 52% 104%, rgba(100, 80, 196, .24), transparent 72%);
+}
+
+h1 { font-size: 18px; line-height: 1.3; }
+h2 { font-size: 14px; }
+h3 { font-size: 13px; }
+/* An empty status line takes no room but stays readable to a screen reader, or its first words go unsaid. */
+p:empty:not([role], [aria-live]) { display: none; }
+p[role="status"]:empty { position: absolute; }
+.muted { color: var(--muted); font-size: 12px; }
+
+.pane {
+  min-width: 0;
+  border: 1px solid var(--rim);
+  border-radius: 11px;
+  background: var(--sheen), var(--pane);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12);
+  padding: 12px;
+}
+
+button, input, select, summary { font: inherit; word-spacing: inherit; }
+
+button {
+  min-height: 32px;
+  padding: 4px 12px;
+  color: var(--text);
+  background: var(--raise);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background-color .12s;
+}
+button:hover:not(:disabled) { background: var(--hover); }
+button:disabled { opacity: .45; cursor: default; }
+button.main, button[data-muted] { background: var(--accent-soft); border-color: var(--accent-line); }
+
+input, select {
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 8px;
+  color: var(--text);
+  background: var(--raise);
+  border: 1px solid var(--edge);
+  border-radius: 11px;
+}
+select option { background: #16212a; }
+input::placeholder { color: var(--muted); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.row > input { flex: 1 1 140px; width: auto; }
+.grow { flex: 1; min-width: 0; }
+main, .stack, .card, .set .group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+
+.banner {
+  border: 1px solid var(--red-line);
+  border-radius: 11px;
+  color: var(--red);
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  font-weight: 600;
+}
+
+.top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 12px; }
+.who { display: flex; align-items: center; gap: 12px; flex: 1 1 260px; min-width: 0; }
+.hint, .top .said { flex: 1 0 100%; }
+
+/* The HUD's orb, as three rings: still when voice is off, turning while it hears, works or talks. */
+.orb { position: relative; flex: none; width: 40px; height: 40px; color: var(--muted); }
+.orb i { position: absolute; border-radius: 50%; border: 1px solid currentColor; }
+.orb i:nth-child(1) { inset: 0; opacity: .5; border-top-color: transparent; }
+.orb i:nth-child(2) { inset: 6px; border-width: 2px; border-left-color: transparent; border-right-color: transparent; }
+.orb i:nth-child(3) { inset: 15px; border: 0; background: currentColor; }
+[data-voice]:not([data-voice="off"]) .orb { color: var(--accent); }
+:is([data-voice="listening"], [data-voice="working"], [data-voice="speaking"], [data-voice="starting"]) .orb i { animation: turn 2.4s linear infinite; }
+[data-voice="listening"] .orb i:nth-child(2), [data-voice="speaking"] .orb i:nth-child(2) { animation-duration: 1.2s; animation-direction: reverse; }
+/* Listening, ready and muted differ without movement: a big dot, thin rings, a grey bar. */
+[data-voice="listening"] .orb i:nth-child(3) { inset: 12px; }
+[data-voice="ready"] .orb i:nth-child(2) { border-width: 1px; }
+body[data-voice="listening"]:not([data-muted]) h1 { color: var(--accent-hi); }
+body[data-voice="listening"]:not([data-muted]) .top { border-color: var(--accent-line); }
+[data-voice][data-muted] .orb { color: var(--muted); }
+[data-voice][data-muted] .orb i { animation: none; }
+[data-voice][data-muted] .orb i:nth-child(3) { inset: 18px 10px; border-radius: 2px; }
+[data-voice][data-voice="error"] .orb, [data-voice="error"] h1, .offline h1, .offline .bar b { color: var(--red); }
+#sees { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.bar {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 2;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  background: var(--base);
+  border-bottom: 1px solid var(--rim);
+}
+.bar .orb { transform: scale(.7); margin: 0 -6px; }
+.bar button { padding: 4px 8px; }
+.bar b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Out of touch: what is on the page is old. Dimmed, and its greys turned white so it can still be read. */
+.offline main { opacity: .6; --muted: var(--text); --amber: var(--text); --accent-hi: var(--text); --red: var(--text); }
+.offline main button:disabled { opacity: .8; }
+.offline .countdown, .offline .line.partial { display: none; }
+@keyframes turn { to { transform: rotate(1turn); } }
+
+main { gap: 12px; align-items: start; }
+.needs:not(.neutral) { border-color: var(--amber-line); }
+.needs:not(.neutral) h2 { color: var(--amber); }
+.side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.side > * { flex: none; }
+section h2 { margin-bottom: 8px; }
+
+.talk { display: flex; flex-direction: column; gap: 8px; height: min(60vh, 520px); min-height: 280px; }
+.talk h2 { margin: 0; }
+.lines { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 2px; }
+.lines > :first-child { margin-top: auto; }
+.line b { display: block; font-size: 11px; color: var(--muted); }
+.line.jarvis b { color: var(--accent-hi); }
+.line.partial p { color: var(--muted); border-left: 2px dashed var(--edge); padding-left: 8px; }
+
+.card { border: 1px solid var(--edge); border-radius: 11px; padding: 6px 8px; }
+.needs .card { border-color: var(--amber-line); background: var(--amber-soft); }
+.needs .card.report { border-color: var(--edge); background: none; }
+.head { flex-wrap: nowrap; }
+.countdown { flex: none; margin-left: auto; font-size: 12px; color: var(--amber); }
+.countdown.soon { font-size: 16px; font-weight: 700; }
+button.want { color: var(--amber); background: var(--amber-soft); border-color: var(--amber-line); }
+button.quiet { margin-left: auto; background: none; }
+.meta, dl { font-size: 12px; }
+.card.failed { border-color: var(--red-line); }
+.card.needs-you .status, .card.approval .status { color: var(--amber); }
+.card.running .status, .card.working .status, .card.starting .status { color: var(--accent-hi); }
+.status { font-size: 12px; font-weight: 600; color: var(--muted); }
+.title { font-weight: 600; }
+
+details > summary { cursor: pointer; font-weight: 600; padding: 2px 0; }
+#done, #finished { margin-top: 8px; }
+.set .group { gap: 8px; border-top: 1px solid var(--rim); margin-top: 12px; padding-top: 12px; }
+.set label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.set label > * { color: var(--text); font-size: 14px; }
+.set button { justify-self: start; }
+dt { font-weight: 600; }
+dd { color: var(--muted); margin-bottom: 6px; }
+
+.said { font-size: 12px; color: var(--accent-hi); }
+.said.bad, .card.failed .status { color: var(--red); }
+
+/* Beside the shortcut hint, where it covers nothing. With the header scrolled away it hangs under the short bar. */
+.toast:not(:empty) {
+  margin-left: auto;
+  padding: 4px 12px;
+  border: 1px solid var(--accent-line);
+  border-radius: 11px;
+  background: #16212a;
+}
+.bar:not([hidden]) ~ .top .toast { position: fixed; top: 52px; left: 12px; z-index: 3; pointer-events: none; }
+.toast.bad { border-color: var(--red-line); color: var(--red); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Room enough: the header stays put, and the panels beside the conversation scroll on their own. */
+@media (min-width: 860px) and (min-height: 440px) {
+  body { display: flex; flex-direction: column; height: 100dvh; }
+  body > .banner, .top { flex: none; }
+  main { flex: 1; min-height: 0; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); align-items: stretch; }
+  .talk { height: auto; min-height: 0; }
+  /* What comes and goes beside the hint leaves the header's height alone. */
+  .hint > button, .hint > .toast { margin-block: -8px; }
+  /* The padding leaves room for the focus ring, which a scrolling box would cut off. */
+  .side { min-height: 0; overflow-y: auto; margin: -3px; padding: 3px; scroll-padding: 8px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}
