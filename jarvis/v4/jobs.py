@@ -527,15 +527,17 @@ class Jobs:
             show()
 
     async def _send(self, job: Job, name: str, arguments: dict, *, stop: bool | None = None) -> dict:
-        """One message to the job's thread. Afterwards it is running, and news from before the message is old. `stop` is
-        whether he wants the job stopped from now on; None leaves that as it is."""
+        """One message to the job's thread. Afterwards it is running, and news from before the message is old. But one that
+        was only queued answers nothing that the thread still waits for. `stop` is whether he wants the job stopped from
+        now on; None leaves that as it is."""
         before = stamp()
         self._busy[job.id] += 1
         try:
             with nullcontext() if stop is None else self._wish(job, stop):
                 raw = await self._call(name, arguments)
-            job.moved, job.told = max(job.moved, before), []
-            job.state, job.question, job.ended = "running", "", None
+            if job.state != "needs-you" or fields(raw).get("delivered") != "queued":
+                job.moved, job.told = max(job.moved, before), []
+                job.state, job.question, job.ended = "running", "", None
             job.since = max(job.since, before)
             self._keep(job)
             return raw

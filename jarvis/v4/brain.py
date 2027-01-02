@@ -335,13 +335,13 @@ class Brain:
                 break
             now = await self.hands.changed(turn)
             if turn.reason == "stopped":        # he was told that it stopped
-                return self._ended(turn)
+                return self._unsettle(turn, self._ended(turn))
             if not now:
                 break
             turn.emit("restart")
             turn.said = False
-            # It may go to another session, which has heard nothing of this yet.
-            again = await self._run(turn, CHANGED.format(ask=turn.ask or text, answer=result.text, windows=now))
+            # It may go to another session, which has heard nothing of this yet: neither his words nor what came with them.
+            again = await self._run(turn, CHANGED.format(ask=text, answer=result.text, windows=now))
             if again.outcome not in ("done", "stopped"):
                 break
             result = again
@@ -355,6 +355,10 @@ class Brain:
             result = await self._go(turn, text)
         finally:
             await self._settle(turn)
+        return self._unsettle(turn, result)
+
+    def _unsettle(self, turn, result) -> Result:
+        """A request that ended early says which action may still go through, and the next one is told to look."""
         if result.outcome != "done" and turn.loose:
             result.loose, self.unsettled = turn.loose, True
         return result
@@ -529,7 +533,8 @@ class Brain:
         said = [row for row in self.history if row[0] > session.told and row[1] != session.number]
         if session.hands is not None and session.hands.has_pc:
             pc = session.hands.pc
-            if session.fresh and all(row[0] != self._off_said for row in said):     # it hears nothing of an old stop
+            # It hears nothing of an old stop, but of one in the request that it takes over it does.
+            if session.fresh and not turn.ran and all(row[0] != self._off_said for row in said):
                 session.lifts = pc.lifts
             note += f"{off}\n\n" if (off := pc.note(session.lifts)) else ""
             session.lifts = pc.lifts

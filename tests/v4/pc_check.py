@@ -9,7 +9,8 @@ import unittest
 
 from fake_claude import crash, result, say, use
 from fake_connector import done, held, text
-from jarvis.v4 import awareness
+from jarvis.v4 import awareness, hands
+from jarvis.v4.connector import ConnectorError
 from service_check import Case
 
 # Word for word what the computer connector answers while it is stopped.
@@ -484,6 +485,80 @@ class Shown(Pc):
         self.service.brain.hands.call = refuses
         await self.say()
         self.assertIn('"Untitled - Notepad"', self.claude.queries[1])
+
+    async def test_what_came_with_his_words_reaches_whoever_takes_the_second_look(self):
+        async def answers_early(client, _prompt):
+            await client.call(*ENTER)
+            self.rows = [POPUP, NOTEPAD]
+            yield result("It didn't open.")
+
+        self.rows = [POPUP]
+        await self.start(answers_early, [say("Closed.")])
+        await self.warm()
+        brain = self.service.brain
+        release = brain._release
+
+        def rotates(session):
+            session.context = 10 ** 6
+            release(session)
+
+        brain._release = rotates
+        await self.service.desk.submit("close this", context='Front window: Code, "plan.py"').done
+        self.assertIn('Front window: Code, "plan.py"', self.claude.queries[-1])
+
+    async def test_a_session_that_takes_over_after_a_stop_hears_of_it(self):
+        async def dies(client, _prompt):
+            self.off = ESC + REST
+            await client.call(*ENTER)
+            self.off = ""           # he resumes, and then this session dies
+            raise RuntimeError("died")
+            yield
+
+        await self.start(dies, [say("It was off for a moment. Shall I press it now?")])
+        await self.warm()
+        await self.say("press enter")
+        took_over = next(query for query in self.claude.queries if "press_keys (failed)" in query)
+        self.assertIn("PC control is back on", took_over)
+
+    async def test_a_stop_in_the_second_look_names_an_action_that_may_still_run(self):
+        async def script(client, _prompt):
+            await client.call(*ENTER)
+            self.fake.replies["list_windows"] = Event()
+            yield result("I think it worked.")
+
+        await self.start(script)
+        call = self.service.connector.call
+
+        async def lost(name, *args, **kwargs):
+            if name == "press_keys":
+                raise ConnectorError("unreachable", "broke", ran=None)
+            return await call(name, *args, **kwargs)
+
+        self.service.connector.call = lost
+        asked = asyncio.create_task(self.say())
+        await self.until(lambda: self.count() == 2, "the second look")
+        await self.ask(op="stop")
+        self.assertIn("may still go through", (await asked)[-2]["message"])
+        self.assertTrue(self.service.brain.unsettled)
+
+    async def test_a_list_that_came_too_late_is_asked_for_again_before_the_answer(self):
+        self.addCleanup(setattr, hands, "CHECK_S", hands.CHECK_S)
+        hands.CHECK_S = 0.2
+        slow = Event()
+        slow.result = windows(POPUP)
+
+        async def script(client, _prompt):
+            self.fake.replies["list_windows"] = slow
+            await client.call(*ENTER)
+            self.fake.replies["list_windows"] = lambda _args: windows(*self.rows)
+            slow.set()
+            self.rows = [POPUP]
+            await client.call("list_windows", {})
+            self.rows = [POPUP, NOTEPAD]
+            yield result("Notepad didn't open.")
+
+        await self.start(script, [say("Notepad is open.")])
+        self.assertEqual(self.one(await self.say(), "reply")["text"], "Notepad is open.")
 
     async def test_an_answer_stands_when_the_last_check_fails(self):
         async def then_stuck(client, _prompt):

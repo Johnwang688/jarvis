@@ -160,6 +160,31 @@ class Cli(unittest.TestCase):
         self.assertRegex(line, r"6\.0\S* ?s?\*|\*6\.0")     # the slowest stage carries a star
         self.assertEqual(line.count("*"), 1)
 
+    def test_the_service_outlives_the_group_it_was_started_from(self):
+        """As when a T3 thread starts it: that ends its whole group after the turn."""
+        env = {**self.env, **{key: value for key, value in os.environ.items() if key.startswith("XDG_")}}
+        kept = self.base / "service.pid"
+        command = cli._apart(["sh", "-c", 'echo $$ > "$1"; exec sleep 60', "sh", str(kept)], env)
+        if command[0] != "systemd-run":
+            self.skipTest("no systemd for this user here")
+        unit = f"v4check-{os.getpid()}.scope"
+        group = subprocess.Popen(["systemd-run", "--user", "--scope", "--quiet", "--collect",
+                                  "--expand-environment=no", f"--unit={unit}", "--", sys.executable,
+                                  "-c", "import subprocess, sys\nsubprocess.Popen(sys.argv[1:], start_new_session=True).wait()",
+                                  *command], env=env)
+        self.addCleanup(lambda: (group.kill(), group.wait()))
+        deadline = time.monotonic() + 10
+        while not (kept.exists() and kept.read_text().strip()) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        service = int(kept.read_text())
+        self.addCleanup(lambda: os.kill(service, signal.SIGKILL))
+        subprocess.run(["systemctl", "--user", "stop", unit], env=env, check=True, timeout=20)
+        group.wait(10)
+        self.assertEqual(Path(f"/proc/{service}/comm").read_text(), "sleep\n")
+
+    def test_start_still_works_without_systemd(self):
+        self.assertEqual(cli._apart(["true"], {"PATH": str(self.base)}), ["true"])
+
     def test_start_needs_the_sign_in_first(self):
         run = self.jarvis("start")
         self.assertEqual(run.returncode, 1)

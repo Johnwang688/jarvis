@@ -264,6 +264,15 @@ class Calls(unittest.IsolatedAsyncioTestCase):
             self.change("needs-you", "waiting", at=1 + number, pendingQuestions=[{"question": question}])
         self.assertEqual((job.question, self.told), ("Which size?", [("J1", "needs-you")] * 2))
 
+    async def test_a_queued_message_leaves_what_the_job_waits_for(self):
+        job = await self.start()
+        self.change("needs-you", "waiting", at=1, pendingQuestions=[{"question": "May I push?"}])
+        self.answers["message_thread"] = text({"threadId": "thread-1", "delivered": "queued"})
+        self.assertIn("when its current turn ends", await self.jobs.message("J1", "Add a legend too."))
+        self.assertEqual((job.state, job.question), ("needs-you", "May I push?"))
+        self.assertTrue(self.change("status-changed", "running", at=2))
+        self.assertEqual((job.state, job.question), ("running", ""))
+
     async def test_answering_a_question_sets_the_job_running(self):
         job = await self.start()
         self.change("needs-you", "waiting", pendingQuestions=[{"question": "Which font?"}])

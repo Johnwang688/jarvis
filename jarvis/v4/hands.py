@@ -260,7 +260,7 @@ class Hands:
     async def _with_windows(self, turn, over, raw) -> dict:
         with turn.clock.stage("actions"):
             rows = await self.pc.fresh(over, timeout=CHECK_S, task=turn.clock.id)
-        turn.shown = None if rows is None else which(rows)
+        turn.shown = UNSEEN if rows is None else which(rows)      # a list that came too late is asked for once more
         said = UNCHECKED if rows is None else WINDOWS.format(listed(rows))
         return {**raw, "content": [*(raw.get("content") or ()), {"type": "text", "text": said}]}
 

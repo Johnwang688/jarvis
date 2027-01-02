@@ -350,6 +350,18 @@ class Counting(unittest.TestCase):
         self.path.write_text('{"2026-01-01": -5, "2026-01-02": 7, "2026-01-05": 9}')
         self.assertEqual((self.usage().seconds, self.usage().problem()), (9, None))     # today's own row is fine
 
+    def test_a_damaged_day_that_he_mended_counts_as_mended(self):
+        self.path.parent.mkdir()
+        self.path.write_text("{")
+        usage = self.usage()
+        self.assertIn("damaged", usage.problem())
+        self.path.unlink()
+        self.path.mkdir()               # a file that can't be read, for a moment
+        self.assertIsNotNone(usage.problem())
+        self.path.rmdir()
+        self.path.write_text('{"2026-01-05": 30}')
+        self.assertEqual((usage.problem(), usage.seconds), (None, 30))
+
     def test_the_owner_can_open_a_damaged_day_by_deleting_the_file(self):
         self.path.parent.mkdir()
         self.path.write_text("{")

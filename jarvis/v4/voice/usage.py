@@ -114,6 +114,8 @@ class Usage:
                 self._read = False
                 return
         for day, seconds in counted_here.items():
+            if seconds is None:     # it was damaged before. What the file says now counts
+                continue
             days[day] = None if days.get(day, 0) is None else days.get(day, 0) + seconds
         self._days, self._read, self._saved = days, True, False       # the first check tries whether it can be saved
         if not whole:

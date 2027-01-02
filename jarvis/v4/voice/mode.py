@@ -284,7 +284,7 @@ class VoiceMode:
 
     def context(self, window: str, *more: str) -> str:
         """What the desk may need to understand a request: where the owner is, and what was just said."""
-        rows = [f"{'Owner' if row['who'] == 'you' else 'Jarvis'}: {row['text'][:300]}"
+        rows = [f"{'Owner' if row['who'] == 'you' else 'Jarvis'}: {' '.join(row['text'].split())[:300]}"
                 for row in self.service.hub.get("transcript")[-6:]]
         talk = ["Said just before, some of it already dealt with:\n" + "\n".join(rows)] if rows else []
         return "\n\n".join(part for part in (window, *more, *talk) if part)

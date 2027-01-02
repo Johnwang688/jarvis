@@ -289,6 +289,19 @@ def _log_reason(settings: cfg.Settings) -> str | None:
     return clean(ours[-1]) if ours and ours[-1] else None
 
 
+def _apart(command: list, env: dict) -> list:
+    """The same command in a group of its own, where this PC's systemd can do that.
+
+    A T3 thread ends everything in its group a while after its turn. A service that was started from one must live on.
+    """
+    scope = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--expand-environment=no", "--"]
+    try:
+        works = subprocess.run([*scope, "true"], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+        return [*scope, *command] if works.returncode == 0 else command
+    except (OSError, subprocess.SubprocessError):
+        return command
+
+
 def start(args) -> int:
     try:
         settings = cfg.from_env(model=args.model, effort=args.effort)
@@ -314,11 +327,12 @@ def start(args) -> int:
     extra.update(JARVIS_V4_DIR=str(settings.data_dir), JARVIS_V4_LINK=str(settings.link_file),
                  JARVIS_V4_CONNECTOR=settings.connector_url,
                  PYTHONPATH=os.pathsep.join(filter(None, (str(ROOT), os.environ.get("PYTHONPATH")))))
+    env = _job_env("v4", False, extra)
     try:
         child = subprocess.Popen(
-            [sys.executable, "-m", "jarvis", "v4", "serve", "--model", settings.model, "--effort", settings.effort],
-            cwd=ROOT, env=_job_env("v4", False, extra), stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-            start_new_session=True)
+            _apart([sys.executable, "-m", "jarvis", "v4", "serve", "--model", settings.model,
+                    "--effort", settings.effort], env),
+            cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
     finally:
         os.close(log)
     deadline = time.monotonic() + START_WAIT_S

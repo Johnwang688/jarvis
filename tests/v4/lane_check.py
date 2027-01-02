@@ -515,7 +515,7 @@ class Again(Case):
         await self.start(cancel_with_queue)
         self.one(await self.say(), "reply")
         self.assertEqual(len(self.fake.named("screenshot")), 1)
-        self.assertEqual([call["name"] for call in self.fake.calls], ["click", "screenshot", "list_windows"])
+        self.assertEqual([call["name"] for call in self.fake.calls], ["click", "screenshot", "list_windows", "list_windows"])
 
     async def test_pc_busy_timeout_disallows_a_later_step_in_that_request(self):
         self.settings = replace(self.settings, action_settle_s=0.1, pc_wait_s=0.2)
