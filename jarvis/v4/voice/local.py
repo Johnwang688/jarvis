@@ -185,7 +185,10 @@ class Ear:
         self._local.host.post(self._local.was_played, sentence)
 
     def action(self, do: str, ident: str):
-        self._local.host.action(do, ident)
+        if do == "forget":
+            self._local.voice.forget()
+        else:
+            self._local.host.action(do, ident)
 
     def on_event(self, kind: str, **fields):
         self._on_event(kind, **fields)

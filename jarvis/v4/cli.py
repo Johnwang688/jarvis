@@ -661,7 +661,7 @@ def _more_commands(sub) -> None:
     custom.add_argument("--name", default="Jarvis")
     custom.set_defaults(run=voice_custom)
     talk = parts.add_parser("talk-key", help="the key you hold to talk")
-    talk.add_argument("key", choices=("right-ctrl", "right-alt"))
+    talk.add_argument("key", choices=("right-ctrl", "right-alt", "left-ctrl-alt"))
     talk.set_defaults(run=voice_talk_key)
     limit = parts.add_parser("limit", help="the most cloud voice may cost in a day")
     limit.add_argument("usd", type=float, metavar="USD")

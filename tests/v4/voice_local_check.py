@@ -106,6 +106,20 @@ class LocalCase(Case):
 
 
 class Talking(LocalCase):
+    async def test_a_hold_that_became_a_shortcut_is_forgotten(self):
+        self.ears.line = "Close this window."
+        self.link.session.key(True)
+        for _ in range(60):
+            self.link.session.feed(FRAME, FRAME)
+            await asyncio.sleep(0)
+        await self.until(lambda: self.hub("state") == "listening", "the key")
+        self.link.session.action("forget", "key")
+        self.link.session.key(False)            # as the pop-up sends it
+        await self.until(lambda: self.hub("state") == "ready", "the rest")
+        await asyncio.sleep(0.3)
+        self.assertEqual((self.service.desk.asked, self.link.of("heard"), self.lines()), ([], [], []))
+        self.assertEqual((await self.ask("Zoom in on the chart.")).text, "Zoom in on the chart.")
+
     async def test_a_request_goes_to_the_desk_and_its_answer_is_spoken(self):
         task = await self.ask("Zoom in on the chart.")
         self.assertEqual((task.text, task.via), ("Zoom in on the chart.", "voice"))

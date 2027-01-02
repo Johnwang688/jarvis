@@ -229,6 +229,7 @@ class Commands(unittest.TestCase):
                  (("voice", "allow-cloud", "--off"), {"op": "settings", "cloudAllowed": False}),
                  (("voice", "limit", "3.5"), {"op": "settings", "usdLimit": 3.5}),
                  (("voice", "talk-key", "right-alt"), {"op": "settings", "talkKey": "right-alt"}),
+                 (("voice", "talk-key", "left-ctrl-alt"), {"op": "settings", "talkKey": "left-ctrl-alt"}),
                  (("cancel", "J1"), {"op": "stop", "id": "J1"}),
                  (("steer", "T4", "keep", "the", "font"), {"op": "steer", "id": "T4", "text": "keep the font"})]
         self.serve(*[answer("Fine.") for _ in cases])

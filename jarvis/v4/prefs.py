@@ -17,7 +17,8 @@ MANAGERS = {
                "efforts": ["low", "medium", "high"]},
     "codex": {"models": ["gpt-6.2-sol", "gpt-6.3-astra"], "efforts": ["low", "medium", "high"]},
 }
-TALK_KEYS = {"right-ctrl": "Right Ctrl", "right-alt": "Right Alt"}     # as the voice helper on the PC knows them
+# As the voice helper on the PC knows them.
+TALK_KEYS = {"right-ctrl": "Right Ctrl", "right-alt": "Right Alt", "left-ctrl-alt": "left Ctrl+Alt"}
 DEFAULTS = {"managerProvider": "claude", "managerModel": "claude-opus-5-6", "managerEffort": "high",
             "cloudAllowed": False, "voiceId": "", "voiceDescription": "", "usdLimit": 2.0, "idleMinutes": 5,
             "talkKey": "right-ctrl"}

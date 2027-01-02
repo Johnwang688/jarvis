@@ -611,6 +611,98 @@ class TestKey(unittest.TestCase):
         down.add(key.RIGHT_ALT)     # held since before the helper began: its end must get through, or it stays stuck
         self.assertFalse(key.kept(key.RIGHT_ALT, 0, 0x105, key.RIGHT_ALT, down.__contains__))
 
+    def chord(self):
+        """Left Ctrl+Alt on a made-up keyboard: (what Jarvis heard, press, let go, wait, what Windows counts as down)."""
+        heard, down, now = [], set(), [0.0]
+        hook = SimpleNamespace(is_down=down.__contains__, settle=lambda: heard.append("settled"))
+        talk = key.TalkKey(heard.append, hook=hook, clock=lambda: now[0], talk=key.LEFT_BOTH,
+                           on_forget=lambda: heard.append("forget"))
+
+        def event(code, message, change):
+            talk.enqueue(code, 0, message)
+            change(code)
+            talk.drain()
+
+        def wait(seconds):
+            now[0] += seconds
+            talk.drain()
+
+        return (heard, lambda code: event(code, 0x104, down.add), lambda code: event(code, 0x105, down.discard), wait, down)
+
+    def test_two_keys_together_talk_in_any_order_and_either_ends_it(self):
+        for first, second in ((key.LEFT_CTRL, key.LEFT_ALT), (key.LEFT_ALT, key.LEFT_CTRL)):
+            for last in (first, second):
+                with self.subTest(first=first, last=last):
+                    heard, press, let_go, wait, _ = self.chord()
+                    press(first)
+                    wait(1)
+                    self.assertEqual(heard, [])
+                    press(second)
+                    press(second)       # a held key repeats
+                    wait(0.24)
+                    self.assertEqual(heard, ["settled"])
+                    wait(0.01)
+                    wait(3)
+                    let_go(last)
+                    self.assertEqual(heard, ["settled", True, False])
+                    let_go(first if last == second else second)
+                    self.assertEqual(heard, ["settled", True, False])
+
+    def test_a_tap_of_the_two_keys_does_nothing(self):
+        heard, press, let_go, wait, _ = self.chord()
+        for _ in range(3):
+            press(key.LEFT_CTRL), press(key.LEFT_ALT), wait(0.2), let_go(key.LEFT_ALT), let_go(key.LEFT_CTRL), wait(0.05)
+        wait(1)
+        self.assertEqual(heard, ["settled"] * 3)
+
+    def test_a_third_key_calls_it_off(self):
+        for held, expected in ((0.1, ["settled"]), (1, ["settled", True, "forget"])):
+            with self.subTest(held=held):
+                heard, press, let_go, wait, _ = self.chord()
+                press(key.LEFT_CTRL), press(key.LEFT_ALT), wait(held)
+                press(0x54), wait(1), let_go(0x54), wait(1)
+                let_go(key.LEFT_ALT), let_go(key.LEFT_CTRL), wait(1)
+                self.assertEqual(heard, expected)
+                press(key.LEFT_ALT), press(key.LEFT_CTRL), wait(1)      # and the next time works again
+                self.assertEqual(heard, [*expected, "settled", True])
+
+    def test_the_two_keys_after_another_one_are_a_shortcut(self):
+        heard, press, _, wait, _ = self.chord()
+        press(0xA0), press(key.LEFT_CTRL), press(key.LEFT_ALT), wait(1)
+        self.assertEqual(heard, [])
+
+    def test_right_hand_keys_are_not_the_two_keys(self):
+        # Some layouts send Right Alt as left Ctrl and Right Alt.
+        for codes in ((key.LEFT_CTRL, key.RIGHT_ALT), (key.RIGHT_CTRL, key.LEFT_ALT), (key.RIGHT_CTRL, key.RIGHT_ALT),
+                      (key.LEFT_CTRL, key.RIGHT_ALT, key.LEFT_ALT), (key.RIGHT_ALT,), (key.RIGHT_CTRL,)):
+            with self.subTest(codes=codes):
+                heard, press, let_go, wait, _ = self.chord()
+                for code in codes:
+                    press(code)
+                wait(1)
+                for code in codes:
+                    let_go(code)
+                wait(1)
+                self.assertEqual(heard, [])
+
+    def test_keys_let_go_where_the_hook_cannot_see_call_it_off(self):
+        heard, press, _, wait, down = self.chord()
+        press(key.LEFT_CTRL), press(key.LEFT_ALT), wait(1)
+        down.clear()                # Ctrl+Alt+Del: the rest happens on another desktop
+        wait(0.02)
+        self.assertEqual(heard, ["settled", True, "forget"])
+        press(key.LEFT_CTRL), press(key.LEFT_ALT), wait(1)
+        self.assertEqual(heard[3:], ["settled", True])
+
+    def test_the_two_keys_reach_every_app(self):
+        for code in (key.LEFT_CTRL, key.LEFT_ALT, key.RIGHT_ALT, key.RIGHT_CTRL, 0x54):
+            self.assertFalse(key.kept(code, 0, 0x104, key.LEFT_BOTH, lambda _key: False))
+
+    def test_a_long_hold_of_the_two_keys_ends_by_itself(self):
+        heard, press, _, wait, _ = self.chord()
+        press(key.LEFT_CTRL), press(key.LEFT_ALT), wait(1), wait(key.HOLD_SECONDS)
+        self.assertEqual(heard, ["settled", True, False])
+
     def test_fake_hook_runs_on_the_worker_and_is_closed(self):
         changes, closed = Queue(), threading.Event()
 

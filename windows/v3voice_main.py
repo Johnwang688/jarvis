@@ -177,7 +177,8 @@ class Helper:
                                  on_drop=self._log_click_drop, **position_options)
         self._popup.on_action = self._action
         self._key = make_key(self._on_key, on_error=self._device_error,
-                             on_double=lambda: self._action("open", "hud"), talk=talk)
+                             on_double=lambda: self._action("open", "hud"), on_forget=self._forget_key,
+                             talk=talk)
 
     def run(self):
         self._logger.info("Voice helper started.")
@@ -513,6 +514,12 @@ class Helper:
                 if down and (self._sentences or self._playback.playing):
                     self._interrupt_sentences()
                     self._playback.flush()
+
+    def _forget_key(self):
+        """He went on to a shortcut, so what the microphone took in meanwhile isn't meant for Jarvis."""
+        self._client.discard_capture()
+        self._action("forget", "key")
+        self._on_key(False)
 
     def _played(self, index):
         with self._lock:

@@ -13,7 +13,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests" / "v3"))
@@ -431,6 +431,18 @@ class Leaving(unittest.TestCase):
             self.assertIn("Right Alt", drawing.MIC_OFF_TEXT)
             until(lambda: seen.ended, 4)
 
+    def test_the_helper_takes_the_two_left_keys(self):
+        self.addCleanup(drawing.name_talk_key, "Right Ctrl")
+        voice = self.link(port=self.closed_port(), talk_key="left-ctrl-alt")
+        said = self.launched(voice)
+        voice.close()
+        with patch.object(client, "GIVE_UP_S", 1):
+            seen = self.start_on_pc(said)
+            self.assertEqual(seen.made_key.call_args.kwargs["talk"], key.LEFT_BOTH)
+            self.assertEqual(seen.made_key.call_args.kwargs["on_forget"], seen.helper._forget_key)
+            self.assertIn("left Ctrl+Alt", drawing.RESTING_TEXT)
+            until(lambda: seen.ended, 4)
+
     def test_both_sides_know_the_same_talk_keys(self):
         self.assertEqual({name: label for name, (_, label) in key.KEYS.items()}, prefs.TALK_KEYS)
 
@@ -642,6 +654,14 @@ class Helper(unittest.TestCase):
         self.helper._capture, self.helper._playback = Mock(corrections=(0, 0), dropped_frames=0), Mock()
         self.helper._disconnect()
         self.assertEqual((self.shown[-1].kind, self.shown[-1].jobs, self.shown[-1].asks), ("hidden", (), ()))
+
+    def test_a_hold_that_became_a_shortcut_is_called_off_before_it_ends(self):
+        self.helper._on_key(True)
+        self.helper._client.reset_mock()
+        self.helper._forget_key()
+        self.assertEqual(self.helper._client.mock_calls,
+                         [call.discard_capture(), call.send(wire.ACTION, {"do": "forget", "id": "key"}),
+                          call.send(wire.KEY, False)])
 
     def test_a_hint_replaces_only_the_wake_word_line(self):
         self.helper._event({"kind": "state", "state": "resting"})

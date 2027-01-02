@@ -17,7 +17,7 @@ MUTE_SUPPORT = {"kind": "notice", "title": "", "text": "", "helper_action": "mut
 PANEL_SUPPORT = {"kind": "notice", "title": "", "text": "", "helper_action": "panel_supported"}
 PANEL_JOBS, PANEL_APPROVALS, PANEL_TITLE, PANEL_SUMMARY, PANEL_HINT = 3, 1, 60, 160, 48
 JOB_STATES = ("waiting", "starting", "running", "needs-you", "finished", "failed", "stopped", "unknown")
-ACTIONS = ("open", "withdraw", "stop")
+ACTIONS = ("open", "withdraw", "stop", "forget")     # the last is the hold of the talk key, called off
 _ACTION_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 FIRST, LAST = 1, 2
 MAX_LINE = MAX_CONTROL = 4096
