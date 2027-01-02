@@ -10,6 +10,21 @@ SEVERAL = "More than one request is running, so this stopped none of them. Ask h
 LOG = logging.getLogger(__name__)
 
 
+class Why(str):
+    """A whole explanation for the terminal and the page, and a `short` one for the pop-up, which has two lines."""
+
+    def __new__(cls, text: str, short: str):
+        why = super().__new__(cls, text)
+        why.short = short
+        return why
+
+    def __reduce__(self):
+        return str, (str(self),)        # a copy is plain text
+
+
+TURNED_OFF = "Voice was turned off again before it had started."
+
+
 def spawn(jobs: set, work) -> asyncio.Task:
     """Run this next to everything else. `jobs` holds it until it ends, and a failure is logged without its words."""
     def ended(job):

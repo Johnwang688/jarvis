@@ -27,6 +27,7 @@ from jarvis.v4.outbox import Outbox
 from jarvis.v4.pc import Pc
 from jarvis.v4.prefs import ENGINES, MANAGERS, Prefs, read_key
 from jarvis.v4.state import Hub
+from jarvis.v4.voice import TURNED_OFF
 
 LOG = logging.getLogger("jarvis.v4")
 FIELDS = {"id", "startedAt", "kind", "input", "model", "session", "outcome", *records._TIMES, *records._COUNTS}
@@ -435,14 +436,15 @@ class Service:
         self._settings_row()
         self._read_projects()
         problem = await voice.start(engine)
-        if problem and engine == "cloud":       # he is not left without a voice because GPT-Live can't run
+        if problem and engine == "cloud" and problem != TURNED_OFF:
+            # He is not left without a voice because GPT-Live can't run.
             problem = f"{problem} {await voice.stay_local()}"
         if problem:
             raise Refused(problem)
         if engine is not None:
             self.prefs.update(voiceEngine=engine)
             self._settings_row()
-        return f"Voice is on: {ENGINES[self.hub.get('voice')['engine'] or 'local']}."
+        return f"Voice is on: {ENGINES[self.hub.get('voice')['engine'] or 'local']}. {voice.instead}".strip()
 
     async def _do_mute(self, mic: bool | None = None, speaker: bool | None = None) -> str:
         if mic is None and speaker is None:

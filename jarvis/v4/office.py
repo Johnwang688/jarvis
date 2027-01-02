@@ -111,6 +111,7 @@ class Reports:
     def __init__(self, hub, book: Book):
         self.hub, self.book = hub, book
         self._given, self._shown = set(), set()     # to a voice session; to a terminal
+        self._awaited = set()                       # the answers to what he asked by voice
         self._new = asyncio.Event()
 
     def publish(self) -> None:
@@ -119,6 +120,13 @@ class Reports:
 
     def unread(self) -> list[dict]:
         return [dict(row) for row in self.book.reports if not row["heard"]]
+
+    def await_(self, id: str) -> None:
+        self._awaited.add(id)
+
+    def awaited(self) -> bool:
+        """Whether he waits for one of the unread ones, as he would for an answer in a conversation."""
+        return any(row["id"] in self._awaited for row in self.unread())
 
     def known(self, id: str) -> bool:
         return any(row["id"] == id for row in self.book.reports)
@@ -557,6 +565,8 @@ class Office:
     def _report(self, job, kind: str, text: str, hand: Hand | None) -> None:
         row = self.book.report(job.id if job is not None else None, kind, text)
         self.book.keep()
+        if job is None and hand is not None and getattr(hand.origin, "via", None) == "voice":
+            self.reports.await_(row["id"])
         self.reports.publish()
         title = job.title if job is not None else "The manager"
         self._remember(f"(a report: {title}, {kind})", text)

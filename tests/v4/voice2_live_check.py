@@ -27,6 +27,9 @@ class Reports:
     def add(self, text, id=None):
         self.rows.append({"id": id or f"R{len(self.rows) + 1}", "job": "J1", "kind": "finished", "text": text, "heard": False})
 
+    def awaited(self):
+        return any(row["job"] is None for row in self.unread())
+
     def unread(self):
         return [row for row in self.rows if not row["heard"]]
 

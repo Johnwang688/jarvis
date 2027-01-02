@@ -112,8 +112,10 @@ manager are still cloud models, and the HUD says so.
 | | Cloud voice | Local voice |
 |---|---|---|
 | Microphone audio while he holds the talk key | OpenAI | stays here |
-| The words | OpenAI and Anthropic, and OpenAI again with a Codex manager | Anthropic, and OpenAI with a Codex manager |
-| Front app and title, with a request | the same models as the words | the same |
+| The words said to that voice | OpenAI and Anthropic | Anthropic, and OpenAI with a Codex manager |
+| Jarvis's answers and reports | OpenAI and Anthropic | Anthropic, and OpenAI with a Codex manager |
+| Tasks and threads: titles, states, questions | OpenAI and Anthropic | Anthropic, and OpenAI with a Codex manager |
+| Front app and title, with a request | Anthropic, and OpenAI with a Codex manager | the same |
 | A picture, when the desk takes one | Anthropic | Anthropic |
 
 ## Approvals

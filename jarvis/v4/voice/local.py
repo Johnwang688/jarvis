@@ -259,6 +259,10 @@ class Local:
     def wake(self) -> None:
         pass
 
+    def unfinished(self) -> tuple[list[str], list]:
+        """Answers that were never told, and the requests whose answers are still to come."""
+        return [], [task for task in self._brain._running.values() if task]
+
     def silence(self) -> None:
         self._brain.closed = True
         self.voice.stop()

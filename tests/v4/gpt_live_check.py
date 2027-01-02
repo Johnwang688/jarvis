@@ -14,7 +14,7 @@ from jarvis.v4 import prefs, service
 from jarvis.v4.brain import Result
 from jarvis.v4.prefs import write_key
 from jarvis.v4.voice import live as engine_module, timing
-from jarvis.v4.voice.live import BEFORE_FRAMES, HOLD_S, SLEPT_S, START_S, TAIL_FRAMES, TOO_LONG
+from jarvis.v4.voice.live import BEFORE_FRAMES, DROPPED, FRESH_S, HOLD_S, SAY_AGAIN, SLEPT_S, START_S, TAIL_FRAMES, TOO_LONG
 from voice_unit_check import Cloud, Quiet
 
 GPT = {"cloudAllowed": True, "talkKey": "left-ctrl-alt"}
@@ -109,12 +109,56 @@ class Switching(Live):
         self.assertIn("local voice is on instead", str(refused.exception))
         self.assertEqual((self.engine(), self.prefs.get()["voiceEngine"]), ("local", "local"))
 
-    async def test_a_chosen_gpt_live_that_cannot_start_says_so_in_the_popup(self):
+    async def test_a_chosen_gpt_live_that_cannot_start_says_so_everywhere(self):
         self.prefs.update(**GPT, voiceEngine="cloud")               # chosen before, and the key file is gone
-        self.assertIsNone(await self.voice.start(None))
-        await self.until(lambda: any("voice key" in fields.get("text", "") for _kind, fields in self.homes[0].shown),
-                         "the reason")
+        self.assertIn("voice key", await self.do())                 # the terminal
+        await self.until(lambda: self.homes[0].shown, "the reason")
+        self.assertEqual(self.homes[0].shown, [("notice", {"title": "Stopped", "text":
+                                                "GPT-Live needs an OpenAI key. The local voice is on."})])
+        self.assertIn("voice key", self.service.hub.get("transcript")[-1]["text"])      # the page
         self.assertEqual(self.engine(), "local")
+
+    async def test_an_off_during_the_start_turns_nothing_else_on(self):
+        self.prefs.update(**GPT)
+        write_key(self.settings, KEY)
+        build, going = self.voice._build, asyncio.Event()
+
+        async def slow(kind):
+            going.set()
+            await asyncio.sleep(0.2)
+            return await build(kind)
+
+        with patch.object(self.voice, "_build", slow):
+            start = asyncio.ensure_future(self.do(engine="cloud"))
+            await going.wait()
+            await self.voice.stop()
+            with self.assertRaises(service.Refused) as refused:
+                await start
+        self.assertIn("turned off", str(refused.exception))
+        self.assertEqual((self.service.hub.get("voice")["on"], self.homes), (False, []))
+
+    async def test_a_switch_either_way_keeps_what_he_asked(self):
+        await self.on()
+        self.link.session.key(True)
+        peer = await self.ready()
+        self.link.session.key(False)
+        task = await self.ask(peer, "Fill in the form.")
+        self.assertIsNone(await self.voice.start("local"))
+        task.done.set_result(Result("done", "The form is filled in."))
+        await self.until(lambda: self.homes[-1].said, "the answer")
+        self.assertEqual(self.homes[-1].said, ["The form is filled in."])
+
+        later = asyncio.get_running_loop().create_future()
+        self.homes[-1].unfinished = lambda: ([], [SimpleNamespace(done=later)])
+        self.assertIsNone(await self.voice.start("cloud"))
+        self.link.session.key(True)
+        peer = await self.ready(2)
+        self.link.session.key(False)
+        later.set_result(Result("done", "Said to the local voice."))
+        lines = lambda: [row["text"] for row in self.service.hub.get("transcript")]
+        await self.until(lambda: "Said to the local voice." in lines(), "the answer on the page")
+        await asyncio.sleep(0.1)
+        self.assertNotIn("Said to the local voice.", str(peer.events))      # OpenAI never gets that one
 
 
 class Holding(Live):
@@ -175,6 +219,26 @@ class Holding(Live):
         self.link.session.key(False)
         await self.until(lambda: self.heard(peer)[:2] == [1, 2], "the words of a real hold")
         self.assertNotIn(9, self.heard(peer))
+
+    async def test_sound_from_before_a_break_of_the_microphone_stays_here(self):
+        await self.on()
+        self.feed(*[9] * 10)
+        await asyncio.sleep(FRESH_S + 0.1)          # muted, or the pop-up started anew
+        self.feed(1)
+        self.link.session.key(True)
+        self.feed(2)
+        peer = await self.ready()
+        self.link.session.key(False)
+        await self.until(lambda: self.heard(peer)[:2] == [1, 2], "the sound")
+        self.assertNotIn(9, self.heard(peer))
+
+    async def test_a_tap_is_not_timed(self):
+        await self.on(talkKey="right-ctrl")
+        self.link.session.key(True)
+        self.link.session.key(False)
+        await asyncio.sleep(0.05)
+        self.voice.timing.sound(self.clock())       # a report that is read aloud
+        self.assertEqual(timing.read(self.settings.voice_times_file), [])
 
     async def test_a_shortcut_takes_back_a_connection_that_is_not_there_yet(self):
         await self.on()
@@ -263,6 +327,16 @@ class Costing(Open):
         await self.rest(peer)
         await self.open(2)
         await self.until(lambda: self.cost() == (15, 0.0125, 75, 0.0625), "the next one")
+
+    async def test_the_cost_runs_on_between_openais_totals(self):
+        await self.on()
+        await self.open()
+        self.clock.ahead += 8
+        await asyncio.sleep(0.1)
+        self.clock.ahead += 8
+        await asyncio.sleep(0.1)
+        self.clock.ahead += 8
+        await self.until(lambda: 24 <= self.cost()[0] < 30 and self.cost()[0] == self.cost()[2], "the running cost")
 
     async def test_it_closes_after_the_quiet_seconds_and_knows_what_was_said(self):
         await self.on(idleSeconds=10)
@@ -393,6 +467,9 @@ class Falling(Open):
     def told(self):
         return [fields["text"] for home in self.homes for kind, fields in home.shown if kind == "notice"]
 
+    def page(self):
+        return self.service.hub.get("transcript")[-1]["text"]
+
     async def test_every_refusal_is_plain_words_and_one_try(self):
         for status, code, words in ((401, "invalid_api_key", "refused the key"), (403, "", "refused the key"),
                                     (429, "credit_balance_exhausted", "out of credit"),
@@ -406,8 +483,11 @@ class Falling(Open):
                 await self.on()
                 self.link.session.key(True)
                 await self.until(lambda: self.engine() == "local" and self.told(), "the local voice")
-                self.assertIn(words, self.told()[0])
-                self.assertIn("The local voice took over.", self.told()[0])
+                self.assertIn(words, self.page())
+                self.assertIn("The local voice took over.", self.page())
+                self.assertEqual(len(self.told()), 1)
+                self.assertLessEqual(len(self.told()[0]), 75)           # the pop-up has two lines
+                self.assertIn("The local voice is on.", self.told()[0])
                 await asyncio.sleep(0.1)
                 self.assertEqual((self.live.refused, self.cost()[2]), (1, 0))
                 self.assertNotIn("secret text", str(self.service.hub.snapshot()))
@@ -419,8 +499,8 @@ class Falling(Open):
         self.link.session.key(True)
         await self.until(lambda: self.engine() == "local" and self.told(), "the local voice", timeout=8)
         self.assertEqual(self.live.refused, 3)
-        self.assertIn("can't be reached", self.told()[0])
-        self.assertIn("voice gpt-live", self.told()[0])
+        self.assertEqual(self.told()[0], "GPT-Live can't be reached. Say that again. The local voice is on.")
+        self.assertIn("voice gpt-live", self.page())
 
     async def test_credit_that_runs_out_in_the_middle_loses_no_answer(self):
         await self.on()
@@ -437,6 +517,9 @@ class Falling(Open):
     async def test_a_line_lost_while_nobody_talks_is_not_opened_again(self):
         await self.on()
         peer = await self.open()
+        peer.says("Good morning.")
+        await self.until(lambda: self.link.audio and not self.voice._engine.player.active, "the end of the speech")
+        await asyncio.sleep(0.3)            # before the clock moves, so that its last sound is in the past
         self.clock.ahead += 8
         await asyncio.sleep(0.15)
         peer.drop()
@@ -444,6 +527,83 @@ class Falling(Open):
         await asyncio.sleep(1)
         self.assertEqual((len(self.live.peers), self.engine(), self.state()), (1, "cloud", "ready"))
         await self.open(2)
+
+    async def test_a_question_lost_with_the_line_is_not_lost_in_silence(self):
+        await self.on()
+        peer = await self.open()
+        peer.heard("What is on my screen?")
+        await self.until(lambda: self.service.hub.get("transcript"), "the words")
+        await asyncio.sleep(0.05)
+        self.clock.ahead += 8                   # longer than a pause, and nobody took it on
+        await asyncio.sleep(0.15)
+        peer.drop()
+        peer = await self.ready(2)
+        await self.until(lambda: self.notes_to(peer), "the note")
+        self.assertEqual(self.notes_to(peer), [DROPPED])
+        peer.says("The line dropped. Say it again, please.")
+        await self.until(lambda: self.link.audio and not self.voice._engine.player.active, "the end of the speech")
+        peer.drop()
+        peer = await self.ready(3)
+        await asyncio.sleep(0.1)
+        self.assertEqual(self.notes_to(peer), [])
+
+    async def test_an_answer_on_a_dying_line_is_told_on_the_next(self):
+        await self.on()
+        self.live.deaf = True                   # it confirms nothing, like a line that is already dead
+        peer = await self.open()
+        task = await self.ask(peer, "Fill in the form.")
+        task.done.set_result(Result("done", "The form is filled in."))
+        await self.until(lambda: self.notes_to(peer), "the answer")
+        self.live.deaf = False
+        peer.drop()
+        peer = await self.ready(2)
+        await self.until(lambda: self.notes_to(peer), "the answer again")
+        self.assertEqual(self.notes_to(peer), ["The form is filled in."])
+        await self.until(lambda: not self.voice._engine._sent, "the receipt")
+        peer.drop()
+        peer = await self.ready(3)
+        await asyncio.sleep(0.1)
+        self.assertEqual([note for note in self.notes_to(peer) if note != DROPPED], [])     # confirmed, so not twice
+
+    async def test_half_a_hand_over_is_told_to_him_and_not_to_a_model(self):
+        await self.on()
+        peer, gate, window = await self.open(), asyncio.Event(), self.voice.window
+
+        async def slow():
+            await gate.wait()
+            return await window()
+
+        with patch.object(self.voice, "window", slow):
+            peer.heard("Delete the")
+            peer.delegate("item_1")
+            await self.until(lambda: self.voice._engine._handing, "the hand-over")
+            self.assertIsNone(await self.voice.start("local"))
+            gate.set()
+        self.assertEqual((self.homes[-1].said, self.service.desk.asked), ([SAY_AGAIN], []))
+
+    async def test_words_he_typed_go_to_no_one_else(self):
+        await self.on()
+        peer = await self.open()
+        await self.ask(peer, "Open the chart.")
+        self.service.hub.set("tasks", [*self.service.hub.get("tasks"),
+                                       {"id": "T98", "state": "working", "text": "Open the chart."},
+                                       {"id": "T99", "state": "working", "text": "A typed secret."}])
+        self.clock.ahead += 6
+        notes = await self.until(lambda: " ".join(self.notes_to(peer, "thinking")), "the work")
+        self.assertIn("T99 another request", notes)
+        self.assertNotIn("typed secret", str(peer.events))
+
+    async def test_a_lock_also_ends_the_trying(self):
+        await self.on()
+        peer = await self.open()
+        peer.heard("What is on my screen?")
+        await self.until(lambda: self.service.hub.get("transcript"), "the words")
+        peer.drop()
+        await self.until(lambda: self.voice._engine._retry is not None, "the next try")
+        self.voice.action("away", "")
+        await self.until(lambda: self.voice._engine._retry is None, "the end")
+        await asyncio.sleep(0.8)
+        self.assertEqual((len(self.live.peers), self.service.awareness.on), (1, False))
 
 
 if __name__ == "__main__":

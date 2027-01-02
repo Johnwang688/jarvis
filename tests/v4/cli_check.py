@@ -346,7 +346,8 @@ class Commands(unittest.TestCase):
     def test_cloud_voice_needs_a_typed_yes_after_the_notice(self):
         state = {"settings": {"cloudAllowed": False, "idleSeconds": 45, "usdLimit": 0.5}}
         self.serve(*[answer(state=state)] * 2, answer("Saved."), *[answer(state=state)] * 2, answer("Saved."),
-                   answer("Voice is on: GPT-Live."), answer(state={"settings": {"cloudAllowed": True}}), answer("On."))
+                   answer("Voice is on: GPT-Live."), answer(state={"settings": {"cloudAllowed": True}}), answer("On."),
+                   answer(state={"settings": {**state["settings"], "openMic": True}}))
         code, out, _ = self.run_here("voice", "allow-cloud", typed="y")
         self.assertEqual((code, self.requests), (1, [{"op": "state"}]))
         for words in ("OpenAI", "Claude", "$0.05", "45 quiet seconds", "$0.50 a day", "15 seconds", "0.4 seconds"):
@@ -355,9 +356,11 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.requests[2:], [{"op": "settings", "cloudAllowed": True}])
         code, out, _ = self.run_here("voice", "gpt-live", typed="yes")      # asks the first time
         self.assertEqual((code, self.requests[-1]), (0, {"op": "voice", "on": True, "engine": "cloud"}))
-        self.assertIn("goes to OpenAI", out)
+        for words in ("To OpenAI:", "while you hold", "answers and reports", "tasks and threads", "Codex"):
+            self.assertIn(words, out)
         code, out, _ = self.run_here("voice", "gpt-live", typed=None)       # and never again
         self.assertEqual((code, out), (0, "On.\n"))
+        self.assertIn("ALL THE TIME", self.run_here("voice", "allow-cloud", typed="no")[1])
 
     def test_voices_cost_and_times_are_shown(self):
         state = {"settings": {"voice": "stone", "voiceId": ""},

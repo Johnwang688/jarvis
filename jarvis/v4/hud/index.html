@@ -34,7 +34,7 @@
     <button id="hush">Stop talking</button>
   </div>
   <div class="row hint">
-    <p class="muted">Hold your talk key. Double-tap for this window.</p>
+    <p class="muted">Hold your talk key. Double-tap Right Ctrl or Alt for this window.</p>
     <button id="want" class="want" hidden></button>
     <p id="toast" class="toast" role="status"></p>
   </div>
@@ -67,16 +67,16 @@
         <p class="said" role="status"></p>
       </form>
       <div class="group">
-        <h3>Cloud voice</h3>
+        <h3>GPT-Live</h3>
         <p class="muted" id="cloud-state"></p>
         <p>What goes where:</p>
         <dl>
-          <dt>Your microphone, while you hold the talk key</dt><dd>Cloud: OpenAI. Local: stays on this PC.</dd>
-          <dt>The words</dt><dd>Cloud: OpenAI and Anthropic. Local: Anthropic. A Codex manager also sends them to OpenAI.</dd>
-          <dt>The front window's app and title, with a request</dt><dd>The same models as the words.</dd>
+          <dt>Your microphone, while you hold the talk key</dt><dd>GPT-Live: OpenAI. Local: stays on this PC.</dd>
+          <dt>The words, answers, reports and task list</dt><dd>GPT-Live: OpenAI, Anthropic. Local: Anthropic. Codex manager: also OpenAI.</dd>
+          <dt>The front window's app and title, with a request</dt><dd>Anthropic. Codex manager: also OpenAI.</dd>
           <dt>A screenshot, when Jarvis takes one</dt><dd>Anthropic.</dd>
         </dl>
-        <button id="cloud">Allow cloud voice</button>
+        <button id="cloud">Don't allow it</button>
         <p class="said" role="status"></p>
       </div>
       <form id="voice-form" class="group">

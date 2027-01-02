@@ -60,7 +60,7 @@ class Prefs:
             if "voiceEngine" not in data and data.get("usdLimit") == _OLD_LIMIT:
                 del data["usdLimit"]        # nobody chose it
             return _checked({key: data.get(key, value) for key, value in DEFAULTS.items()})
-        except (OSError, ValueError, AttributeError, RecursionError):
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError):
             return dict(DEFAULTS)
 
 

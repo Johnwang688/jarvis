@@ -529,13 +529,13 @@ function renderManager() {
 function renderSettings() {
   const { settings, voice } = state;
   renderManager();
-  put($("cloud"), settings.cloudAllowed ? "Turn cloud voice off" : "Allow cloud voice");
-  put($("cloud-state"), [settings.cloudAllowed ? "Cloud voice is allowed." : "Cloud voice is off.",
+  put($("cloud-state"), [!settings.cloudAllowed ? "Not allowed. To allow it: `jarvis v4 voice gpt-live` in a terminal."
+    : voice.engine === "cloud" ? "It is your voice now." : "Allowed.",
     settings.keySet ? "" : "No OpenAI key yet: run `jarvis v4 voice key` in a terminal.",
     settings.localReady === false ? "Local voice isn't installed." : "",
     voice.on && voice.engine === "local" ? "Your voice is processed on this PC. The words still go to cloud models." : "",
   ].filter(Boolean).join(" "));
-  able($("cloud"), "cloudAllowed" in settings);
+  able($("cloud"), !!settings.cloudAllowed);
   for (const id of FIELDS) {
     if (!dirty.has(id) && focused() !== $(id)) $(id).value = settings[id] ?? "";
   }
@@ -668,7 +668,7 @@ press("bar-mic", flipMic, "toast");
 press("speaker", () => ({ op: "mute", speaker: !state.voice.speakerMuted }));
 press("hush", () => ({ op: "hush" }));
 on($("cloud"), "click", ({ target }) =>
-  send({ op: "settings", cloudAllowed: !state.settings.cloudAllowed }, target, target.nextElementSibling));
+  send({ op: "settings", cloudAllowed: false }, target, target.nextElementSibling));
 
 sends($("composer"), $("words"), $("words-said"), { op: "say" });
 

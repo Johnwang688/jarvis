@@ -167,6 +167,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._say(403, "The page can't do that.")
         if not set(body) <= FIELDS:
             return self._say(400, "That command has a field the page doesn't send.")
+        if body.get("cloudAllowed") is True:        # the terminal says what it sends and costs, and asks for a yes
+            return self._say(403, "Run `jarvis v4 voice gpt-live` in a terminal to allow that.")
         status, answer = self.server.web.command(op, body)
         self._send(status, json.dumps(answer).encode())
 

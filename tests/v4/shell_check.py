@@ -66,7 +66,7 @@ class Preferences(Folder):
 
     def test_a_bad_file_means_the_defaults(self):
         path = self.base / "prefs.json"
-        for content in ("{", "[]", json.dumps({"cloudAllowed": True, "usdLimit": 900}), "\xff"):
+        for content in ("{", "[]", "5", "null", "true", json.dumps({"cloudAllowed": True, "usdLimit": 900}), "\xff"):
             path.write_text(content)
             self.assertEqual(prefs.Prefs(path).get(), prefs.DEFAULTS, content)
 

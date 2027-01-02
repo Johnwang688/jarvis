@@ -21,6 +21,7 @@ class FakeLive:
         self.changed = Condition()
         self.peers, self.refused = [], 0
         self.start_error = None         # an `error` event to answer session.start with
+        self.deaf = False           # True: nothing that is appended gets confirmed
         self.no = None                  # (HTTP status, error code) to refuse every connection with
         self.slow = 0.0                 # seconds until a connection is there
 
@@ -183,7 +184,7 @@ class _Handler(BaseHTTPRequestHandler):
             peer.events.append(event)
         if kind == "session.start":
             peer.send("session.started", session={"id": "live_fixture", "status": "active", "expires_at": 1893456000})
-        elif kind in SPOKEN:
+        elif kind in SPOKEN and not self.live.deaf:
             peer.send(kind + "ed", client_event_id=event.get("event_id"), delegation_id=event.get("delegation_id"))
         elif kind == "session.close":
             peer.send("session.closed", usage={"type": "duration", "seconds": peer.seconds}, reason="client_request")

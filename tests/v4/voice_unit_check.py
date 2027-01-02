@@ -22,7 +22,7 @@ from fake_live import KEY
 from jarvis.v3.voice.link import VoiceLink
 from jarvis.v4.brain import Result
 from jarvis.v4.prefs import write_key
-from jarvis.v4.voice.live import (ASK_AGAIN, CLOSE_S, CUT, GAP_S, LINE_S, MIC_FRAMES, PAUSE_S, RATE, START_S, Outlet,
+from jarvis.v4.voice.live import (ASK_AGAIN, CLOSE_S, CUT, DROPPED, GAP_S, LINE_S, MIC_FRAMES, PAUSE_S, RATE, START_S, Outlet,
                                   Player, _refusal, fit)
 from jarvis.v4.voice.mode import VoiceMode
 from jarvis.v4.voice.usage import RESERVE_S, Usage
@@ -846,8 +846,8 @@ class Asking(Cloud):
         await self.until(lambda: len(self.live.peers) == 2 and self.state() == "ready", "a new connection")
         peer = self.live.peer
         peer.delegate("item_2")
-        await self.until(lambda: self.notes_to(peer), "a question")
-        self.assertEqual((self.notes_to(peer), self.service.desk.asked), ([ASK_AGAIN], []))
+        await self.until(lambda: len(self.notes_to(peer)) == 2, "a question")
+        self.assertEqual((self.notes_to(peer), self.service.desk.asked), ([DROPPED, ASK_AGAIN], []))
 
     async def test_a_connection_lost_during_a_hand_over_asks_again_instead_of_acting(self):
         peer = await self.go()
@@ -955,7 +955,7 @@ class Losing(Cloud):
         self.addCleanup(setattr, loop, "call_later", real)
         peer.drop()
         await self.until(lambda: self.state() == "error", "the end of trying")
-        self.assertEqual((delays, len(attempts)), ([0.5, 2], 2))
+        self.assertEqual((delays, len(attempts)), ([0.5, 1], 2))
         self.assertIn("can't be reached", self.note())
         self.assertFalse(self.service.awareness.on)
         engine._connect = works
@@ -1153,6 +1153,9 @@ class Quiet:
 
     def can_tell(self, *, asked=False):
         return False
+
+    def unfinished(self):
+        return [], []
 
     def _nothing(self, *_args, **_fields):
         pass
@@ -1708,7 +1711,7 @@ class RealLink(Cloud):
 
         self.service.hub.set("jobs", [{"id": "J1", "title": "Chart labels", "state": "running"}])
         await self.until(lambda: any(row["jobs"] for row in self.of("panel")), "the rows")
-        self.assertEqual(self.of("panel")[-1]["hint"], "Hold left Ctrl+Alt to talk")
+        self.assertEqual(self.of("panel")[-1]["hint"], "GPT-Live is open. Hold left Ctrl+Alt to talk")
         helper.send(wire.ACTION, {"do": "stop", "id": "J1"})
         await self.until(lambda: self.commands == [("stop", {"id": "J1"})], "the button")
 
