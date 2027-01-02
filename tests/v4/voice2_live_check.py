@@ -147,12 +147,24 @@ class Case(unittest.IsolatedAsyncioTestCase):
         self.fail(f"timed out waiting for {what}")
 
     async def go(self, **prefs):
-        self.prefs.update(cloudAllowed=True, **prefs)
+        """An open connection, as after a hold of the talk key. Most tests speak without holding it again."""
+        self.prefs.update(**{"cloudAllowed": True, "openMic": True, "talkKey": "left-ctrl-alt", **prefs})
         write_key(self.settings, KEY)
         self.assertIsNone(await self.voice.start("cloud"))
-        await self.until(lambda: self.live.peers and self.live.peer.of("session.start"), "the session")
-        await self.until(lambda: self.service.hub.get("voice")["state"] == "ready", "a ready voice")
+        await self.hold()
         return self.live.peer
+
+    async def hold(self):
+        """He holds the talk key until the connection is there."""
+        before = len(self.live.peers)
+        self.press(True)
+        await self.until(lambda: len(self.live.peers) > before and self.live.peer.of("session.start"), "the session")
+        await self.until(lambda: self.voice._engine._up(), "the connection")
+        self.press(False)
+        await self.until(lambda: self.service.hub.get("voice")["state"] == "ready", "a ready voice")
+
+    def press(self, down):
+        self.link.session.key(down)
 
     @property
     def link(self):
@@ -166,7 +178,7 @@ class Off(Case):
 
     async def test_cloud_voice_needs_its_own_yes_and_a_key(self):
         said = await self.voice.start("cloud")
-        self.assertIn("cloud", said.lower())
+        self.assertIn("gpt-live needs your yes", said.lower())
         self.prefs.update(cloudAllowed=True)
         said = await self.voice.start("cloud")
         self.assertIn("key", said.lower())
@@ -380,10 +392,11 @@ class Keeping(Case):
         self.prefs.update(cloudAllowed=True)
         write_key(self.settings, "fake-wrong-key")
         await self.voice.start("cloud")
+        self.link.session.key(True)
         await self.until(lambda: "key" in self.service.hub.get("voice")["note"].lower(), "the reason")
         refused = self.live.refused
         await asyncio.sleep(1.0)
-        self.assertEqual(self.live.refused, refused)
+        self.assertEqual((self.live.refused, refused), (1, 1))
         self.assertNotIn("fake-wrong-key", str(self.service.hub.snapshot()))
 
 

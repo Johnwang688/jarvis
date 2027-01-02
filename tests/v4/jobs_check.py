@@ -1421,6 +1421,9 @@ class Commands(Case):
                 did.append(("start", engine))
                 return "Cloud voice isn't allowed yet." if engine == "cloud" else None
 
+            async def stay_local(self):
+                return "It stays local."
+
             async def stop(self):
                 did.append("stop")
 
@@ -1435,7 +1438,8 @@ class Commands(Case):
 
         await self.boot()
         self.service.voice = Voice(None)
-        self.assertEqual((await self.do("voice", on=True, engine="cloud"))["message"], "Cloud voice isn't allowed yet.")
+        self.assertEqual((await self.do("voice", on=True, engine="cloud"))["message"],
+                         "Cloud voice isn't allowed yet. It stays local.")
         for op, fields in (("voice", {"on": True}), ("mute", {"mic": True}), ("hush", {}), ("voice", {"on": False})):
             self.assertTrue((await self.do(op, **fields))["ok"], op)
         await self.service.close()

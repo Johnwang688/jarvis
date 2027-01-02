@@ -19,9 +19,16 @@ MANAGERS = {
 }
 # As the voice helper on the PC knows them.
 TALK_KEYS = {"right-ctrl": "Right Ctrl", "right-alt": "Right Alt", "left-ctrl-alt": "left Ctrl+Alt"}
+ENGINES = {"local": "the local voice", "cloud": "GPT-Live"}
+# OpenAI's own masculine voices, in the words of its voice guide.
+VOICES = {"vesper": "British, natural", "meridian": "North American", "ripple": "Australian", "stone": "Irish",
+          "cinder": "Southern United States", "beacon": "Filipino English"}
 DEFAULTS = {"managerProvider": "claude", "managerModel": "claude-opus-5-6", "managerEffort": "high",
-            "cloudAllowed": False, "voiceId": "", "voiceDescription": "", "usdLimit": 2.0, "idleMinutes": 5,
-            "talkKey": "right-ctrl"}
+            "voiceEngine": "local", "cloudAllowed": False, "voice": "vesper", "voiceId": "", "voiceDescription": "",
+            "usdLimit": 1.0, "idleSeconds": 30, "maxMinutes": 10, "openMic": False, "talkKey": "right-ctrl"}
+_OLD_LIMIT = 2.0            # the default before `voiceEngine` came, written down with any other change
+_WHOLE = {"idleSeconds": (10, 600, "the quiet seconds before GPT-Live closes"),
+          "maxMinutes": (1, 60, "the longest GPT-Live session in minutes")}
 _VOICE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _KEY = re.compile(r"[\x20-\x7e]{8,400}")
 
@@ -50,6 +57,8 @@ class Prefs:
     def _load(self) -> dict:
         try:
             data = json.loads(self.path.read_text())
+            if "voiceEngine" not in data and data.get("usdLimit") == _OLD_LIMIT:
+                del data["usdLimit"]        # nobody chose it
             return _checked({key: data.get(key, value) for key, value in DEFAULTS.items()})
         except (OSError, ValueError, AttributeError, RecursionError):
             return dict(DEFAULTS)
@@ -63,8 +72,13 @@ def _checked(values: dict) -> dict:
         raise ValueError(f"the model for this manager must be one of {', '.join(choices['models'])}")
     if values["managerEffort"] not in choices["efforts"]:
         raise ValueError(f"effort must be one of {', '.join(choices['efforts'])}")
-    if not isinstance(values["cloudAllowed"], bool):
-        raise ValueError("cloudAllowed must be true or false")
+    for name in ("cloudAllowed", "openMic"):
+        if not isinstance(values[name], bool):
+            raise ValueError(f"{name} must be true or false")
+    if values["voiceEngine"] not in tuple(ENGINES):
+        raise ValueError(f"the voice must be one of {', '.join(ENGINES)}")
+    if values["voice"] not in tuple(VOICES):
+        raise ValueError(f"the GPT-Live voice must be one of {', '.join(VOICES)}")
     voice = values["voiceId"]
     if not isinstance(voice, str) or (voice and not _VOICE_ID.fullmatch(voice)):
         raise ValueError("the voice id may only hold letters, digits, - and _ (at most 128)")
@@ -74,9 +88,9 @@ def _checked(values: dict) -> dict:
     limit = values["usdLimit"]
     if type(limit) not in (int, float) or not 0 <= limit <= 50:
         raise ValueError("the daily limit must be from 0 to 50 dollars")
-    idle = values["idleMinutes"]
-    if type(idle) is not int or not 1 <= idle <= 60:
-        raise ValueError("idle minutes must be a whole number from 1 to 60")
+    for name, (least, most, what) in _WHOLE.items():
+        if type(values[name]) is not int or not least <= values[name] <= most:
+            raise ValueError(f"{what} must be a whole number from {least} to {most}")
     if values["talkKey"] not in tuple(TALK_KEYS):
         raise ValueError(f"the talk key must be one of {', '.join(TALK_KEYS)}")
     return {**values, "usdLimit": float(limit)}

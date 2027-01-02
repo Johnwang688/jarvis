@@ -105,6 +105,10 @@ class Settings:
     def usage_file(self) -> Path:
         return self.data_dir / "voice-usage.json"
 
+    @property
+    def voice_times_file(self) -> Path:
+        return self.data_dir / "voice-times.jsonl"
+
 
 def live_url(value: str) -> str:
     """OpenAI's address, or a server on this computer for tests: the owner's voice and key go nowhere else."""

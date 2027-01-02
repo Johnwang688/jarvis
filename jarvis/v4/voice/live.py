@@ -26,16 +26,24 @@ import numpy as np
 
 from jarvis.v3.voice.turns import is_stop_word
 from jarvis.v4.voice import SEVERAL, spawn
-from jarvis.v4.voice.usage import counted
+from jarvis.v4.voice.usage import START_S, counted
 
 MODEL = "gpt-live-1.2"
 RATE = 16_000
-CONNECT_S, STARTED_S, CLOSE_S = 10.0, 15.0, 3.0
-SILENT_S = 20.0             # nothing at all from the server for this long, twice, and the line is dead
-RETRY_S = (0.5, 2, 5, 15)
+CONNECT_S, STARTED_S, CLOSE_S = 5.0, 8.0, 3.0
+SILENT_S = 5.0              # nothing at all from the server for this long, twice, and the line is dead
+RETRY_S = (0.5, 2)          # then the local voice takes over
 STEADY_S = 60               # a connection that held this long clears the count of retries
-MIC_FRAMES = 150            # 3 s of 20 ms frames: what is said while a connection opens is kept
+MIC_FRAMES = 1500           # 30 s of 20 ms frames: what is said while a connection opens is kept
 SEND_FRAMES = 10
+BEFORE_FRAMES = 20          # 0.4 s from before the key counted as held, so that his first word is whole
+TAIL_FRAMES = 50            # silence kept after his words while a connection opens: it tells where they ended
+
+# A connection costs money for as long as it is open, so nothing may leave one open by accident.
+HOLD_S = 0.25               # a shorter press is no hold, and opens nothing
+LEASE_S = 10.0              # the event loop must say this often that it is well, or the connection closes by itself
+SLEPT_S = 10.0              # a jump of the clock: the PC slept
+MID_S = 5.0                 # a connection lost this soon after something was said is worth a new one
 
 CHUNK = RATE // 5           # 200 ms, as v3 hands audio to the link
 LEAD_S = 1.0                # how far ahead of the speaker the link may be. It gives up at 2 s
@@ -58,24 +66,34 @@ ASK_AGAIN = "You didn't catch what the owner wants done. Ask them to say it agai
 STOPPED = "The owner said stop. That is being dealt with, so say nothing about it."
 CUT = ("The owner cut you off and did not hear the rest of that answer. Stop it now and don't pick it up again "
        "unless they ask. Keep listening.")
+_BACK = "run `jarvis v4 voice gpt-live`."
 NOTES = {
-    "key": "OpenAI refused the key. Run `jarvis v4 voice key` with a good one, then turn voice on again.",
-    "money": "The OpenAI account has no credit left. Add some, then turn voice on again.",
-    "model": "This OpenAI account can't use the GPT-Live voice model.",
-    "setup": "OpenAI didn't accept the voice settings. Check the custom voice, then turn voice on again.",
-    "lost": "The connection to OpenAI was lost and didn't come back. Hold the talk key to try again.",
+    "key": f"OpenAI refused the key. Run `jarvis v4 voice key` with a good one, then {_BACK}",
+    "money": f"The OpenAI account is out of credit, or a spending limit there is reached. Fix that, then {_BACK}",
+    "model": "This OpenAI account or key can't use the GPT-Live voice model.",
+    "setup": f"OpenAI didn't accept the voice settings. Pick another voice, then {_BACK}",
+    "lost": f"GPT-Live can't be reached. What you said last may be lost. To go back to it, {_BACK}",
 }
 JUST_TALK = "Just talk, or hold {}."
-RESTING = "Cloud voice is resting. Hold the talk key to talk."
+RESTING = "GPT-Live is closed while nobody talks, which costs nothing. Hold the talk key to talk."
+TOO_LONG = "That was the longest single GPT-Live session of {} minutes, so it closed. Hold the talk key to go on."
 _NAME = re.compile(r"^\W*(?:hey\s+)?jarvis\b\W*", re.IGNORECASE)
 _CODE = re.compile(r"[a-z0-9_.-]{1,60}")
 LOG = logging.getLogger(__name__)
 
 
 class Outlet:
-    """What goes to GPT-Live, in order: commands, and microphone frames while the microphone is open. Any thread."""
+    """What goes to GPT-Live, in order: commands, and microphone frames while the microphone is open. Any thread.
 
-    def __init__(self):
+    The microphone is open while the talk key is held. Between two holds GPT-Live gets plain silence in place of it,
+    as it needs a stream without holes to tell where a sentence ends. With `open_mic` it is always open, unless muted.
+    """
+
+    def __init__(self, *, open_mic: bool = False):
+        self._open_mic = open_mic
+        self._before = deque(maxlen=BEFORE_FRAMES)      # stays here unless he holds the key
+        self._flowing = False       # the connection takes sound as it comes
+        self._tail = 0              # frames of silence since his last words
         self._changed = Condition()
         self._items = deque()       # ("event", dict) or ("mic", bytes)
         self._frames = 0
@@ -91,29 +109,39 @@ class Outlet:
 
     def feed(self, pcm: bytes) -> None:
         with self._changed:
-            if not self._wanted or not self._open():
-                return
-            if self._frames == MIC_FRAMES:
-                del self._items[next(n for n, (kind, _) in enumerate(self._items) if kind == "mic")]
-                self.dropped += 1
-            else:
-                self._frames += 1
-            self._items.append(("mic", pcm))
-            self._changed.notify_all()
+            if self._open():
+                if self._wanted:
+                    self._tail = 0
+                    self._add(pcm)
+            elif not self._open_mic:
+                if not self._muted:
+                    self._before.append(pcm)
+                if self._wanted:
+                    self._silence(len(pcm))
 
     def mute(self, muted: bool) -> None:
         with self._changed:
             was, self._muted = self._open(), muted
-            if not self._open():
+            self._before.clear()
+            if was and not self._open():
                 self._forget()      # said before the mute, but not sent yet: it stays here
             self._tell_microphone(was)
 
     def hold(self, down: bool) -> None:
         """The talk key. Holding it opens a muted microphone, and asks for a connection."""
         with self._changed:
-            was, self._held = self._open(), down
+            was, was_held, self._held = self._open(), self._held, down
             self._wanted = self._wanted or down
             self._tell_microphone(was)
+            if self._open_mic or down == was_held:
+                return
+            if down:
+                self._tail = 0
+                while self._before:
+                    self._add(self._before.popleft())
+            elif self._muted and self._wanted:      # a muted pop-up sends nothing from here on, not even silence
+                for _ in range(TAIL_FRAMES):
+                    self._silence(2 * RATE // 50)
 
     def send(self, owner, kind: str, **fields) -> bool:
         with self._changed:
@@ -125,9 +153,13 @@ class Outlet:
     def begin(self, owner) -> None:
         """A new connection: commands for the last one mean nothing to it, words that were kept do."""
         with self._changed:
-            self._owner, self._wanted = owner, True
+            self._owner, self._wanted, self._flowing = owner, True, False
             self._items = deque(item for item in self._items if item[0] == "mic")
             self._tell_microphone(True)
+
+    def flow(self, owner) -> None:
+        with self._changed:
+            self._flowing = self._flowing or owner is self._owner
 
     def release(self, owner) -> None:
         with self._changed:
@@ -140,16 +172,17 @@ class Outlet:
         with self._changed:
             self._wanted = False
             self._forget()
+            self._before.clear()
 
-    def take(self, owner) -> dict | None:
-        """The next event for this connection. Waits for one; None once the connection is over."""
+    def take(self, owner, stale=lambda: False) -> dict | None:
+        """The next event for this connection. Waits for one; None once the connection is over, or `stale`."""
         with self._changed:
             while True:
-                if self._owner is not owner:
+                if self._owner is not owner or stale():
                     return None
                 if self._items:
                     break
-                self._changed.wait()
+                self._changed.wait(1.0)
             if self._items[0][0] == "event":
                 return self._items.popleft()[1]
             frames = []
@@ -159,10 +192,24 @@ class Outlet:
         return {"type": "session.input_audio.append", "audio": base64.b64encode(b"".join(frames)).decode()}
 
     def _open(self) -> bool:
-        return not self._muted or self._held
+        return self._held or (self._open_mic and not self._muted)
+
+    def _add(self, pcm: bytes) -> None:
+        if self._frames == MIC_FRAMES:
+            del self._items[next(n for n, (kind, _) in enumerate(self._items) if kind == "mic")]
+            self.dropped += 1
+        else:
+            self._frames += 1
+        self._items.append(("mic", pcm))
+        self._changed.notify_all()
+
+    def _silence(self, size: int) -> None:
+        self._tail += 1
+        if self._flowing or self._tail <= TAIL_FRAMES:
+            self._add(bytes(size))
 
     def _tell_microphone(self, was: bool) -> None:
-        if self._open() != was:
+        if self._open_mic and self._open() != was:
             self._put("session.input_audio." + ("unmute" if self._open() else "mute"))
 
     def _put(self, kind, **fields) -> None:
@@ -387,7 +434,8 @@ class Socket:
         self._answered, self._gone = Event(), Event()       # started or refused; nothing more will be read
         self._closing = False
         self._reason = "lost"
-        self.started = False
+        self._well_at = time.monotonic()
+        self.asked = self.started = False       # `asked`: OpenAI may count this session from here on
         self.opened_at = self.started_at = None         # these four belong to the loop
         self.counted, self.final = 0.0, False
 
@@ -401,6 +449,13 @@ class Socket:
         if not self.started:
             self._answered.set()
 
+    def renew(self) -> None:
+        """The loop is well and still wants this connection."""
+        self._well_at = time.monotonic()
+
+    def _stale(self) -> bool:
+        return time.monotonic() - self._well_at > LEASE_S
+
     def _write(self) -> None:
         reader = None
         try:
@@ -408,16 +463,16 @@ class Socket:
                                           header=["Authorization: Bearer " + self._key])
             if not self._closing:
                 ws.settimeout(SILENT_S)
+                self.asked = True
                 ws.send(json.dumps(self._start))
                 reader = Thread(target=self._read, name="v4-voice-read", daemon=True)
                 reader.start()
                 self._answered.wait(STARTED_S)
-                if self.started:
-                    while (event := self._outlet.take(self)) is not None:
-                        ws.send(json.dumps(event))
-                    if not self._gone.is_set():
-                        ws.send(json.dumps({"type": "session.close"}))
-                        self._gone.wait(CLOSE_S)
+                while self.started and (event := self._outlet.take(self, self._stale)) is not None:
+                    ws.send(json.dumps(event))
+                if not self._gone.is_set():     # also one that never said it started: it may have
+                    ws.send(json.dumps({"type": "session.close"}))
+                    self._gone.wait(CLOSE_S)
         except Exception as error:      # the library raises many kinds, and a refusal's text can repeat headers
             if (status := getattr(error, "status_code", None)) is not None:
                 self._reason = _refusal(status, _error_code(getattr(error, "resp_body", None)))
@@ -458,6 +513,7 @@ class Socket:
                 what = event["type"]
                 if what == "session.started":
                     self.started = True
+                    self._outlet.flow(self)
                     self._answered.set()
                 elif what == "error":
                     self._failed(event["error"])
@@ -491,7 +547,7 @@ def _error_code(body) -> str:
 
 def _refusal(status, code: str) -> str:
     """Why OpenAI said no. Only `lost` is worth another try."""
-    if status == 402 or "quota" in code or "billing" in code:
+    if status == 402 or any(part in code for part in ("quota", "billing", "credit", "spend_limit", "usage_limit")):
         return "money"
     if status == 401 or "api_key" in code or "authentication" in code:
         return "key"
@@ -561,14 +617,18 @@ class Live:
         self._service = host.service
         self.hint = f"Hold {host.talk_key} to talk"     # there is no wake word: an open microphone says so itself
         self._connect = connect or _connect
-        self.outlet, self.player = Outlet(), Player(lambda kind, burst: host.post(self._playback, kind, burst), clock)
+        self._open_mic = self._service.prefs.get()["openMic"]
+        self.outlet, self.player = Outlet(open_mic=self._open_mic), Player(lambda kind, burst: host.post(self._playback, kind, burst), clock)
         self._mic_muted = self._muted = False
         self._ear = None            # the link's threads write it, one at a time
         self._here = False          # and this is what the loop knows of it
         self._sock, self._sockets = None, set()
         self._retry, self._tries = None, 0
-        self._over = False
+        self._over = self._leaving = False      # closed; about to be, as the local voice takes over
         self._ended = None          # why there is no connection and none is tried
+        self._asleep = False        # the PC is locked or sleeps: only the talk key opens a connection
+        self._wall, self._wall_at = time.time, time.time()
+        self._opening = None        # a press that isn't a hold yet
         self._line = None
         self.recent = host.recent   # the last lines, kept while voice is off
         self._fresh = []            # the owner's words that were not handed over: (start_ms, end_ms, text)
@@ -639,14 +699,32 @@ class Live:
     # --- turning on and off --------------------------------------------------------------------------------------
 
     def wake(self) -> None:
-        """The owner asked for voice again: a connection that gave up or rests is opened."""
+        """The owner asked for voice again: after a connection that gave up, his next hold tries a new one."""
         self._ended = None
         self._tries = 0
-        self._open()
+
+    def away(self) -> None:
+        """He left the PC, or it goes to sleep."""
+        self._asleep = True
+        self._no_hold()
+        if not self._over:
+            self._rest()
+
+    def forget(self) -> None:
+        """The hold that was just reported was the first half of a double tap."""
+        self._no_hold()
+        self.host.timing.forget()
+        if not self._over and self._sock is not None and self._sock.started_at is None and not self._owed:
+            self._rest()
+
+    def unfinished(self) -> tuple[list[str], list]:
+        """Answers that were never told, and the requests whose answers are still to come."""
+        return list(self._owed), list(self._following.values())
 
     def silence(self) -> None:
         """The first half of closing, at once: nothing is heard, said or started from here on."""
         self._over = True
+        self._no_hold()
         if self._retry is not None:
             self._retry.cancel()
             self._retry = None
@@ -674,7 +752,8 @@ class Live:
 
     def _joined(self) -> None:
         self._here, self._shown = True, None
-        self._open()
+        if self._owed:
+            self._open()
 
     def _left(self) -> None:
         self._here = self._ear is not None
@@ -682,13 +761,14 @@ class Live:
             self._rest()
 
     def _open(self) -> None:
-        if self._over or self._ended or not self._here or self._sock is not None or self._retry is not None:
+        if (self._over or self._ended or self._asleep or not self._here or self._sock is not None
+                or self._retry is not None):
             return
         sock = Socket(self._service.s.live_url, self.host.key(), {"type": "session.start", "session": self._setup()},
                       self.outlet, connect=self._connect, on_event=self._event,
                       on_end=lambda sock, reason: self.host.post(self._gone, sock, reason))
         sock.opened_at = self.clock()
-        if problem := self.host.cloud_problem(sock):
+        if problem := self.host.cloud_problem(sock, START_S, self._others(sock)):
             self.host.settle(sock)
             self._end("limit", problem)
             return
@@ -711,7 +791,7 @@ class Live:
         history += [_message("user" if line.who == "you" else "assistant", line.text[:600]) for line in self.recent]
         return {"model": MODEL, "instructions": instructions, "input": history, "store": False,
                 "audio": {"format": {"type": "audio/pcm", "rate": RATE},
-                          "output": {"voice": {"id": prefs["voiceId"]} if prefs["voiceId"] else "marin"}},
+                          "output": {"voice": {"id": prefs["voiceId"]} if prefs["voiceId"] else prefs["voice"]}},
                 # The delay leaves time for the empty append that says no acknowledgment is needed.
                 "delegation": {"type": "client", "acknowledgement_delay_ms": 800}}
 
@@ -723,12 +803,19 @@ class Live:
                 self._count(sock, self.clock() - sock.opened_at)
             if self.clock() - sock.started_at >= STEADY_S:
                 self._tries = 0
+        elif sock.asked and reason == "lost":       # nobody knows whether it began, so it counts
+            self._count(sock, START_S)
         self.host.settle(sock)
         if sock is not self._sock:
             return
+        idle = (sock.started_at is not None and not self.outlet.held and not self._handing and not self._telling
+                and self.clock() - self._active_at >= MID_S)
         self._sock = None
         self._part()
         if self._over or self._ended:
+            return
+        if reason == "lost" and idle and not self._owed:
+            self._rest()            # nobody was talking: the next hold opens a new one
             return
         if reason != "lost" or self._tries == len(RETRY_S):
             self._end("refused" if reason != "lost" else "lost", NOTES[reason])
@@ -742,11 +829,11 @@ class Live:
         self._retry = asyncio.get_running_loop().call_later(delay, again)
 
     def _end(self, why: str, note: str) -> None:
-        """No voice until the owner does something about it."""
+        """No GPT-Live until the owner does something about it."""
         self._ended = why
         self._rest()
         self.event("notice", title="Stopped", text=note)
-        self.host.ended(self, note, limit=why == "limit")
+        self._leaving = self.host.ended(self, note)
 
     def _rest(self) -> None:
         self.outlet.rest()
@@ -775,10 +862,13 @@ class Live:
             if counted(seconds):
                 self._count(sock, seconds)
                 sock.final = kind == "session.closed"
+        elif kind == "session.started":
+            self._count(sock, START_S)
         if sock is not self._sock or self._over:
             return
         if kind == "session.started":
             sock.started_at = self._active_at = self.clock()
+            self.host.timing.connected(sock.started_at)
             while self._owed:
                 self._append("commentary", self._owed.popleft())
         elif kind == "session.input_transcript.delta":
@@ -792,11 +882,15 @@ class Live:
         """Usage is a running total for the connection, so only what is new is added."""
         if seconds > sock.counted:
             more, sock.counted = seconds - sock.counted, seconds
-            self.host.spent(more, sock, self._uncounted(sock))
+            self.host.spent(more, sock, self._uncounted(sock), seconds)
 
     def _uncounted(self, sock) -> float:
         """How long it ran by our own clock since the last total. The daily limit can't depend on those coming."""
         return max(0.0, self.clock() - sock.opened_at - sock.counted)
+
+    def _others(self, sock) -> float:
+        """What connections that are just closing used and nobody counted yet."""
+        return sum(self._uncounted(other) for other in self._sockets if other is not sock)
 
     def _said(self, who: str, delta: str, start: int, end: int) -> None:
         now = self.clock()
@@ -885,6 +979,8 @@ class Live:
     def _playback(self, kind: str, burst: str) -> None:
         telling = self._telling
         self._active_at = self.clock()
+        if kind == "began":
+            self.host.timing.sound(self._active_at)
         if telling is None:
             return
         if kind == "began":
@@ -896,17 +992,37 @@ class Live:
         if self._over:
             self.outlet.rest()
             return
-        self._active_at = self._key_at = self.clock()
+        now = self._active_at = self._key_at = self.clock()
         if not down:
+            self.host.timing.released(now)
+            if self._no_hold() or (self._sock is None and self._retry is None):
+                self.outlet.rest()      # too short to be a hold, or nothing will open: what it heard stays here
             return
+        self._asleep = False
         self._was_cut(cut)
-        if self._ended in ("lost", "limit"):
+        if self._ended in ("lost", "limit") and not self._leaving:
             self.wake()
+        first = self.host.held_first
+        self.host.timing.pressed(now - (HOLD_S if first else 0), new=not self._up())
+        if first or self._sock is not None:
+            self._held()
         else:
-            self._open()
+            self._no_hold()
+            self._opening = asyncio.get_running_loop().call_later(HOLD_S, self._held)
+        self._service.awareness.look()
+
+    def _held(self) -> None:
+        """He still holds the key a quarter of a second later: this is when a connection may cost something."""
+        self._opening = None
+        self._open()
         if self._sock is None and self._retry is None:
             self.outlet.rest()
-        self._service.awareness.look()
+
+    def _no_hold(self) -> bool:
+        opening, self._opening = self._opening, None
+        if opening is not None:
+            opening.cancel()
+        return opening is not None
 
     def _was_cut(self, cut: bool) -> None:
         if cut:
@@ -978,6 +1094,9 @@ class Live:
         if self._up():
             self._append(kind, text, ident if sock is self._sock else None)
         elif kind == "commentary":
+            if self._muted:         # nobody would hear it, so it isn't worth a connection
+                self._service.hub.line("jarvis", text)
+                return
             self._owed.append(text)
             self._open()
 
@@ -986,12 +1105,16 @@ class Live:
 
     # --- reports -------------------------------------------------------------------------------------------------
 
-    def can_tell(self) -> bool:
-        """Whether this is a pause in which a report may be spoken. A resting connection is opened for it."""
+    def can_tell(self, *, asked: bool = False) -> bool:
+        """Whether this is a pause in which a report may be spoken.
+
+        A connection that rests is opened for an answer that he `asked` for. Other news waits for his next words.
+        """
         if self._muted or self.outlet.held or self._over or not self._here:
             return False
         if not self._up():
-            self._open()
+            if asked:
+                self._open()
             return False
         now = self.clock()
         if self.player.active or self._handing:
@@ -1031,23 +1154,43 @@ class Live:
         telling = self._telling
         if telling is not None and self.player.over and (telling.begun or now - telling.at >= SILENT_REPORT_S):
             self._told("heard" if telling.begun else "cut")     # all of it was played, or it was never said
-        if self._sock is not None and (problem := self.host.cloud_problem(self._sock, self._uncounted(self._sock))):
-            self._end("limit", problem)
+        self._guard(now)
         if self._up():
             work = self._work()
             if work != self._news and now - self._news_at >= NEWS_S:
                 self._news, self._news_at = work, now
                 self._append("thinking", work)
-            if self.player.active or self.outlet.held or self._handing or self._telling or self._working():
+            # A task of the desk doesn't count: its answer opens a new connection when it is there.
+            if self.player.active or self.outlet.held or self._handing or self._telling:
                 self._active_at = now
-            elif now - self._active_at >= self._service.prefs.get()["idleMinutes"] * 60:
+            elif now - self._active_at >= self._service.prefs.get()["idleSeconds"]:
                 self._rest()
         if self._here and not self._ended:
             self._show(now)
 
+    def _guard(self, now: float) -> None:
+        """What ends a connection that could go on costing money."""
+        wall, before = self._wall(), self._wall_at
+        self._wall_at = wall
+        sock = self._sock
+        if sock is None:
+            return
+        sock.renew()
+        longest = self._service.prefs.get()["maxMinutes"]
+        if problem := self.host.cloud_problem(sock, self._uncounted(sock), self._others(sock) + CLOSE_S):
+            self._end("limit", problem)
+        elif wall - before >= SLEPT_S:
+            LOG.info("v4 voice: closed, the PC slept")
+            self.away()
+        elif now - sock.opened_at >= longest * 60:
+            self._rest()
+            self.event("notice", title="Closed", text=TOO_LONG.format(longest))
+
     def _show(self, now: float) -> None:
         note = ""
-        if not self._up():
+        if self.outlet.held and not self._up():
+            state = "listening"         # what he says is kept until the connection is there
+        elif not self._up():
             resting = self._sock is None and self._retry is None
             state, note = ("ready", RESTING) if resting else ("starting", "Reconnecting." if self._tries else "")
         elif self.outlet.held or (self._line is not None and self._line.who == "you"):
@@ -1057,7 +1200,7 @@ class Live:
         else:
             state = "working" if self._following or self._handing else "ready"
         self.host.show(state=state, note=note)
-        open_mic = state == "ready" and self._up() and not self._mic_muted
+        open_mic = self._open_mic and state == "ready" and self._up() and not self._mic_muted
         if (state, open_mic, note) == self._shown:
             return
         self._shown = (state, open_mic, note)
@@ -1065,8 +1208,6 @@ class Live:
             self.event("partial", text=JUST_TALK.format(self.host.talk_key))
         else:
             self.event("state", state={"starting": "working", "ready": "resting"}.get(state, state))
-            if note == RESTING:
-                self.event("notice", title="Stopped", text=RESTING)
 
     def _work(self) -> str:
         """What runs now, in a few words, for a question about it."""
@@ -1075,10 +1216,6 @@ class Live:
         rows += [f"{row['id']} {row['title'][:80]}: {row['state']}" for row in self._service.hub.get("jobs")
                  if row["state"] not in ("finished", "failed", "stopped")]
         return "Running now, for when the owner asks:\n" + "\n".join(rows[:12]) if rows else "Nothing is running now."
-
-    def _working(self) -> bool:
-        return bool(self._following) or any(row["state"] in ("waiting", "working", "approval")
-                                            for row in self._service.hub.get("tasks"))
 
     def _up(self) -> bool:
         return self._sock is not None and self._sock.started_at is not None

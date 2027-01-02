@@ -12,12 +12,15 @@ import time
 
 from jarvis.v4.prefs import TALK_KEYS, read_key
 from jarvis.v4.voice import SEVERAL, spawn
-from jarvis.v4.voice.usage import Usage
+from jarvis.v4.voice.timing import Timing
+from jarvis.v4.voice.usage import START_S, USD_PER_MINUTE, Usage
 
 TURNED_OFF = "Voice was turned off again before it had started."
-LIMIT = "Today's limit of ${:.2f} for cloud voice is reached. It works again tomorrow, or with a higher limit."
+LIMIT = ("Today's limit of ${:.2f} for GPT-Live is reached. It works again tomorrow, or with a higher limit: "
+         "`jarvis v4 voice limit USD`.")
 NO_HELPER = "The voice window on the PC isn't connected. Run `jarvis voice setup` if it never opens."
 TOOK_OVER = "The local voice took over."
+STAYED, INSTEAD = "Jarvis stays on the local voice.", "The local voice is on instead."
 HELPER_S = 30.0         # how long the pop-up may take to show up before the owner hears about it
 JOIN_S, QUIT_S = 5.0, 0.5
 TICK_S = 0.1
@@ -39,6 +42,7 @@ class VoiceMode:
         self._link_factory, self._live_connect, self._local_factory = link_factory, live_connect, local_factory
         self.recent = deque(maxlen=12)      # cloud conversation only: local words never go to OpenAI
         self.usage = Usage(service.s.usage_file)
+        self.timing = Timing(service.s.voice_times_file)
         self._changing = asyncio.Lock()
         self._stops = 0
         self._closed = False
@@ -49,6 +53,7 @@ class VoiceMode:
         self._launched = self._joined = False       # a pop-up was started; it is there
         self._waiting_since = 0.0
         self._panel = None
+        self._notice = ""                   # for the next pop-up that arrives
         self._mute_lock = Lock()            # the pop-up and the HUD can mute at the same moment
         self._mine, self._popups = (False, False), (False, False)
         self._asked = []                    # his spoken requests that aren't over, whichever engine heard them
@@ -66,10 +71,11 @@ class VoiceMode:
         async with self._changing:
             if self._closed or stops != self._stops:
                 return TURNED_OFF
-            problem = self.cloud_problem()
-            kind = engine or ("local" if problem else "cloud")
-            if kind == "cloud" and problem:
-                return problem
+            kind = engine or self.service.prefs.get()["voiceEngine"]
+            if kind == "cloud" and (problem := self.cloud_problem(more=START_S)):
+                if engine or not self._local_ready:
+                    return problem
+                kind, self._notice = "local", f"{problem} {INSTEAD}"
             if self._engine is not None:
                 if self._engine.name == kind:
                     self._engine.wake()
@@ -79,6 +85,14 @@ class VoiceMode:
                     return None
                 await self._down()
             return await self._up(kind, stops)
+
+    async def stay_local(self) -> str:
+        """GPT-Live was asked for and can't run. What the local voice does about it, in a plain sentence."""
+        if self._engine is not None and self._engine.name == "local":
+            return STAYED
+        if self.service.hub.get("voice")["on"] or not self._local_ready:
+            return ""
+        return await self.start("local") or INSTEAD
 
     async def stop(self) -> None:
         self._stops += 1
@@ -112,6 +126,15 @@ class VoiceMode:
     @property
     def talk_key(self) -> str:
         return TALK_KEYS[self._talk]
+
+    @property
+    def held_first(self) -> bool:
+        """Whether the pop-up reports a hold only after a quarter of a second. It does so for two keys."""
+        return self._talk == "left-ctrl-alt"
+
+    @property
+    def _local_ready(self) -> bool:
+        return bool(self._local_factory or self.service.hub.get("settings").get("localReady"))
 
     # --- up and down, always with the lock held -------------------------------------------------------------------
 
@@ -229,48 +252,86 @@ class VoiceMode:
 
     def action(self, do: str, ident: str) -> None:
         """A click in the pop-up. From the link's thread, which holds the link's lock: it must not wait."""
-        if do in ("open", "withdraw", "stop") and ident:
+        if do == "forget":
+            self.post(self._called_off)
+        elif do == "away":
+            self.post(self._away)
+        elif do in ("open", "withdraw", "stop") and ident:
             self.post(lambda: self._spawn(self.service.command(do, id=ident)))
+
+    def _called_off(self) -> None:
+        if self._engine is not None and self._engine.name == "cloud":
+            self._engine.forget()
+
+    def _away(self) -> None:
+        """The PC is being locked or put to sleep. Nothing may go on costing money."""
+        if self._engine is not None and self._engine.name == "cloud":
+            self._engine.away()
 
     def key(self) -> str:
         return read_key(self.service.s) or ""
 
-    def cloud_problem(self, line=None, uncounted: float = 0) -> str | None:
-        """Why cloud voice may not run now, given the seconds of this connection that are not in today's count yet."""
+    def cloud_problem(self, line=None, uncounted: float = 0, more: float = 0) -> str | None:
+        """Why cloud voice may not run now.
+
+        `uncounted` is what this connection used and today's count does not have yet. `more` must fit under the limit
+        as well: what other connections used, and what this one costs at least or needs to end.
+        """
         prefs = self.service.prefs.get()
         if not prefs["cloudAllowed"]:
-            return "Cloud voice is off. Allow it in Settings first."
+            return "GPT-Live needs your yes first. Run `jarvis v4 voice gpt-live` in a terminal."
         if not self.key():
-            return "Cloud voice needs an OpenAI key. Run `jarvis v4 voice key` first."
+            return "GPT-Live needs an OpenAI key. Run `jarvis v4 voice key` first."
         if line is not None:
             self.usage.hold(line, uncounted)
         if problem := self.usage.problem():
             return problem
-        if self.usage.usd(uncounted) >= prefs["usdLimit"]:
+        if self.usage.usd(uncounted + more) >= prefs["usdLimit"]:
             return LIMIT.format(prefs["usdLimit"])
         return None
 
     def settle(self, line) -> None:
         self.usage.settle(line)
 
-    def spent(self, seconds: float, line=None, uncounted: float = 0) -> None:
+    def spent(self, seconds: float, line=None, uncounted: float = 0, session: float | None = None) -> None:
+        """`session` is what the connection used in all. The last one's stays on show."""
         self.usage.add(seconds, line, uncounted)
+        if session is not None:
+            self.service.hub.update("voice", secondsSession=int(session),
+                                    usdSession=round(session * USD_PER_MINUTE / 60, 4))
         self.service.hub.update("voice", secondsToday=int(self.usage.seconds), usdToday=round(self.usage.usd(), 4),
                                 usdLimit=self.service.prefs.get()["usdLimit"])
 
-    def ended(self, engine, note: str, *, limit: bool) -> None:
-        """Cloud voice gave up. The pop-up stays, so that the talk key can try again."""
+    def ended(self, engine, note: str) -> bool:
+        """Cloud voice gave up, for whatever reason. True when the local voice takes over, and says why."""
         self.show(state="error", note=note)
-        if limit and (self._local_factory or self.service.hub.get("settings").get("localReady")):
+        if self._local_ready:
             self._spawn(self._take_over(engine, self._stops, f"{note} {TOOK_OVER}"))
+        return self._local_ready
 
     async def _take_over(self, engine, stops: int, note: str) -> None:
         async with self._changing:
             if self._closed or stops != self._stops or self._engine is not engine:
                 return
+            owed, following = engine.unfinished()
             await self._down(note)
+            self._notice = note
             if await self._up("local", stops) is None:
                 self.service.hub.line("jarvis", note, via="system")
+                for text in owed:
+                    self._engine.announce("your request", "finished", text)
+                for task in following:
+                    self._spawn(self._follow(task))
+
+    async def _follow(self, task) -> None:
+        """The answer to what he asked before the voice changed."""
+        from jarvis.v4.voice.live import answer
+
+        await asyncio.wait({task.done})
+        text = answer(task.done)
+        self.service.hub.line("jarvis", text)
+        if self._engine is not None and self._engine.name == "local":
+            self._engine.announce("your request", "finished", text)
 
     def attend(self) -> None:
         """The front window is read only while voice is awake, and this is the one place that decides it."""
@@ -350,6 +411,9 @@ class VoiceMode:
         if self._engine is not None:
             self.service.hub.update("voice", helper=there)
             self._show_mutes()
+            if there and self._notice:
+                self._engine.event("notice", title="Voice", text=self._notice)
+                self._notice = ""
         self.attend()
 
     async def _watch(self, engine) -> None:
@@ -373,7 +437,9 @@ class VoiceMode:
         reports = self.service.office.reports
         while True:
             row = await reports.next()
-            while (unread := any(other["id"] == row["id"] for other in reports.unread())) and not engine.can_tell():
+            while (unread := any(other["id"] == row["id"] for other in reports.unread())) and not engine.can_tell(
+                    # He waits for these: an answer, or that a request of his failed.
+                    asked=any(other.get("job") is None for other in reports.unread())):
                 await asyncio.sleep(TICK_S / 2)
             if not unread:
                 continue            # read in the HUD meanwhile

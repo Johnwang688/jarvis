@@ -283,7 +283,7 @@ class Local:
 
     # --- reports ---------------------------------------------------------------------------------------------------
 
-    def can_tell(self) -> bool:
+    def can_tell(self, *, asked: bool = False) -> bool:
         return (self._ear is not None and not self._mutes[1] and self._state == "resting"
                 and self.clock() - self._since >= PAUSE_S)
 

@@ -21,7 +21,7 @@ PAGES = {"/": ("index.html", "text/html"), "/hud.js": ("hud.js", "text/javascrip
 # `hud` is left out on purpose: it hands out the key.
 OPS = frozenset("state say stop steer voice mute hush manager settings read withdraw open".split())
 FIELDS = frozenset("id text on engine mic speaker provider model effort cloudAllowed voiceId voiceDescription usdLimit "
-                   "idleMinutes".split())
+                   "idleSeconds".split())
 BODY_LIMIT = 32 * 1024
 DRAIN_LIMIT = 1024 * 1024
 POLL_S = 20.0

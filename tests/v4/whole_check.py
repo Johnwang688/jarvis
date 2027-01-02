@@ -51,6 +51,10 @@ class Conversation(Case):
         answer = await self.do("voice", on=True, engine="cloud")
         self.assertTrue(answer["ok"], answer)
         await self.until(lambda: self.hub.get("voice")["state"] == "ready", "voice")
+        self.assertEqual(live.peers, [])            # and GPT-Live costs nothing until he holds the key
+        self.links[-1].session.key(True)
+        await self.until(lambda: self.service.voice._engine._up(), "the connection")
+        self.links[-1].session.key(False)
         self.peer, self.said = live.peer, 0
 
     async def ask(self, words):
