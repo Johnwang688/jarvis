@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests" / "v3"))
 
 from jarvis.v3.voice import installation, link, wire  # noqa: E402
+from jarvis.v4 import prefs  # noqa: E402
 from voice_helper_check import FakeDevices  # noqa: E402
 from voice_popup_check import FakeWin32  # noqa: E402
 from windows import v3voice_client as client, v3voice_key as key, v3voice_main as main  # noqa: E402
@@ -242,9 +243,9 @@ class Leaving(unittest.TestCase):
         self.key.chmod(0o600)
         self.sessions = []
 
-    def link(self, panel=True, port=0):
+    def link(self, panel=True, port=0, talk_key=None):
         voice = link.VoiceLink(lambda **callbacks: self.sessions.append(Session(**callbacks)) or self.sessions[-1],
-                               port=port, key_path=self.key, panel=panel)
+                               port=port, key_path=self.key, panel=panel, talk_key=talk_key)
         self.assertTrue(voice.start())
         self.addCleanup(voice.close)
         return voice
@@ -386,11 +387,11 @@ class Leaving(unittest.TestCase):
 
     def start_on_pc(self, argv):
         """Run the helper as the PC would, with these arguments and no real device."""
-        seen = SimpleNamespace(helper=None, ended=None)
+        seen = SimpleNamespace(helper=None, ended=None, made_key=Mock())
 
         def make(*args, **options):
             seen.helper = main.Helper(*args, **options, devices=FakeDevices(), make_canceller=lambda: None,
-                                      make_key=Mock(), make_popup=lambda **_: Shown())
+                                      make_key=seen.made_key, make_popup=lambda **_: Shown())
             seen.helper._popup.close = Mock()
             return seen.helper
 
@@ -416,6 +417,22 @@ class Leaving(unittest.TestCase):
             lonely, v3s = self.start_on_pc(said), self.start_on_pc(v3_said)     # each misses its link
             until(lambda: lonely.ended, 4)
             self.assertIsNone(v3s.ended)
+
+    def test_the_talk_key_he_chose_reaches_the_helper(self):
+        self.addCleanup(drawing.name_talk_key, "Right Ctrl")
+        voice = self.link(port=self.closed_port(), talk_key="right-alt")
+        said = self.launched(voice)
+        self.assertEqual(said[-2:], ["--talk-key", "right-alt"])
+        voice.close()
+        with patch.object(client, "GIVE_UP_S", 1):
+            seen = self.start_on_pc(said)
+            self.assertEqual(seen.made_key.call_args.kwargs["talk"], key.RIGHT_ALT)
+            self.assertIn("Right Alt", drawing.RESTING_TEXT)
+            self.assertIn("Right Alt", drawing.MIC_OFF_TEXT)
+            until(lambda: seen.ended, 4)
+
+    def test_both_sides_know_the_same_talk_keys(self):
+        self.assertEqual({name: label for name, (_, label) in key.KEYS.items()}, prefs.TALK_KEYS)
 
     def test_a_helper_that_missed_its_session_makes_way_for_the_next_ones_on_any_port(self):
         port = self.closed_port()

@@ -525,6 +525,13 @@ def voice_custom(args) -> int:
     return 0
 
 
+def voice_talk_key(args) -> int:
+    code = _do("settings", talkKey=args.key)
+    if code == 0:
+        print("It counts from the next time voice is turned on.")
+    return code
+
+
 def voice_limit(args) -> int:
     return _do("settings", usdLimit=args.usd)
 
@@ -536,7 +543,7 @@ def hud(_args) -> int:
     from jarvis.v4 import opening
 
     if not opening.open_hud(str(event.get("url"))):     # its address holds the key, so it is not shown
-        say_err("Couldn't open a browser from here. Turn on voice and double-tap Right Ctrl, or run `jarvis v4 hud` "
+        say_err("Couldn't open a browser from here. Turn on voice and double-tap the talk key, or run `jarvis v4 hud` "
                 "again in a terminal that can open one.")
         return 1
     print("Opened the HUD.")
@@ -653,6 +660,9 @@ def _more_commands(sub) -> None:
     custom.add_argument("description", nargs="+", help="how it sounds, never who it sounds like")
     custom.add_argument("--name", default="Jarvis")
     custom.set_defaults(run=voice_custom)
+    talk = parts.add_parser("talk-key", help="the key you hold to talk")
+    talk.add_argument("key", choices=("right-ctrl", "right-alt"))
+    talk.set_defaults(run=voice_talk_key)
     limit = parts.add_parser("limit", help="the most cloud voice may cost in a day")
     limit.add_argument("usd", type=float, metavar="USD")
     limit.set_defaults(run=voice_limit)

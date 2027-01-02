@@ -65,7 +65,7 @@ NOTES = {
     "setup": "OpenAI didn't accept the voice settings. Check the custom voice, then turn voice on again.",
     "lost": "The connection to OpenAI was lost and didn't come back. Hold the talk key to try again.",
 }
-JUST_TALK = "Just talk, or hold Right Ctrl."
+JUST_TALK = "Just talk, or hold {}."
 RESTING = "Cloud voice is resting. Hold the talk key to talk."
 _NAME = re.compile(r"^\W*(?:hey\s+)?jarvis\b\W*", re.IGNORECASE)
 _CODE = re.compile(r"[a-z0-9_.-]{1,60}")
@@ -555,11 +555,11 @@ class Live:
     """The conversation. Methods run on the loop, except those marked as called from any thread."""
 
     name = "cloud"
-    hint = "Hold Right Ctrl to talk"    # there is no wake word: an open microphone says so itself
 
     def __init__(self, host, *, connect=None, clock=time.monotonic):
         self.host, self.clock = host, clock
         self._service = host.service
+        self.hint = f"Hold {host.talk_key} to talk"     # there is no wake word: an open microphone says so itself
         self._connect = connect or _connect
         self.outlet, self.player = Outlet(), Player(lambda kind, burst: host.post(self._playback, kind, burst), clock)
         self._mic_muted = self._muted = False
@@ -1062,7 +1062,7 @@ class Live:
             return
         self._shown = (state, open_mic, note)
         if open_mic:        # the pop-up's own resting line asks for a wake word, and here the microphone is simply on
-            self.event("partial", text=JUST_TALK)
+            self.event("partial", text=JUST_TALK.format(self.host.talk_key))
         else:
             self.event("state", state={"starting": "working", "ready": "resting"}.get(state, state))
             if note == RESTING:

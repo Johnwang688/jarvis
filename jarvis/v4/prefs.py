@@ -17,8 +17,10 @@ MANAGERS = {
                "efforts": ["low", "medium", "high"]},
     "codex": {"models": ["gpt-6.2-sol", "gpt-6.3-astra"], "efforts": ["low", "medium", "high"]},
 }
+TALK_KEYS = {"right-ctrl": "Right Ctrl", "right-alt": "Right Alt"}     # as the voice helper on the PC knows them
 DEFAULTS = {"managerProvider": "claude", "managerModel": "claude-opus-5-6", "managerEffort": "high",
-            "cloudAllowed": False, "voiceId": "", "voiceDescription": "", "usdLimit": 2.0, "idleMinutes": 5}
+            "cloudAllowed": False, "voiceId": "", "voiceDescription": "", "usdLimit": 2.0, "idleMinutes": 5,
+            "talkKey": "right-ctrl"}
 _VOICE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _KEY = re.compile(r"[\x20-\x7e]{8,400}")
 
@@ -74,6 +76,8 @@ def _checked(values: dict) -> dict:
     idle = values["idleMinutes"]
     if type(idle) is not int or not 1 <= idle <= 60:
         raise ValueError("idle minutes must be a whole number from 1 to 60")
+    if values["talkKey"] not in tuple(TALK_KEYS):
+        raise ValueError(f"the talk key must be one of {', '.join(TALK_KEYS)}")
     return {**values, "usdLimit": float(limit)}
 
 

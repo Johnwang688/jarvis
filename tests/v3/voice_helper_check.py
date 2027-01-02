@@ -591,6 +591,26 @@ class TestKey(unittest.TestCase):
         talk.drain()
         self.assertEqual(states, [True, False, True, False, True, False])
 
+    def test_another_talk_key(self):
+        states = []
+        talk = key.TalkKey(states.append, clock=lambda: 0, talk=key.RIGHT_ALT)
+        for pressed, message in ((key.RIGHT_CTRL, 0x100), (key.RIGHT_CTRL, 0x101), (key.RIGHT_ALT, 0x104), (key.RIGHT_ALT, 0x104),
+                                 (key.RIGHT_ALT, 0x105)):
+            talk.enqueue(pressed, 0, message)
+        talk.drain()
+        self.assertEqual(states, [True, False])
+
+    def test_only_a_real_press_of_right_alt_as_the_talk_key_is_kept_from_apps(self):
+        down = set()        # as Windows counts them
+        for message in (0x100, 0x104, 0x101, 0x105):
+            self.assertTrue(key.kept(key.RIGHT_ALT, 0, message, key.RIGHT_ALT, down.__contains__))
+            for pressed, flags, talk in ((key.RIGHT_ALT, 0, key.RIGHT_CTRL), (key.RIGHT_CTRL, 0, key.RIGHT_CTRL),
+                                         (key.RIGHT_CTRL, 0, key.RIGHT_ALT), (0xA4, 0, key.RIGHT_ALT), (0x09, 0, key.RIGHT_ALT),
+                                         (key.RIGHT_ALT, 0x10, key.RIGHT_ALT)):
+                self.assertFalse(key.kept(pressed, flags, message, talk, down.__contains__))
+        down.add(key.RIGHT_ALT)     # held since before the helper began: its end must get through, or it stays stuck
+        self.assertFalse(key.kept(key.RIGHT_ALT, 0, 0x105, key.RIGHT_ALT, down.__contains__))
+
     def test_fake_hook_runs_on_the_worker_and_is_closed(self):
         changes, closed = Queue(), threading.Event()
 

@@ -26,6 +26,7 @@ APPROVALS = ("asking", "needs_click")
 
 RESTING_TEXT = 'Say “Jarvis” · or hold Right Ctrl'
 MIC_OFF_TEXT = 'Mic off · hold Right Ctrl to talk'
+
 SPEAKING_HINT = 'Say “stop” or press the key to interrupt'
 ASKING_HINT = 'Say “yes” or “no”, or click a button.'
 WAITING_HINT = 'Click a button, or wait for the prompt.'
@@ -73,6 +74,13 @@ _JOB = {
 }
 _ROW = 26
 _ASK = 76
+
+
+def name_talk_key(name):
+    """Once, before anything is drawn, when the talk key isn't Right Ctrl."""
+    global RESTING_TEXT, MIC_OFF_TEXT
+    RESTING_TEXT = f'Say “Jarvis” · or hold {name}'
+    MIC_OFF_TEXT = f'Mic off · hold {name} to talk'
 
 
 def _clean(value):

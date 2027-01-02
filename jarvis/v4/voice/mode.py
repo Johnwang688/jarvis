@@ -10,7 +10,7 @@ import logging
 from threading import Lock
 import time
 
-from jarvis.v4.prefs import read_key
+from jarvis.v4.prefs import TALK_KEYS, read_key
 from jarvis.v4.voice import SEVERAL, spawn
 from jarvis.v4.voice.usage import Usage
 
@@ -45,6 +45,7 @@ class VoiceMode:
         self._loop = self._engine = self._link = None
         self._jobs = set()
         self._running = []                  # the tasks that go with the engine
+        self._talk = "right-ctrl"           # from when voice was turned on
         self._launched = self._joined = False       # a pop-up was started; it is there
         self._waiting_since = 0.0
         self._panel = None
@@ -108,10 +109,15 @@ class VoiceMode:
         if self._engine is not None:
             self._engine.hush()
 
+    @property
+    def talk_key(self) -> str:
+        return TALK_KEYS[self._talk]
+
     # --- up and down, always with the lock held -------------------------------------------------------------------
 
     async def _up(self, kind: str, stops: int) -> str | None:
         self.service.hub.update("voice", on=True, engine=kind, state="starting", note="", helper=False)
+        self._talk = self.service.prefs.get()["talkKey"]
         try:
             engine = await self._build(kind)
         except Exception as error:
@@ -166,7 +172,8 @@ class VoiceMode:
     def _default_link(self, session_factory):
         from jarvis.v3.voice.link import VoiceLink
 
-        return VoiceLink(session_factory, port=self.service.s.voice_port, panel=True)
+        return VoiceLink(session_factory, port=self.service.s.voice_port, panel=True,
+                         talk_key=None if self._talk == "right-ctrl" else self._talk)
 
     async def _down(self, note: str = "") -> None:
         engine, link, coming = self._engine, self._link, self._launched and not self._joined

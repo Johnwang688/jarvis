@@ -30,7 +30,7 @@ from jarvis.v4.state import Hub
 
 LOG = logging.getLogger("jarvis.v4")
 FIELDS = {"id", "startedAt", "kind", "input", "model", "session", "outcome", *records._TIMES, *records._COUNTS}
-VOICE_SETTINGS = ("cloudAllowed", "voiceId", "voiceDescription", "usdLimit", "idleMinutes")
+VOICE_SETTINGS = ("cloudAllowed", "voiceId", "voiceDescription", "usdLimit", "idleMinutes", "talkKey")
 TEXT_LIMIT = 20_000         # of one request or correction
 ID = string("Its id, such as T4, M2 or J1.", 40)
 HAND_OVER = tool(
@@ -624,7 +624,7 @@ COMMANDS = {
     "hush": (Service._do_hush, {}),
     "manager": (Service._do_manager, {"provider": _TEXT, "model": _MAYBE, "effort": _MAYBE}),
     "settings": (Service._do_settings, {"cloudAllowed": _MAYBE_SWITCH, "voiceId": _MAYBE, "voiceDescription": _MAYBE,
-                                        "usdLimit": ((int, float), False), "idleMinutes": ((int,), False)}),
+                                        "usdLimit": ((int, float), False), "idleMinutes": ((int,), False), "talkKey": _MAYBE}),
     "read": (Service._do_read, {"id": _TEXT}),
     "withdraw": (Service._do_withdraw, {"id": _TEXT}),
     "open": (Service._do_open, {"id": _TEXT}),

@@ -1,4 +1,4 @@
-"""Physical Right Ctrl push-to-talk for Windows."""
+"""Physical push-to-talk for Windows: Right Ctrl, or another key from KEYS."""
 
 from contextlib import contextmanager
 from queue import Empty, SimpleQueue
@@ -6,7 +6,10 @@ import threading
 import time
 
 
-RIGHT_CTRL = 0xA3
+RIGHT_CTRL, RIGHT_ALT = 0xA3, 0xA5
+KEYS = {"right-ctrl": (RIGHT_CTRL, "Right Ctrl"), "right-alt": (RIGHT_ALT, "Right Alt")}
+# Apps open their menu when Alt is pressed and let go by itself, so they never get to see it.
+KEPT_FROM_APPS = frozenset({RIGHT_ALT})
 HOLD_SECONDS = 120
 # A double tap is two clean presses, each shorter than TAP_SECONDS, starting within DOUBLE_SECONDS.
 TAP_SECONDS = 0.25
@@ -22,9 +25,16 @@ def physical_event(key, flags, message):
     return key, message in _DOWN
 
 
+def kept(key, flags, message, talk, is_down):
+    """Whether the talk key stays hidden from every app. One that Windows already counts as down, because it was held before
+    this began, goes through until it is up: hiding only its end would leave it stuck."""
+    return (key == talk and key in KEPT_FROM_APPS and physical_event(key, flags, message) is not None
+            and not is_down(key))
+
+
 class Hold:
-    def __init__(self, on_key, on_double=None):
-        self._on_key, self._on_double = on_key, on_double
+    def __init__(self, on_key, on_double=None, key=RIGHT_CTRL):
+        self._on_key, self._on_double, self._key = on_key, on_double, key
         self._pressed = set()
         self._until = None
         self._down_at = self._tap_at = None  # Starts of the press in progress and of the last tap.
@@ -42,12 +52,12 @@ class Hold:
         self.tick(now)
         if not down:
             self._pressed.discard(key)
-            if key == RIGHT_CTRL:
+            if key == self._key:
                 self.end()
                 self._released(now)
         elif key not in self._pressed:
             self._pressed.add(key)
-            if key != RIGHT_CTRL:
+            if key != self._key:
                 self.end()
                 self._down_at = self._tap_at = None  # A shortcut is not a tap.
             elif len(self._pressed) == 1:
@@ -68,6 +78,9 @@ class Hold:
 
 
 class WindowsHook:
+    def __init__(self, talk=RIGHT_CTRL):
+        self._talk = talk
+
     @contextmanager
     def open(self, enqueue):
         import ctypes as c
@@ -87,17 +100,24 @@ class WindowsHook:
         user.UnhookWindowsHookEx.argtypes = (w.HANDLE,)
         user.CallNextHookEx.argtypes = (w.HANDLE, c.c_int, w.WPARAM, w.LPARAM)
         user.CallNextHookEx.restype = c.c_ssize_t
+        user.GetAsyncKeyState.argtypes = (c.c_int,)
+        user.GetAsyncKeyState.restype = c.c_short
         user.MsgWaitForMultipleObjects.argtypes = (w.DWORD, c.c_void_p, w.BOOL, w.DWORD, w.DWORD)
         user.PeekMessageW.argtypes = (c.POINTER(w.MSG), w.HWND, w.UINT, w.UINT, w.UINT)
         user.TranslateMessage.argtypes = (c.POINTER(w.MSG),)
         user.DispatchMessageW.argtypes = (c.POINTER(w.MSG),)
         user.DispatchMessageW.restype = c.c_ssize_t
 
+        def is_down(key):       # inside the hook this is still the state from before the event
+            return user.GetAsyncKeyState(key) < 0
+
         @callback_type
         def callback(code, message, address):
             if code == 0:
                 data = c.cast(address, c.POINTER(Key)).contents
                 enqueue(data.key, data.flags, message)
+                if kept(data.key, data.flags, message, self._talk, is_down):
+                    return 1
             return user.CallNextHookEx(None, code, message, address)
 
         message = w.MSG()
@@ -118,9 +138,10 @@ class WindowsHook:
 
 
 class TalkKey:
-    def __init__(self, on_key, *, hook=None, on_error=None, on_double=None, clock=time.monotonic):
-        self._hold = Hold(on_key, on_double)
-        self._hook = WindowsHook() if hook is None else hook
+    def __init__(self, on_key, *, hook=None, on_error=None, on_double=None, clock=time.monotonic,
+                 talk=RIGHT_CTRL):
+        self._hold = Hold(on_key, on_double, talk)
+        self._hook = WindowsHook(talk) if hook is None else hook
         self._on_error, self._clock = on_error, clock
         self._events = SimpleQueue()
         self._stop = threading.Event()

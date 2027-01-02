@@ -45,7 +45,7 @@ class Preferences(Folder):
                        {"managerModel": "gpt-6.2-sol"}, {"managerEffort": "max"}, {"cloudAllowed": 1},
                        {"voiceId": "a b"}, {"voiceId": "a" * 129}, {"voiceDescription": "a\nb"},
                        {"voiceDescription": "a" * 601}, {"usdLimit": -1}, {"usdLimit": 51}, {"usdLimit": True},
-                       {"usdLimit": float("nan")}, {"idleMinutes": 0}, {"idleMinutes": 61}, {"idleMinutes": 2.5},
+                       {"usdLimit": float("nan")}, {"idleMinutes": 0}, {"idleMinutes": 61}, {"idleMinutes": 2.5}, {"talkKey": "left-alt"}, {"talkKey": None}, {"talkKey": []},
                        {"nothing": 1}):
             with self.subTest(fields=fields), self.assertRaises(ValueError):
                 kept.update(**fields)

@@ -316,9 +316,9 @@ class VoiceLink:
     The helper it launches is told that it is v4's, and leaves when it finds no link.
     """
 
-    def __init__(self, session_factory, *, port=None, key_path=None, panel=False):
+    def __init__(self, session_factory, *, port=None, key_path=None, panel=False, talk_key=None):
         self._factory = session_factory
-        self._offers_panel = panel
+        self._offers_panel, self._talk_key = panel, talk_key
         self._panel = None
         self._panel_lock = threading.Lock()  # Taken before _lock and a peer's own lock, never after.
         self._port = config.VOICE_LINK_PORT if port is None else port
@@ -373,7 +373,7 @@ class VoiceLink:
                                        and self._helper_process.poll() is None):
                 return False
             try:
-                self._helper_process = (installation.launch(self.port, v4=True) if self._offers_panel
+                self._helper_process = (installation.launch(self.port, v4=True, talk_key=self._talk_key) if self._offers_panel
                                         else installation.launch(self.port))
             except (OSError, subprocess.SubprocessError):
                 raise installation.HelperUnavailable("Could not start the Windows voice helper.") from None

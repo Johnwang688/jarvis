@@ -228,12 +228,13 @@ class Commands(unittest.TestCase):
                  (("voice", "off"), {"op": "voice", "on": False}),
                  (("voice", "allow-cloud", "--off"), {"op": "settings", "cloudAllowed": False}),
                  (("voice", "limit", "3.5"), {"op": "settings", "usdLimit": 3.5}),
+                 (("voice", "talk-key", "right-alt"), {"op": "settings", "talkKey": "right-alt"}),
                  (("cancel", "J1"), {"op": "stop", "id": "J1"}),
                  (("steer", "T4", "keep", "the", "font"), {"op": "steer", "id": "T4", "text": "keep the font"})]
         self.serve(*[answer("Fine.") for _ in cases])
         for words, _ in cases:
             run = self.jarvis(*words)
-            self.assertEqual((run.returncode, run.stdout), (0, "Fine.\n"), (words, run.stderr))
+            self.assertEqual((run.returncode, run.stdout.splitlines()[0]), (0, "Fine."), (words, run.stderr))
         self.assertEqual(self.requests, [request for _, request in cases])
 
     def test_a_refusal_is_plain_and_exits_1(self):
@@ -341,7 +342,7 @@ class Commands(unittest.TestCase):
         with mock.patch("jarvis.v4.opening.open_hud", return_value=False):
             code, out, errors = self.run_here("hud")
         self.assertEqual((code, "fake-token" in out + errors, "localhost" in out + errors), (1, False, False))
-        self.assertIn("double-tap Right Ctrl", errors)
+        self.assertIn("double-tap the talk key", errors)
         self.assertEqual(self.requests, [{"op": "hud"}, {"op": "hud"}])
 
 
