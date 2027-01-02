@@ -1014,7 +1014,7 @@ class Desk(Case):
         await self.do("steer", id="T1", text="gently")
         gate.set()
         await self.seen("tasks", lambda row: row["state"] == "done")
-        screen, added = [block["text"] for block in self.claude.clients[0].results[0]["content"]]
+        screen, _windows, added = [block["text"] for block in self.claude.clients[0].results[0]["content"]]
         code = added.split("]")[0].strip("[")
         self.assertIn(code, self.claude.clients[0].options.system_prompt)
         self.assertNotIn(code, self.claude.clients[1].options.system_prompt)

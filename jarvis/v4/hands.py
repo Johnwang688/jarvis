@@ -14,6 +14,7 @@ from claude_agent_sdk._internal._mcp_compat import build_tool_server
 from mcp.types import CallToolResult, Tool
 
 from jarvis.v4.connector import ConnectorError
+from jarvis.v4.pc import Pc, either, listed
 
 LOG = logging.getLogger("jarvis.v4")
 T3_TOOLS = frozenset({"list_projects", "list_threads", "start_manager_thread", "start_thread", "message_thread",
@@ -26,6 +27,9 @@ OWN_TOOLS = frozenset({"hand_to_manager", "whats_running", "stop_task", "steer_t
 # and going on after he pressed Esc, are the owner's alone.
 PC_TOOLS = frozenset({"screenshot", "get_screen_info", "list_windows", "inspect_point", "click", "move_mouse", "drag", "scroll",
                       "type_text", "press_keys", "focus_window", "run_actions", "wait"})
+# After these a window may have come or gone, so the last one of a step comes back with the list of them.
+CHANGES = frozenset({"click", "type_text", "press_keys", "focus_window", "run_actions", "wait"})
+CHECK_S = 3.0       # how long an answer may wait for that list
 # v4 waits for approvals and threads itself; the logs are for the owner's `timings`.
 HIDDEN = frozenset({"await_approval", "cancel_approval", "wait_for_threads", "search_logs", "get_logs"})
 BENCHMARK = ("quiz", "quizRun")
@@ -40,6 +44,9 @@ BLOCKED = BUSY + " Tell him that, and that he can ask again in a moment. Don't t
 TAKEN = ("{id} is using the PC for this request: {ask}\nSo nothing was sent to it. If the owner is correcting or "
          "replacing {id}, pass his words on with steer_task, or stop it with stop_task and then go on. Otherwise "
          "finish without the PC, or tell him what is using it.")
+WINDOWS = "The windows that are open now:\n{}"
+UNCHECKED = ("The open windows couldn't be checked. Look with list_windows or a screenshot before you say whether this "
+             "worked.")
 ADDED = "[{mark}] The owner added this while you were working:\n{words}"
 DICTATE = Tool.model_validate({
     "name": "dictate",
@@ -138,8 +145,9 @@ class Hands:
     """`only` names the connector tools to offer. `local` holds Jarvis's own: (Tool, async handler(turn, arguments)),
     whose answer is a text or a whole tool result, or Refused. They replace a connector tool of the same name."""
 
-    def __init__(self, connector, settings, tools: list[dict], lane: Lane | None = None, *, only=None, local=()):
-        self.connector, self.settings, self.lane = connector, settings, lane or Lane()
+    def __init__(self, connector, settings, tools: list[dict], lane: Lane | None = None, pc: Pc | None = None, *, only=None,
+                 local=()):
+        self.connector, self.settings, self.lane, self.pc = connector, settings, lane or Lane(), pc or Pc(connector)
         self.tools, self._props = {}, {}
         self._local = {tool.name: handler for tool, handler in local}
         for raw in tools:
@@ -185,6 +193,7 @@ class Hands:
         turn.tool_start()
         try:
             async with turn.lock:     # the CLI may send a step's calls together; they run one after another
+                last = turn.take_call()
                 if turn.skip:
                     await asyncio.sleep(0.05)   # the frame that clears the flag may not have been read yet
                     if turn.skip:
@@ -198,10 +207,10 @@ class Hands:
                     return _failed(BLOCKED)
                 if over.is_set():
                     return _failed(ENDING if turn.interrupt.is_set() else SKIPPED)
-                task = self.lane.follow(self._send(turn, over, name, arguments), pc=pc)
+                task = self.lane.follow(self._send(turn, over, name, arguments, last), pc=pc)
                 turn.tasks.add(task)
                 task.add_done_callback(turn.tasks.discard)
-                return task.result() if await _either(task, over) else _failed(LEFT)
+                return task.result() if await either(task, over) else _failed(LEFT)
         except asyncio.CancelledError:      # what waits behind a cancelled call was planned on top of it
             turn.recall(since=over)
             raise
@@ -221,11 +230,13 @@ class Hands:
                 self.lane.release(turn)     # it leaves the PC alone from here on, so it isn't in anyone's way
                 turn.emit("blocked", message=BUSY)
                 return False
-            await _either(holder, over, timeout=left)
+            await either(holder, over, timeout=left)
         return True
 
-    async def _send(self, turn, over, name, arguments) -> dict:
+    async def _send(self, turn, over, name, arguments, last) -> dict:
         arguments = {key: value for key, value in arguments.items() if key not in BENCHMARK}
+        if last and is_pc(name) and arguments.get("screenshot") is False:
+            del arguments["screenshot"]     # what he is told next must come from a look, not from a guess
         target = name
         if name == "dictate":
             text = arguments["text"]
@@ -238,9 +249,17 @@ class Hands:
                              else self._act(turn, over, target, arguments))
         finally:
             turn.ran[index] = (name, ok)
+        if name in CHANGES and (last or not ok) and not self.pc.off and not over.is_set():
+            raw = await self._with_windows(turn, over, raw)
         if not ok:
             turn.skip = turn.skip or not over.is_set()      # a cancelled call that ends late has no say in the next step
         return raw
+
+    async def _with_windows(self, turn, over, raw) -> dict:
+        with turn.clock.stage("actions"):
+            rows = await self.pc.fresh(over, timeout=CHECK_S, task=turn.clock.id)
+        said = UNCHECKED if rows is None else WINDOWS.format(listed(rows))
+        return {**raw, "content": [*(raw.get("content") or ()), {"type": "text", "text": said}]}
 
     async def _own(self, turn, name, arguments) -> tuple[dict, bool | None]:
         """One of Jarvis's own tools, with the same answer as `_act`."""
@@ -259,12 +278,21 @@ class Hands:
     async def _act(self, turn, over, target, arguments) -> tuple[dict, bool | None]:
         """The result and whether it worked: True, False, or None when it may have run."""
         try:
+            sent = self.pc.clock()
             with turn.clock.action():
-                raw = await self.connector.call(target, self._speedy(target, arguments), task=turn.clock.id,
-                                                timeout=self.settings.call_timeout, over=over)
+                if target == "list_windows":
+                    async with asyncio.timeout(self.settings.call_timeout):
+                        raw = await self.pc.ask(over, task=turn.clock.id)
+                else:
+                    raw = await self.connector.call(target, self._speedy(target, arguments), task=turn.clock.id,
+                                                    timeout=self.settings.call_timeout, over=over)
+            if is_pc(target):
+                raw = self.pc.heard(raw, sent)
             held = fields(raw)
             if held.get("status") == "needs_approval" and isinstance(held.get("approvalId"), str):
                 return await self._hold(turn, over, held)
+        except TimeoutError:
+            return _failed("The PC didn't list its windows in time. Nothing was changed."), False
         except ConnectorError as error:
             if error.ran is False:
                 return _failed(f"{error} It didn't run."), False
@@ -331,7 +359,7 @@ class Hands:
         call = asyncio.ensure_future(self.connector.call(
             "await_approval", {"approvalId": approval_id, "timeoutSeconds": poll}, task=turn.clock.id, timeout=poll + 30))
         try:
-            return call.result() if await _either(call, *ends) else None
+            return call.result() if await either(call, *ends) else None
         finally:
             call.cancel()
             await asyncio.gather(call, return_exceptions=True)
@@ -353,17 +381,6 @@ class Hands:
         until = clock() + self.settings.approval_limit_s
         while clock() < until and not (await self._cancel(task_id, approval_id))[0]:
             await asyncio.sleep(self.settings.approval_retry_s)
-
-
-async def _either(task, *ends, timeout=None) -> bool:
-    """Wait for `task` or one of the events, whichever is first: whether the task is done. It isn't cancelled here."""
-    ended = [asyncio.ensure_future(event.wait()) for event in ends]
-    try:
-        await asyncio.wait({task, *ended}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
-        return task.done()
-    finally:
-        for waiter in ended:
-            waiter.cancel()
 
 
 def _without_benchmark(raw: dict) -> dict:

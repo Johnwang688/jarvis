@@ -11,6 +11,7 @@ import urllib.request
 
 from fake_connector import text
 from jarvis.v4.awareness import Awareness
+from jarvis.v4.pc import Pc
 from jarvis.v4.settings import Settings
 from jarvis.v4.state import Hub
 from jarvis.v4.web import Web
@@ -112,7 +113,7 @@ class Looking(unittest.IsolatedAsyncioTestCase):
                 await self.gate.wait()
             return text(WINDOWS)
 
-        self.eyes = Awareness(SimpleNamespace(call=call), self.hub, projects=lambda: ["fixture-app", "other"], clock=lambda: self.now)
+        self.eyes = Awareness(Pc(SimpleNamespace(call=call)), self.hub, projects=lambda: ["fixture-app", "other"], clock=lambda: self.now)
         self.addCleanup(self.eyes.stop)
 
     async def test_it_never_looks_while_voice_is_off(self):

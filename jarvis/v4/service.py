@@ -24,6 +24,7 @@ from jarvis.v4.desk import BUSY_STATES, Board, Desk
 from jarvis.v4.hands import T3_TOOLS, Hands, Lane, Refused, first_text, web
 from jarvis.v4.office import Office, string, tool, words
 from jarvis.v4.outbox import Outbox
+from jarvis.v4.pc import Pc
 from jarvis.v4.prefs import MANAGERS, Prefs, read_key
 from jarvis.v4.state import Hub
 
@@ -75,7 +76,7 @@ class Service:
         self._manager_factory, self._codex_factory = manager_factory, codex_factory
         self._voice_factory, self._web_factory = voice_factory, web_factory
         self.hub, self.prefs = Hub(), Prefs(settings.prefs_file)
-        self.connector = self.outbox = self.brain = self.desk = self.office = self._server = None
+        self.connector = self.pc = self.outbox = self.brain = self.desk = self.office = self._server = None
         self.awareness = self.voice = self.web = None
         self.connector_state = "unreachable"
         self.lane = Lane()          # outlives every session, request and set of tools
@@ -116,6 +117,7 @@ class Service:
         s = self.s
         self._cli, self._env = (self._preflight or (lambda: preflight(s)))()
         self.connector = Connector(s.connector_url, s.link_file)
+        self.pc = Pc(self.connector)
         self.outbox = Outbox(s.queue_dir, self.connector.post_task, limit=s.queue_limit)
         self.brain = Brain(s, self._factory)
         board = Board(self.hub)
@@ -152,7 +154,7 @@ class Service:
     async def _make_awareness(self):
         from jarvis.v4.awareness import Awareness
 
-        return Awareness(self.connector, self.hub, projects=lambda: self._projects)
+        return Awareness(self.pc, self.hub, projects=lambda: self._projects)
 
     async def _make_voice(self):
         make = self._voice_factory
@@ -226,6 +228,8 @@ class Service:
         await self.lane.close()
         if self.brain is not None:
             await self.brain.close()
+        if self.pc is not None:
+            await self.pc.close()
         if self.connector is not None:
             await self.connector.aclose()
         await _close(self.web)
@@ -517,7 +521,7 @@ class Service:
         own = [(HAND_OVER, self._hand_over), (RUNNING, self._running), (STOP_TASK, self._stop_task),
                (STEER_TASK, self._steer_task)]
         only = {row["name"] for row in tools} - T3_TOOLS
-        return Hands(self.connector, self.s, tools, self.lane, only=only, local=own)
+        return Hands(self.connector, self.s, tools, self.lane, self.pc, only=only, local=own)
 
     async def _hand_over(self, turn, arguments) -> str:
         task = next((task for task in self.desk.running if task.turn is turn), None)

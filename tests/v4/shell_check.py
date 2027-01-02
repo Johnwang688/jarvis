@@ -15,6 +15,7 @@ from unittest import mock
 from fake_connector import text
 from jarvis.v4 import opening, prefs, voices
 from jarvis.v4.awareness import Awareness
+from jarvis.v4.pc import Pc
 from jarvis.v4.state import Hub
 
 
@@ -112,7 +113,7 @@ class Looking(unittest.IsolatedAsyncioTestCase):
                 raise self.answer
             return self.answer
 
-        self.eyes = Awareness(SimpleNamespace(call=call), self.hub, projects=lambda: ["Plan", "Plan \"x", "Pla"],
+        self.eyes = Awareness(Pc(SimpleNamespace(call=call)), self.hub, projects=lambda: ["Plan", "Plan \"x", "Pla"],
                               clock=lambda: self.now)
         self.eyes.start()
         self.addCleanup(self.eyes.stop)
@@ -133,7 +134,7 @@ class Looking(unittest.IsolatedAsyncioTestCase):
         for _ in range(3):
             self.eyes.look()
             self.now += 5
-        await asyncio.sleep(0)
+        await asyncio.sleep(0.02)
         self.assertEqual(self.calls, before + 1)
         self.gate.set()
         await self.eyes.line()      # waits for the read in flight

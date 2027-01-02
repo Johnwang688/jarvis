@@ -364,6 +364,10 @@ class Stuck(Case):
 class Unsent(Case):
     """What hasn't left when the call ends never leaves: it is not held back for later."""
 
+    def sent(self):
+        """Every call but the window list that follows an action by itself."""
+        return [call for call in self.fake.calls if call["name"] != "list_windows"]
+
     async def renewing(self, script, *more):
         """Start a request whose first action waits on a sign-in renewal before it can be sent at all."""
         await self.start(script, *more)
@@ -391,7 +395,7 @@ class Unsent(Case):
         resume.set()
         await self.events(reader)
         self.one(await self.say("Type."), "reply")
-        self.assertEqual([call["name"] for call in self.fake.calls], ["type_text"])
+        self.assertEqual([call["name"] for call in self.sent()], ["type_text"])
 
     async def test_a_call_claude_cancelled_before_it_left(self):
         async def cancels(client, _prompt):
@@ -415,7 +419,7 @@ class Unsent(Case):
         await asyncio.sleep(0.05)
         resume.set()
         self.one(await self.events(reader), "reply")
-        self.assertEqual([call["name"] for call in self.fake.calls], ["type_text"])
+        self.assertEqual([call["name"] for call in self.sent()], ["type_text"])
 
     async def test_cancelling_a_queued_call_leaves_the_one_before_it_alone(self):
         release = Event()
@@ -436,7 +440,7 @@ class Unsent(Case):
 
         await self.start(cancels_the_second)
         self.assertEqual(self.one(await self.say(), "reply")["text"], "answered")
-        self.assertEqual([call["name"] for call in self.fake.calls], ["click"])
+        self.assertEqual([call["name"] for call in self.sent()], ["click"])
 
 
 class Again(Case):

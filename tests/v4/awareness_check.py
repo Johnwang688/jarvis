@@ -10,6 +10,7 @@ from fake_connector import text
 from fake_live import KEY
 from jarvis.v4 import awareness
 from jarvis.v4.awareness import Awareness
+from jarvis.v4.pc import Pc as Looks
 from jarvis.v4.prefs import write_key
 from jarvis.v4.state import Hub
 from service_check import Case as ServiceCase
@@ -47,7 +48,7 @@ class Pc:
         return text(rows)
 
     def eyes(self, hub, **options):
-        return Awareness(self, hub, projects=lambda: ["alpha-app", "beta-site"],
+        return Awareness(Looks(self), hub, projects=lambda: ["alpha-app", "beta-site"],
                          **{"every_s": 0.02, "min_gap_s": 0.0, **options})
 
 
@@ -122,7 +123,8 @@ class Alone(Watching, unittest.IsolatedAsyncioTestCase):
             for window in (EDITOR, BROWSER, NOTES):
                 self.pc.front = window
                 await self.shows(window)
-        kept = repr({name: value for name, value in vars(self.eyes).items() if name not in ("connector", "projects")})
+        kept = repr({name: value for name, value in vars(self.eyes).items() if name not in ("pc", "projects")})
+        kept += repr(vars(self.eyes.pc))
         everything = kept + json.dumps(self.hub_.snapshot())
         for old in (EDITOR, BROWSER):
             self.assertNotIn(old["title"], everything)
