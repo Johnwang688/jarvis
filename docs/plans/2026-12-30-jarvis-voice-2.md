@@ -97,8 +97,8 @@ while he talks stops only the talking.
 
 **Cloud.** GPT-Live over a WebSocket from the service, 16 kHz both ways, `store: false`. The key is asked for in a
 terminal, kept in a private file and never shown. A custom voice is made from a written description of its sound,
-never of a named person. The connection closes after a few idle minutes and comes back with the talk key, the
-HUD or a waiting report. When a connection is lost, the next one gets the conversation as text and the jobs as
+never of a named person. The connection closes after 30 quiet seconds and comes back with the talk key or an
+answer he waits for. [The notes](../notes/v4.md#gpt-live) have the rules. When a connection is lost, the next one gets the conversation as text and the jobs as
 they are now. Speech is cut on the PC at once, before the model knows.
 
 **Spending.** Audio time is counted per day. At the daily limit, cloud voice stops and says so. The local voice
@@ -111,7 +111,7 @@ manager are still cloud models, and the HUD says so.
 
 | | Cloud voice | Local voice |
 |---|---|---|
-| Microphone audio while voice is on and not muted | OpenAI | stays here |
+| Microphone audio while he holds the talk key | OpenAI | stays here |
 | The words | OpenAI and Anthropic, and OpenAI again with a Codex manager | Anthropic, and OpenAI with a Codex manager |
 | Front app and title, with a request | the same models as the words | the same |
 | A picture, when the desk takes one | Anthropic | Anthropic |
@@ -128,7 +128,7 @@ cannot approve. The existing connector checks stay as they are.
 
 | Section | Fields |
 |---|---|
-| `voice` | `on`, `engine` (`cloud`, `local`), `state` (`off`, `starting`, `ready`, `listening`, `working`, `speaking`, `error`), `micMuted`, `speakerMuted`, `note`, `helper`, `secondsToday`, `usdToday`, `usdLimit` |
+| `voice` | `on`, `engine` (`cloud`, `local`), `state` (`off`, `starting`, `ready`, `listening`, `working`, `speaking`, `error`), `micMuted`, `speakerMuted`, `note`, `helper`, `secondsSession`, `usdSession`, `secondsToday`, `usdToday`, `usdLimit` |
 | `desktop` | `watching`, and while it is true `app`, `title`, `project`, `at` |
 | `transcript` | `id`, `who` (`you`, `jarvis`), `text`, `final`, `via`, `at`. The last 60 lines |
 | `tasks` | `id`, `kind` (`desk`, `manager`), `text`, `state` (`waiting`, `working`, `approval`, `done`, `failed`, `stopped`), `step`, `at` |
@@ -136,7 +136,7 @@ cannot approve. The existing connector checks stay as they are.
 | `approvals` | `id`, `task`, `summary`, `link`, `expiresAt` |
 | `reports` | `id`, `job`, `kind`, `text`, `heard`, `at` |
 | `manager` | `provider`, `model`, `effort`, `state` (`ready`, `busy`, `starting`, `down`), `note`, `choices` |
-| `settings` | `cloudAllowed`, `keySet`, `voiceId`, `voiceDescription`, `usdLimit`, `idleMinutes`, `localReady` |
+| `settings` | `voiceEngine`, `cloudAllowed`, `keySet`, `voice`, `voiceId`, `voiceDescription`, `usdLimit`, `idleSeconds`, `maxMinutes`, `openMic`, `talkKey`, `localReady` |
 
 ## The HUD
 
