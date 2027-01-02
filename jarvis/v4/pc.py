@@ -23,14 +23,16 @@ _WHY = {"esc": "He stopped PC control by pressing Esc.",
         "lost": "PC control stopped by itself: what watches for his Esc key quit, so a press may have been missed.",
         "pause": "He paused PC control."}
 _PARTLY = "may already have happened"
+_BATCH = re.compile(r"Batch: \d+ of \d+ steps ran; [^.]*\.")
 WAY_BACK = ("Only he can turn it back on, with Resume Claude on the approvals page. Nothing he says or writes to you "
             "does it.")
-REFUSED = ("{why} {partly}Everything that was waiting was dropped. Tell him that it is off and how it comes back. " + WAY_BACK
+REFUSED = ("{why} {done}Everything that was waiting was dropped. Tell him that it is off and how it comes back. " + WAY_BACK
            + " End your turn, and don't try again in this request.")
 STILL_OFF = ("{why} That was still so when Jarvis last looked, but he may turn it back on at any moment. So if this needs "
-             "the PC, try it before you say it is off. " + WAY_BACK)
+             "the PC, try it before you say it is off. If he only asks whether it is on, look with list_windows and do nothing "
+             "else. " + WAY_BACK)
 BACK_ON = ("PC control is back on: he resumed it. Whatever was said before about it being off is over, so use the PC as "
-           "usual.")
+           "usual. What he had asked for before the stop ended with it: do that only if he asks for it again.")
 
 
 class Pc:
@@ -42,16 +44,19 @@ class Pc:
         self._off_at = 0.0
         self._look: asyncio.Task | None = None
 
-    def heard(self, raw, sent: float) -> dict:
-        """Take in one PC tool's answer to a call that left at `sent`. A refusal comes back in Jarvis's own words: the
-        connector's suggest a way back that doesn't exist here."""
-        said = _text(raw)
+    def heard(self, raw, sent: float | None = None) -> dict:
+        """Take in the answer to a call that left at `sent`, or without it when the PC answers that call while it is off
+        too. A refusal comes back in Jarvis's own words: the connector's suggest a way back that doesn't exist here."""
+        said = first_text(raw)
         refusal = _OFF.match(said) if raw.get("isError") else None
         if refusal is not None:
             self.off, self._off_at = _WHY[refusal.lastgroup], self.clock()
-            partly = "Some of this call's input may already have happened; nothing was undone. " if _PARTLY in said else ""
-            return {"content": [{"type": "text", "text": REFUSED.format(why=self.off, partly=partly)}], "isError": True}
-        if self.off and not raw.get("isError") and sent > self._off_at:     # one from before the stop proves nothing
+            done = "Some of this call's input may already have happened; nothing was undone. " if _PARTLY in said else ""
+            if (batch := _BATCH.search(said)) is not None:
+                done += batch[0] + " "
+            return {"content": [{"type": "text", "text": REFUSED.format(why=self.off, done=done)}], "isError": True}
+        # An answer from before the stop proves nothing.
+        if self.off and not raw.get("isError") and sent is not None and sent > self._off_at:
             self.off = ""
             self.lifts += 1
         return raw
@@ -73,10 +78,10 @@ class Pc:
 
     async def ask(self, *ends, task: str | None = None) -> dict:
         """The connector's answer to a list asked for now. Raises when one of `ends` comes first."""
-        # One that is on its way may show the time before, and only when it is over may the next one go.
-        while self._look is not None:
-            if not await either(self._look, *ends):
-                raise ConnectorError("ended", ENDING, ran=False)
+        # One that is on its way may show the time before, and only when it is over may the next one go. All who waited for
+        # it share that next one.
+        if self._look is not None and not await either(self._look, *ends):
+            raise ConnectorError("ended", ENDING, ran=False)
         look = self.look(task)
         if not await either(look, *ends):
             raise ConnectorError("ended", ENDING)
@@ -107,8 +112,11 @@ class Pc:
         look.cancelled() or look.exception()
 
 
-def _text(raw) -> str:
-    return next((part["text"] for part in raw.get("content") or () if part.get("type") == "text"), "")
+def first_text(raw: dict) -> str:
+    """"" for anything that isn't a tool result with a text in it: no answer may raise while an approval is open."""
+    blocks = raw.get("content") if isinstance(raw, dict) else None
+    return next((block["text"] for block in (blocks if isinstance(blocks, list) else ())
+                 if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)), "")
 
 
 def windows(raw: dict) -> list[dict]:
@@ -116,8 +124,17 @@ def windows(raw: dict) -> list[dict]:
     if raw.get("isError"):
         raise ValueError("the window list failed")
     return [{"app": clean(row.get("app"), APP_CHARS), "title": clean(row.get("title"), TITLE_CHARS),
-             "front": row.get("front") is True and not row.get("minimized"), "minimized": bool(row.get("minimized"))}
-            for row in json.loads(_text(raw))]
+             "front": row.get("front") is True and not row.get("minimized"), "minimized": bool(row.get("minimized")),
+             "hwnd": str(row.get("hwnd"))}
+            for row in json.loads(first_text(raw))]
+
+
+def which(rows: list[dict]) -> tuple:
+    """What must differ for the windows to have changed: which there are, and the one in front with the letters of its
+    title. Other titles and every counter, clock and spinner change all the time and say nothing about a request."""
+    front = next((row for row in rows if row["front"]), None)
+    return (frozenset((row["app"], row["hwnd"]) for row in rows),
+            front and (front["hwnd"], "".join(char for char in front["title"] if char.isalpha())))
 
 
 def listed(rows: list[dict]) -> str:

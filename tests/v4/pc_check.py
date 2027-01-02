@@ -1,13 +1,14 @@
 """PC control on a slow PC, after Esc, and what Jarvis is shown before it says how something went. A made-up PC, loopback only."""
 
 import asyncio
+from dataclasses import replace
 import json
 from threading import Event
 import time
 import unittest
 
-from fake_claude import result, say, use
-from fake_connector import done, text
+from fake_claude import crash, result, say, use
+from fake_connector import done, held, text
 from jarvis.v4 import awareness
 from service_check import Case
 
@@ -98,6 +99,21 @@ class Slow(Pc):
         self.assertEqual(self.count(), 2)
         self.assertIn('"hwnd": 7', self.results()[0])
 
+    async def test_all_who_wait_share_the_next_check(self):
+        gate = Event()
+        gate.result = windows(NOTEPAD)
+        answers = [gate]
+        self.fake.replies["list_windows"] = lambda _args: answers.pop() if answers else windows(NOTEPAD)
+        await self.start()
+        pc = self.service.pc
+        pc.look()
+        await self.until(self.count, "a check on its way")
+        waiting = [asyncio.create_task(pc.fresh()) for _ in range(4)]
+        await asyncio.sleep(0.05)
+        gate.set()
+        self.assertTrue(all(await asyncio.gather(*waiting)))
+        self.assertEqual(self.count(), 2)
+
     async def test_it_slows_down_while_pc_control_is_stopped_and_sees_it_come_back(self):
         await self.watch()
         self.assertGreaterEqual(self.eyes.off_every_s, 10)
@@ -137,6 +153,7 @@ class Stopped(Pc):
         first, second = self.claude.queries
         self.assertNotIn("PC control", first)
         self.assertIn("PC control is back on", second)
+        self.assertIn("only if he asks for it again", second)
         self.assertTrue(second.endswith("press enter again"))
         self.assertIn('"status": "done"', self.results()[-1])
         await self.say("hello")
@@ -152,6 +169,7 @@ class Stopped(Pc):
         asked = self.claude.queries[-1]
         self.assertIn("try it before you say it is off", asked)
         self.assertIn("Resume Claude on the approvals page", asked)
+        self.assertIn("If he only asks whether it is on", asked)
 
     async def test_every_session_is_told(self):
         await self.start([use(ENTER), say("It is off.")], [say("One.")], [say("Two.")])
@@ -198,6 +216,67 @@ class Stopped(Pc):
         self.assertNotIn("until he says to go on", prompt)
         for kept in ("Start with screenshot.", "another way.", "Use run_actions when", "end your turn and don't retry."):
             self.assertIn(kept, prompt)
+
+
+    async def test_an_answer_the_pc_gives_while_paused_does_not_lift_the_pause(self):
+        self.fake.replies["get_screen_info"] = lambda _args: text({"locked": False, "paused": "paused by John"})
+        await self.start([use(ENTER), say("Off.")], [use(("get_screen_info", {})), say("Still off.")], [say("Hello.")])
+        self.off = PAUSED
+        for _ in range(3):
+            await self.say()
+        self.assertEqual((bool(self.service.pc.off), self.service.pc.lifts), (True, 0))
+        self.assertIn("try it before you say it is off", self.claude.queries[-1])
+
+    async def test_a_refused_batch_still_says_what_ran(self):
+        await self.start()
+        ran = "Batch: 2 of 5 steps ran; step 3 may have partly run and the rest were not tried."
+        told = self.service.pc.heard(text(f"{PAUSED} {ran}", isError=True))["content"][0]["text"]
+        self.assertIn(ran, told)
+        self.assertIn("Resume Claude on the approvals page", told)
+
+    async def test_a_new_session_hears_nothing_of_an_old_stop(self):
+        await self.start([use(ENTER), say("Off.")], [say("One.")], [say("Two.")], [say("Hello.")])
+        await self.warm()
+        self.off = ESC + REST
+        await self.say("press enter")
+        self.off = ""
+        self.service.brain.history = type(self.service.brain.history)(maxlen=1)     # so that talk is soon forgotten
+        await self.say("one")
+        await self.say("two")
+        next(session for session in self.service.brain.sessions if session.used).busy = True
+        await self.say("hello")
+        self.assertIn("new session", self.claude.queries[-1])
+        self.assertNotIn("PC control", self.claude.queries[-1])
+
+    async def test_esc_while_an_approval_waits_is_a_stop_and_frees_the_pc(self):
+        self.settings = replace(self.settings, pc_wait_s=0.5)
+        self.fake.replies["click"] = held()
+        gate = self.fake.replies["await_approval"] = Event()
+        gate.result = text(ESC + REST, isError=True)
+        await self.start([use(("click", {"x": 1, "y": 2})), say("Off.")], [use(ENTER), say("Done.")])
+        asked = asyncio.create_task(self.say("delete it"))
+        await self.until(lambda: self.fake.named("await_approval"), "the wait for him")
+        self.off = ESC + REST
+        gate.set()
+        await asked
+        self.assertIn("Resume Claude on the approvals page", self.results()[0])
+        self.assertIn("If he had already approved", self.results()[0])
+        self.assertEqual(self.count("cancel_approval"), 0, "the stop closed it")
+        self.off = ""
+        await self.say("press enter")
+        self.assertIn('"status": "done"', self.results()[-1], "the PC is not kept for it")
+
+    async def test_a_stop_while_it_looks_for_a_resume_sends_nothing(self):
+        await self.start([use(ENTER), say("Off.")], [say("Hello.")])
+        self.off = ESC + REST
+        await self.say("press enter")
+        self.fake.replies["list_windows"] = Event()
+        before = self.count()
+        asked = asyncio.create_task(self.say("hello"))
+        await self.until(lambda: self.count() > before, "the look")
+        await self.ask(op="stop")
+        await asked
+        self.assertEqual(len(self.claude.queries), 1)
 
 
 class Shown(Pc):
@@ -287,9 +366,124 @@ class Shown(Pc):
 
     async def test_windows_that_never_stop_changing_do_not_hold_an_answer_up(self):
         ticks = iter(range(1000))
-        self.fake.replies["list_windows"] = lambda _args: windows({**NOTEPAD, "title": f"{next(ticks)} seconds left"})
+        self.fake.replies["list_windows"] = lambda _args: windows({**NOTEPAD, "hwnd": next(ticks)})
         await self.start([use(ENTER), say("One.")], [say("Two.")], [say("Three.")], [say("Four.")])
         self.assertEqual(self.one(await self.say(), "reply")["text"], "Three.")
+
+    def opens_late(self, *, then=None, answer="Notepad didn't open."):
+        """One request whose window comes after the look that followed the action."""
+        self.rows = [POPUP]
+
+        async def script(client, _prompt):
+            await client.call(*ENTER)
+            self.rows = [POPUP, NOTEPAD]
+            if then is not None:
+                then()
+            yield result(answer)
+
+        return script
+
+    def heard_it_all(self, query):
+        for part in ("open Notepad please", "Notepad didn't open.", "Untitled - Notepad", "never a request"):
+            self.assertIn(part, query)
+
+    async def test_the_second_look_keeps_his_request_when_the_first_session_is_gone(self):
+        await self.start(self.opens_late(), [say("Notepad is open.")])
+        await self.warm()
+        brain = self.service.brain
+        release = brain._release
+
+        def rotates(session):
+            session.context = 10 ** 6
+            release(session)
+
+        brain._release = rotates
+        await self.say("open Notepad please")
+        self.assertEqual(sum(bool(client.queries) for client in self.claude.clients), 2)
+        self.heard_it_all(self.claude.queries[1])
+
+    async def test_the_second_look_keeps_his_request_when_its_session_dies(self):
+        await self.start(self.opens_late(), [crash()], [say("Notepad is open.")])
+        await self.warm()
+        await self.say("open Notepad please")
+        self.heard_it_all(self.claude.queries[-1])
+
+    async def test_words_he_added_reach_whoever_takes_the_second_look(self):
+        blue = lambda: self.service.desk.running[0].turn.note("and make it blue")
+
+        async def dies(client, _prompt):
+            raise RuntimeError("died")
+            yield
+
+        await self.start(self.opens_late(then=blue), dies, [say("Done.")])
+        await self.warm()
+        await self.say("open Notepad please")
+        self.assertEqual([query.count("and make it blue") for query in self.claude.queries], [0, 1, 1])
+
+    async def test_a_stop_during_the_second_look_is_the_end(self):
+        stuck = lambda: self.fake.replies.update(list_windows=Event())
+        await self.start(self.opens_late(then=stuck))
+        asked = asyncio.create_task(self.say())
+        await self.until(lambda: self.count() == 2, "the second look")
+        await self.ask(op="stop")
+        self.assertEqual([event for event in await asked if event["event"] == "reply"], [])
+
+    async def test_its_own_later_look_counts(self):
+        for tool in ("list_windows", "screenshot"):
+            with self.subTest(tool=tool):
+                async def looks(client, _prompt):
+                    await client.call(*ENTER)
+                    self.rows = [POPUP, NOTEPAD]
+                    await client.call(tool, {})
+                    yield result("Notepad is open.")
+
+                self.rows = [POPUP]
+                await self.start(looks, [say("Again.")])
+                await self.say()
+                self.assertEqual(len(self.claude.queries), 1)
+                await self.service.close()
+
+    async def test_only_windows_and_the_front_title_count_as_a_change(self):
+        front = {**NOTEPAD, "front": True}
+        for last, rounds in (([front, {"app": "Spotify", "title": "next song", "hwnd": 9}], 1),
+                             ([{**front, "title": "(3) Untitled - Notepad"}, {"app": "Spotify", "title": "song", "hwnd": 9}], 1),
+                             ([{**front, "title": "letter.txt - Notepad"}, {"app": "Spotify", "title": "song", "hwnd": 9}], 2),
+                             ([NOTEPAD, {"app": "Spotify", "title": "song", "hwnd": 9, "front": True}], 2),
+                             ([front], 2)):
+            with self.subTest(last=last):
+                async def script(client, _prompt):
+                    await client.call(*ENTER)
+                    self.rows = last
+                    yield result("One.")
+
+                self.rows = [front, {"app": "Spotify", "title": "song", "hwnd": 9}]
+                await self.start(script, [say("Two.")])
+                await self.say()
+                self.assertEqual(len(self.claude.queries), rounds)
+                await self.service.close()
+
+    async def test_his_words_are_typed_before_anything_is_looked_at(self):
+        await self.start([use(("click", {"x": 1, "y": 2, "screenshot": False}), ("dictate", {"text": "hi"})), say("Done.")])
+        await self.say()
+        self.assertEqual([call["name"] for call in self.fake.calls][:3], ["click", "type_text", "list_windows"])
+        self.assertIn("Untitled", self.results()[1])
+
+    async def test_a_call_that_never_arrives_does_not_hide_the_last_action(self):
+        await self.start([use(("no_such_tool", {}), BLIND), say("Done.")])
+        await self.say()
+        self.assertIn("<picture>", self.results()[-1])
+        self.assertIn("Untitled", self.results()[-1])
+
+    async def test_an_action_nobody_looked_after_is_looked_at_before_the_answer(self):
+        await self.start([use(BLIND, ("press_keys", {"wrong": 1})), say("Done.")], [say("Notepad is open.")])
+        call = self.service.brain.hands.call
+
+        async def refuses(turn, name, arguments):       # as the CLI does with arguments that don't fit
+            return await call(turn, name, arguments) if "keys" in arguments else text("bad arguments", isError=True)
+
+        self.service.brain.hands.call = refuses
+        await self.say()
+        self.assertIn('"Untitled - Notepad"', self.claude.queries[1])
 
     async def test_an_answer_stands_when_the_last_check_fails(self):
         async def then_stuck(client, _prompt):

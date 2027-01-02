@@ -14,7 +14,7 @@ from claude_agent_sdk._internal._mcp_compat import build_tool_server
 from mcp.types import CallToolResult, Tool
 
 from jarvis.v4.connector import ConnectorError
-from jarvis.v4.pc import Pc, either, listed
+from jarvis.v4.pc import Pc, either, first_text, listed, which, windows
 
 LOG = logging.getLogger("jarvis.v4")
 T3_TOOLS = frozenset({"list_projects", "list_threads", "start_manager_thread", "start_thread", "message_thread",
@@ -29,6 +29,7 @@ PC_TOOLS = frozenset({"screenshot", "get_screen_info", "list_windows", "inspect_
                       "type_text", "press_keys", "focus_window", "run_actions", "wait"})
 # After these a window may have come or gone, so the last one of a step comes back with the list of them.
 CHANGES = frozenset({"click", "type_text", "press_keys", "focus_window", "run_actions", "wait"})
+UNSEEN = "unseen"   # as Turn.shown: something may have changed since the model last saw the windows
 CHECK_S = 3.0       # how long an answer may wait for that list
 RECHECK_S = 1.5     # and for the one right before he hears how it went
 # v4 waits for approvals and threads itself; the logs are for the owner's `timings`.
@@ -48,6 +49,7 @@ TAKEN = ("{id} is using the PC for this request: {ask}\nSo nothing was sent to i
 WINDOWS = "The windows that are open now:\n{}"
 UNCHECKED = ("The open windows couldn't be checked. Look with list_windows or a screenshot before you say whether this "
              "worked.")
+DROPPED = " If he had already approved the action that was waiting, it may have partly run."
 ADDED = "[{mark}] The owner added this while you were working:\n{words}"
 DICTATE = Tool.model_validate({
     "name": "dictate",
@@ -73,13 +75,6 @@ def kind_of(ran) -> str:
     if any(name == "dictate" for name, _ in ran):
         return "dictation"
     return "computer" if any(is_pc(name) for name, _ in ran) else "chat"
-
-
-def first_text(raw: dict) -> str:
-    """"" for anything that isn't a tool result with a text in it: no answer may raise while an approval is open."""
-    blocks = raw.get("content") if isinstance(raw, dict) else None
-    return next((block["text"] for block in (blocks if isinstance(blocks, list) else ())
-                 if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)), "")
 
 
 def fields(raw: dict) -> dict:
@@ -194,7 +189,7 @@ class Hands:
         turn.tool_start()
         try:
             async with turn.lock:     # the CLI may send a step's calls together; they run one after another
-                last = turn.take_call()
+                last = turn.take_call(name)
                 if turn.skip:
                     await asyncio.sleep(0.05)   # the frame that clears the flag may not have been read yet
                     if turn.skip:
@@ -245,12 +240,18 @@ class Hands:
         turn.emit("action", name=name)
         index, ok = len(turn.ran), None
         turn.ran.append((name, None))       # dispatched; the outcome is filled in when known
+        if name in CHANGES:
+            turn.shown = UNSEEN
         try:
             raw, ok = await (self._own(turn, name, arguments) if name in self._local
                              else self._act(turn, over, target, arguments))
         finally:
             turn.ran[index] = (name, ok)
-        if name in CHANGES and (last or not ok) and not self.pc.off and not over.is_set():
+        if name == "list_windows":
+            if ok and turn.shown is not None:
+                turn.shown = self._key(raw)
+        elif (is_pc(name) and (last or not ok) and not self.pc.off and not over.is_set()
+                and (name in CHANGES or turn.shown == UNSEEN or (name == "screenshot" and turn.shown is not None))):
             raw = await self._with_windows(turn, over, raw)
         if not ok:
             turn.skip = turn.skip or not over.is_set()      # a cancelled call that ends late has no say in the next step
@@ -259,22 +260,28 @@ class Hands:
     async def _with_windows(self, turn, over, raw) -> dict:
         with turn.clock.stage("actions"):
             rows = await self.pc.fresh(over, timeout=CHECK_S, task=turn.clock.id)
-        turn.shown = None if rows is None else listed(rows)
+        turn.shown = None if rows is None else which(rows)
         said = UNCHECKED if rows is None else WINDOWS.format(listed(rows))
         return {**raw, "content": [*(raw.get("content") or ()), {"type": "text", "text": said}]}
 
+    @staticmethod
+    def _key(raw):
+        try:
+            return which(windows(raw))
+        except Exception:       # a list nobody can read shows nothing
+            return UNSEEN
+
     async def changed(self, turn) -> str:
-        """The open windows, when they are no longer what the model saw after its last action. Otherwise ""."""
+        """The open windows, when they are no longer the ones the model saw after its last action. Otherwise ""."""
         if turn.shown is None or self.pc.off:
             return ""
         seen, turn.shown = turn.shown, None
         with turn.clock.stage("actions"):
             rows = await self.pc.fresh(turn.interrupt, timeout=RECHECK_S, task=turn.clock.id)
-        now = "" if rows is None or turn.interrupt.is_set() else listed(rows)
-        if now in ("", seen):
+        if rows is None or turn.interrupt.is_set() or (now := which(rows)) == seen:
             return ""
         turn.shown = now
-        return now
+        return listed(rows)
 
     async def _own(self, turn, name, arguments) -> tuple[dict, bool | None]:
         """One of Jarvis's own tools, with the same answer as `_act`."""
@@ -302,7 +309,7 @@ class Hands:
                     raw = await self.connector.call(target, self._speedy(target, arguments), task=turn.clock.id,
                                                     timeout=self.settings.call_timeout, over=over)
             if is_pc(target):
-                raw = self.pc.heard(raw, sent)
+                raw = self.pc.heard(raw, None if target == "get_screen_info" else sent)    # a pause doesn't refuse that one
             held = fields(raw)
             if held.get("status") == "needs_approval" and isinstance(held.get("approvalId"), str):
                 return await self._hold(turn, over, held)
@@ -343,6 +350,9 @@ class Hands:
                     answer = {"isError": True}
                 if answer is None:      # he withdrew it, the request or its session ended, or Claude cancelled the call
                     break
+                if told := self._stopped(answer):
+                    del turn.held[approval_id]
+                    return self._dropped(turn, approval_id, told)
                 status = fields(answer).get("status")
                 if answer.get("isError") or not isinstance(status, str):
                     errors += 1
@@ -357,6 +367,8 @@ class Hands:
         closed, answer = await self._cancel(turn.clock.id, approval_id)
         if not closed:      # the PC stays taken until it is, and this answer doesn't wait for that
             self.lane.follow(self._close(turn.clock.id, approval_id), pc=True)
+        if told := self._stopped(answer):
+            return self._dropped(turn, approval_id, told)
         status = fields(answer).get("status") if closed else None
         if status == "executed":
             turn.emit("approval_settled", id=approval_id, status=status)
@@ -367,6 +379,17 @@ class Hands:
         turn.emit("approval_settled", id=approval_id, status="unknown")
         return _failed("The approval ended without an answer, so the action may have run. "
                        "Look at the screen before doing it again."), None
+
+    def _stopped(self, answer) -> str:
+        """What to tell the model when an approval's answer is that PC control was stopped. Otherwise ""."""
+        told = self.pc.heard(answer)
+        return "" if told is answer else first_text(told)
+
+    @staticmethod
+    def _dropped(turn, approval_id, told) -> tuple[dict, None]:
+        """The stop closed every approval, so there is nothing left to wait for or to withdraw."""
+        turn.emit("approval_settled", id=approval_id, status="unknown")
+        return _failed(told + DROPPED), None
 
     async def _poll(self, turn, approval_id, *ends) -> dict | None:
         """One await_approval, or None when one of `ends` is set first."""
@@ -385,8 +408,10 @@ class Hands:
             answer = await self.connector.call("cancel_approval", {"approvalId": approval_id}, task=task_id, timeout=5.0)
         except ConnectorError:
             return False, {}
-        if not isinstance(answer, dict) or answer.get("isError"):
-            return GONE in first_text(answer), answer
+        if not isinstance(answer, dict):
+            return False, {}
+        if answer.get("isError"):
+            return GONE in first_text(answer) or bool(self._stopped(answer)), answer
         status = fields(answer).get("status")
         return isinstance(status, str) and status not in OPEN, answer     # "approved" means it is running right now
 
