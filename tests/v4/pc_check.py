@@ -506,6 +506,20 @@ class Shown(Pc):
         await self.service.desk.submit("close this", context='Front window: Code, "plan.py"').done
         self.assertIn('Front window: Code, "plan.py"', self.claude.queries[-1])
 
+    async def test_an_old_stop_is_not_held_against_a_request_that_another_session_takes_over(self):
+        async def dies(client, _prompt):
+            await client.call(*ENTER)
+            raise RuntimeError("died")
+            yield
+
+        await self.start([say("Hi.")], dies, [say("Pressed.")])
+        await self.warm()
+        self.service.pc.lifts = self.service.brain._lifts = 1       # he stopped it once, long ago
+        await self.say("hello")
+        await self.say("press enter")
+        took_over = next(query for query in self.claude.queries if "press_keys (ok)" in query)
+        self.assertNotIn("PC control is back on", took_over)
+
     async def test_a_session_that_takes_over_after_a_stop_hears_of_it(self):
         async def dies(client, _prompt):
             self.off = ESC + REST

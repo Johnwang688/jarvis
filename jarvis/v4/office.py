@@ -298,6 +298,8 @@ class Office:
     async def stop(self, id: str) -> str | None:
         """Stop one request to the manager, or one job. A sentence for him, or None when there is no such id."""
         if id in self.book.jobs:
+            if self._running is not None:
+                self._running.stopped.add(id)
             said = await self.jobs.stop(id)
             self._asides.append(f"He stopped {id} himself.")
             return said
@@ -543,7 +545,7 @@ class Office:
         if not said:
             said = PLAIN[kind].format(job.title)
             if kind == "needs-you" and job.question:
-                said += f" It asks: {job.question}"
+                said += f" It asks: {' '.join(job.question.split())}"
             said += "".join(f" {other.title} was waiting for it and hasn't started." for other in waiting())
         hand = self._by_job.get(job.id)
         self._report(job, "failed" if kind == "lost" else kind, said, hand)
@@ -659,11 +661,19 @@ class Office:
             raise Refused("Give the project, or set manager_thread to true.")
         options = {key: words(arguments, key, 120, required=False) for key in ("branch", "model", "effort")
                    if key != "branch" or not manager}
+        title = " ".join(words(arguments, "title", 120).split())
+        for job in turn.jobs:       # a session that took this request over may not know that it was done
+            if (job.title, job.project) == (title, project) and job.state in ("running", "needs-you", "waiting"):
+                return f"You started this already in this request, so nothing was started now. {self._row(job)}"
+
+        def made(job):
+            turn.jobs.append(job)
+            self._attach(job, turn.hand)
+
         job = await self.jobs.start(
-            title=" ".join(words(arguments, "title", 120).split()), brief=words(arguments, "brief", 18000),
-            project=project, after=words(arguments, "after", 20, required=False) or None, manager=manager,
+            title=title, brief=words(arguments, "brief", 18000), project=project, after=words(arguments, "after", 20, required=False) or None, manager=manager,
             options={key: value for key, value in options.items() if value},
-            made=lambda job: self._attach(job, turn.hand), wanted=lambda: not turn.interrupt.is_set())
+            made=made, wanted=lambda: not turn.interrupt.is_set())
         return self._row(job)
 
     async def _start_waiting(self, turn, arguments) -> str:
@@ -677,6 +687,8 @@ class Office:
 
     async def _message_job(self, turn, arguments) -> str:
         job = self.jobs.get(words(arguments, "job", 20))
+        if job.stopAsked and (turn.report or job.id in turn.stopped):       # a message would take his stop back
+            raise Refused(f"He has stopped {job.id} himself, so nothing was sent. It goes on only if he asks for that.")
         self._attach(job, turn.hand)
         said = await self.jobs.message(job.id, words(arguments, "message", 18000))
         self._replied.add(job.id)

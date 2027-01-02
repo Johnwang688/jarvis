@@ -166,6 +166,12 @@ class Cli(unittest.TestCase):
         kept = self.base / "service.pid"
         command = cli._apart(["sh", "-c", 'echo $$ > "$1"; exec sleep 60', "sh", str(kept)], env)
         if command[0] != "systemd-run":
+            try:
+                works = subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "--collect", "true"], env=env,
+                                       capture_output=True, timeout=20).returncode == 0
+            except OSError:
+                works = False
+            self.assertFalse(works, "systemd works here, but the service would not get a group of its own")
             self.skipTest("no systemd for this user here")
         unit = f"v4check-{os.getpid()}.scope"
         group = subprocess.Popen(["systemd-run", "--user", "--scope", "--quiet", "--collect",

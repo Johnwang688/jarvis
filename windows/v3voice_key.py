@@ -86,12 +86,16 @@ class Chord:
 
     It begins once they were held for TAP_SECONDS, so a tap or a quick shortcut is nothing at all. A third key calls off
     what had begun: then `on_forget` comes in place of the end.
+
+    Once a program has let go of one of the keys, Windows counts it as up while he still holds it. `unsure` is for that:
+    until the key is heard of again, Windows isn't asked about it.
     """
 
     def __init__(self, on_key, on_forget, keys, *, is_down, settle):
         self._on_key, self._on_forget, self._keys = on_key, on_forget, keys
         self._is_down, self._settle = is_down, settle
         self._pressed = {}      # key -> when
+        self._unsure = set()
         self._since = self._until = None
 
     def end(self):
@@ -105,12 +109,16 @@ class Chord:
 
         That happens on the lock screen and after Ctrl+Alt+Del.
         """
-        gone = [key for key, at in self._pressed.items() if now - at >= SETTLE_SECONDS and not self._is_down(key)]
+        gone = [key for key, at in self._pressed.items()
+                if key not in self._unsure and now - at >= SETTLE_SECONDS and not self._is_down(key)]
         for key in gone:
             del self._pressed[key]
         if self._keys.intersection(gone):
             self._call_off()
         self._advance(now)
+
+    def unsure(self, key):
+        self._unsure.add(key)
 
     def _advance(self, now):
         if self._since is not None and now - self._since >= TAP_SECONDS:
@@ -121,6 +129,10 @@ class Chord:
 
     def event(self, key, down, now):
         self._advance(now)
+        if key in self._unsure:
+            self._unsure.discard(key)
+            if down and key in self._pressed:       # a repeat: Windows counts it as down again in a moment
+                self._pressed[key] = now
         if not down:
             self._pressed.pop(key, None)
             if key in self._keys:
@@ -231,11 +243,14 @@ class TalkKey:
     def drain(self):
         while True:
             try:
-                event = physical_event(*self._events.get_nowait())
+                key, flags, message = self._events.get_nowait()
             except Empty:
                 break
+            event = physical_event(key, flags, message)
             if event is not None:
                 self._hold.event(*event, self._clock())
+            elif message in _UP and isinstance(self._hold, Chord):
+                self._hold.unsure(key)
         self._hold.tick(self._clock())
 
     def start(self):

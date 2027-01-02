@@ -557,6 +557,10 @@ class TestAudio(unittest.TestCase):
         self.assertTrue(played.empty())
 
 
+class Heard(list):
+    talk = None
+
+
 class TestKey(unittest.TestCase):
     def test_physical_hold_shortcut_timeout_and_queue_only(self):
         states = []
@@ -613,10 +617,11 @@ class TestKey(unittest.TestCase):
 
     def chord(self):
         """Left Ctrl+Alt on a made-up keyboard: (what Jarvis heard, press, let go, wait, what Windows counts as down)."""
-        heard, down, now = [], set(), [0.0]
+        heard, down, now = Heard(), set(), [0.0]
         hook = SimpleNamespace(is_down=down.__contains__, settle=lambda: heard.append("settled"))
         talk = key.TalkKey(heard.append, hook=hook, clock=lambda: now[0], talk=key.LEFT_BOTH,
                            on_forget=lambda: heard.append("forget"))
+        heard.talk = talk
 
         def event(code, message, change):
             talk.enqueue(code, 0, message)
@@ -693,6 +698,31 @@ class TestKey(unittest.TestCase):
         self.assertEqual(heard, ["settled", True, "forget"])
         press(key.LEFT_CTRL), press(key.LEFT_ALT), wait(1)
         self.assertEqual(heard[3:], ["settled", True])
+
+    def test_a_program_that_lets_go_of_ctrl_does_not_end_what_he_says(self):
+        for repeats in (False, True):
+            for last in (key.LEFT_ALT, key.LEFT_CTRL):
+                with self.subTest(repeats=repeats, last=last):
+                    heard, press, let_go, wait, down = self.chord()
+                    press(key.LEFT_CTRL), press(key.LEFT_ALT), wait(1)
+                    for message in (0x100, 0x101):      # Jarvis presses a Ctrl shortcut in the meantime
+                        heard.talk.enqueue(key.LEFT_CTRL, 0x10, message)
+                    down.discard(key.LEFT_CTRL)
+                    wait(0.02)
+                    if repeats:
+                        heard.talk.enqueue(key.LEFT_CTRL, 0, 0x104)
+                        wait(0.02)                      # Windows is a moment behind
+                        down.add(key.LEFT_CTRL)
+                    wait(2)
+                    self.assertEqual(heard, ["settled", True])
+                    let_go(last)
+                    self.assertEqual(heard, ["settled", True, False])
+        heard, press, let_go, wait, down = self.chord()
+        press(key.LEFT_CTRL), press(key.LEFT_ALT), wait(1)
+        heard.talk.enqueue(key.LEFT_CTRL, 0x10, 0x101)
+        down.clear()                # and then Ctrl+Alt+Del: the other key tells
+        wait(0.02)
+        self.assertEqual(heard, ["settled", True, "forget"])
 
     def test_the_two_keys_reach_every_app(self):
         for code in (key.LEFT_CTRL, key.LEFT_ALT, key.RIGHT_ALT, key.RIGHT_CTRL, 0x54):

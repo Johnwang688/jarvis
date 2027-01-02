@@ -116,6 +116,9 @@ class Turn:
         self.clock, self.emit, self.settings, self.report = clock, emit, settings, report
         self.id, self.ask = id, ask         # the task's id and the owner's own words
         self.hand = None                    # the hand-over that jobs started in this turn belong to
+        self.jobs = []                      # the jobs started in this turn
+        self.stopped = set()                # the jobs that he stopped himself during this turn
+        self.lifts = 0                      # how often PC control had come back when this request began
         self.began = clock.started          # when it got its turn: its time limit counts from here
         self.started = False                # the client was told that it runs
         self.interrupt = asyncio.Event()    # set by a stop, a limit or the end of the service
@@ -329,6 +332,8 @@ class Brain:
             self._off_said, self._lifts = self._said, pc.lifts
 
     async def run(self, turn: Turn, text: str) -> Result:
+        if self.hands is not None:
+            turn.lifts = self.hands.pc.lifts
         result = await self._run(turn, text)
         for _ in range(RECHECKS):       # an app may open after the look that followed the action
             if result.outcome != "done":
@@ -534,8 +539,8 @@ class Brain:
         if session.hands is not None and session.hands.has_pc:
             pc = session.hands.pc
             # It hears nothing of an old stop, but of one in the request that it takes over it does.
-            if session.fresh and not turn.ran and all(row[0] != self._off_said for row in said):
-                session.lifts = pc.lifts
+            if session.fresh and all(row[0] != self._off_said for row in said):
+                session.lifts = turn.lifts if turn.ran else pc.lifts
             note += f"{off}\n\n" if (off := pc.note(session.lifts)) else ""
             session.lifts = pc.lifts
         intro = ("This is a new session, so here is what was said before.\n" if session.fresh else
